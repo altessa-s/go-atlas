@@ -2,49 +2,50 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-package postgres
+package postgres_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/altessa-s/go-atlas/internal/testhelpers"
+	"github.com/altessa-s/go-atlas/store/postgres"
 )
 
 func TestAdvisoryLockKey(t *testing.T) {
 	t.Parallel()
 
 	const want int64 = -91948667103783825
-	if got := AdvisoryLockKey("integration-kind/SMTP"); got != want {
-		t.Errorf("AdvisoryLockKey(integration-kind/SMTP) = %d, want %d", got, want)
-	}
+	require.Equal(t, want, postgres.AdvisoryLockKey("integration-kind/SMTP"))
 }
 
 func TestAdvisoryLockRequiresWriteTransaction(t *testing.T) {
 	t.Parallel()
 
-	db, fake := testhelpers.NewFakeSQL(t, nil)
-	lock := func(ctx context.Context) error { return AdvisoryLock(ctx, "test") }
+	for _, tc := range []struct {
+		name string
+		lock func(context.Context, string) error
+	}{
+		{name: "exclusive", lock: postgres.AdvisoryLock},
+		{name: "shared", lock: postgres.AdvisoryLockShared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db, fake := testhelpers.NewFakeSQL(t, nil)
+			lock := func(ctx context.Context) error { return tc.lock(ctx, "test") }
 
-	if err := lock(t.Context()); !errors.Is(err, ErrWriteTransactionRequired) {
-		t.Errorf("AdvisoryLock outside a transaction = %v, want ErrWriteTransactionRequired", err)
-	}
-	if err := WithSnapshot(t.Context(), db, lock); !errors.Is(err, ErrWriteTransactionRequired) {
-		t.Errorf("AdvisoryLock in a snapshot = %v, want ErrWriteTransactionRequired", err)
-	}
+			require.ErrorIs(t, lock(t.Context()), postgres.ErrWriteTransactionRequired, "outside a transaction")
+			require.ErrorIs(t, postgres.WithSnapshot(t.Context(), db, lock), postgres.ErrWriteTransactionRequired, "in a snapshot")
 
-	var finished context.Context
-	if err := WithTransaction(t.Context(), db, func(ctx context.Context) error {
-		finished = ctx
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock(finished); !errors.Is(err, ErrWriteTransactionRequired) {
-		t.Errorf("AdvisoryLock after commit = %v, want ErrWriteTransactionRequired", err)
-	}
-	if calls := fake.Calls(); len(calls) != 0 {
-		t.Errorf("AdvisoryLock ran SQL without an open write transaction: %v", calls)
+			var finished context.Context
+			require.NoError(t, postgres.WithTransaction(t.Context(), db, func(ctx context.Context) error {
+				finished = ctx
+				return nil
+			}))
+			require.ErrorIs(t, lock(finished), postgres.ErrWriteTransactionRequired, "after commit")
+			require.Empty(t, fake.Calls(), "SQL executed without an open write transaction")
+		})
 	}
 }
