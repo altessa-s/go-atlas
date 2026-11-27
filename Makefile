@@ -7,8 +7,8 @@ MAKEFLAGS      			+= --no-builtin-rules
 CHANGELOG_NEXT_VERSION 	?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")
 
 # MODULES lists the Go modules the targets iterate over: every directory with
-# a go.mod, except devtools (tool pins) and tests/integration (run by
-# test-integration against live backends).
+# a go.mod, except devtools (tool pins) and tests/integration (tidied below
+# and tested separately against live backends).
 MODULES ?= $(sort $(patsubst ./%,%,$(patsubst %/go.mod,%,$(shell find . -name go.mod -not -path './devtools/*' -not -path './tests/integration/*' -not -path '*/.*'))))
 # FOR_MODULES runs the command that follows it in every module, stopping at the
 # first failure; $$m is the module directory.
@@ -74,6 +74,9 @@ fmt: tidy  ## Format and sort imports with the formatters of .golangci.yml
 lint: tidy fmt ## Run linter
 	@cd devtools && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 	@$(FOR_MODULES) (cd $$m && golangci-lint run ./...); done
+
+# Keep integration dependencies in sync even when live backends are unavailable.
+tidy tidy-check: MODULES += tests/integration
 
 .PHONY: tidy
 tidy: ## Run go mod tidy in every module
