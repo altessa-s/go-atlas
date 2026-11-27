@@ -12,32 +12,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/altessa-s/go-atlas/store/postgres"
 	"github.com/altessa-s/go-atlas/tests/integration/internal/livebackend"
 )
 
 func TestAdvisoryLock(t *testing.T) {
+	t.Parallel()
+
 	target := livebackend.SQLTargets()[0]
 	holder := target.Open(t)
 	contender := target.Open(t)
+	rollback := errors.New("roll back lock holder")
 
-	for _, ending := range []struct {
-		name string
-		err  error
+	for _, tc := range []struct {
+		name       string
+		hold       func(context.Context, string) error
+		acquire    func(context.Context, string) error
+		compatible bool
+		endErr     error
 	}{
-		{name: "commit"},
-		{name: "rollback", err: errors.New("roll back lock holder")},
+		{name: "exclusive/exclusive/commit", hold: postgres.AdvisoryLock, acquire: postgres.AdvisoryLock},
+		{name: "exclusive/exclusive/rollback", hold: postgres.AdvisoryLock, acquire: postgres.AdvisoryLock, endErr: rollback},
+		{name: "exclusive/shared/commit", hold: postgres.AdvisoryLock, acquire: postgres.AdvisoryLockShared},
+		{name: "exclusive/shared/rollback", hold: postgres.AdvisoryLock, acquire: postgres.AdvisoryLockShared, endErr: rollback},
+		{name: "shared/exclusive/commit", hold: postgres.AdvisoryLockShared, acquire: postgres.AdvisoryLock},
+		{name: "shared/exclusive/rollback", hold: postgres.AdvisoryLockShared, acquire: postgres.AdvisoryLock, endErr: rollback},
+		{name: "shared/shared", hold: postgres.AdvisoryLockShared, acquire: postgres.AdvisoryLockShared, compatible: true},
 	} {
-		t.Run(ending.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			key := livebackend.UniqueName(t, "advisory_lock")
 			var contenderDone chan error
 
 			holderErr := postgres.WithTransaction(testCtx, holder, func(ctx context.Context) error {
-				if err := postgres.AdvisoryLock(ctx, key); err != nil {
+				if err := tc.hold(ctx, key); err != nil {
 					return err
 				}
+				if tc.compatible {
+					// The contender must finish while the holder still owns its lock.
+					return postgres.WithTransaction(testCtx, contender, func(other context.Context) error {
+						return tc.acquire(other, key)
+					})
+				}
+
 				pid := make(chan int, 1)
 				contenderDone = make(chan error, 1)
 				go func() {
@@ -48,11 +69,11 @@ func TestAdvisoryLock(t *testing.T) {
 						if err := tx.QueryRowContext(other, "SELECT pg_backend_pid()").Scan(&backendPID); err != nil {
 							return err
 						}
-						if err := postgres.AdvisoryLock(other, key+"/other"); err != nil {
+						if err := tc.acquire(other, key+"/other"); err != nil {
 							return fmt.Errorf("lock a different key while holder is active: %w", err)
 						}
 						pid <- backendPID
-						return postgres.AdvisoryLock(other, key)
+						return tc.acquire(other, key)
 					})
 				}()
 
@@ -62,7 +83,7 @@ func TestAdvisoryLock(t *testing.T) {
 					if err := waitForAdvisoryLockWaiter(ctx, tx, backendPID); err != nil {
 						return err
 					}
-					return ending.err
+					return tc.endErr
 				case <-ctx.Done():
 					return fmt.Errorf("contender did not acquire a different key before holder ended: %w", ctx.Err())
 				}
@@ -70,16 +91,12 @@ func TestAdvisoryLock(t *testing.T) {
 			if contenderDone != nil {
 				select {
 				case err := <-contenderDone:
-					if err != nil {
-						t.Errorf("contender failed to acquire locks: %v", err)
-					}
+					require.NoError(t, err, "contender failed to acquire locks")
 				case <-testCtx.Done():
 					t.Errorf("contender did not finish after holder ended: %v", testCtx.Err())
 				}
 			}
-			if !errors.Is(holderErr, ending.err) {
-				t.Errorf("lock holder ended with %v, want %v", holderErr, ending.err)
-			}
+			require.ErrorIs(t, holderErr, tc.endErr, "lock holder ended unexpectedly")
 		})
 	}
 }
