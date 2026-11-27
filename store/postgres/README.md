@@ -88,10 +88,14 @@ return postgres.WithTransaction(ctx, db, func(txCtx context.Context) error {
 })
 ```
 
-`AdvisoryLock` uses `pg_advisory_xact_lock` on the current writable transaction. It returns `ErrWriteTransactionRequired`
-before issuing SQL if the context lacks an open write transaction. A concurrent transaction requesting the same key waits
-subject to context cancellation and PostgreSQL timeouts. PostgreSQL releases the lock on commit or rollback. Rolling back
-to a savepoint also releases locks acquired since that savepoint.
+`AdvisoryLock` takes an exclusive lock with `pg_advisory_xact_lock`. `AdvisoryLockShared` takes a shared lock with
+`pg_advisory_xact_lock_shared`. Both use the same key space. Transactions can hold shared locks on the same key concurrently.
+An exclusive lock conflicts with both modes. A request for a conflicting lock waits subject to context cancellation and
+PostgreSQL timeouts.
+
+Both functions return `ErrWriteTransactionRequired` before issuing SQL if the context lacks an open writable transaction.
+PostgreSQL releases the locks on commit or rollback. Rolling back to a savepoint also releases locks acquired since that
+savepoint.
 
 `AdvisoryLockKey` defines the stable mapping from strings to PostgreSQL `bigint` keys. It hashes the bytes of
 `go-atlas/postgres:` followed by the unchanged key bytes with FNV-1a 64-bit, then interprets the hash as a signed `int64`.
