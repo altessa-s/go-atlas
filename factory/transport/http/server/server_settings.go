@@ -71,11 +71,13 @@ func (b *serverSettings) newServer(base *corefactory.Base, root, routes router.R
 	readHeaderTimeout, idleTimeout := b.readHeaderAndIdleTimeouts()
 	opts = append(opts, server.WithReadHeaderTimeout(readHeaderTimeout), server.WithIdleTimeout(idleTimeout))
 
+	writeTimeout := httpconfig.DefaultWriteTimeout
 	if b.writeTimeout != nil {
-		opts = append(opts, server.WithWriteTimeout(*b.writeTimeout))
-	} else {
-		opts = append(opts, server.WithWriteTimeout(b.cfg.WriteTimeout))
+		writeTimeout = *b.writeTimeout
+	} else if b.cfg.WriteTimeout != nil {
+		writeTimeout = *b.cfg.WriteTimeout
 	}
+	opts = append(opts, server.WithWriteTimeout(writeTimeout))
 
 	if w != nil {
 		opts = append(opts, server.WithWriter(w))
