@@ -241,6 +241,7 @@ func testClosedPool(t *testing.T, dsn redacted.RedactedString, mode postgres.Poo
 	ctx := t.Context()
 	db, err := postgres.Open(ctx, dsn, postgres.WithPooling(mode))
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
 	var one int
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
 	require.NoError(t, db.Close())

@@ -305,6 +305,7 @@ func TestWithTransaction_RetryClassification(t *testing.T) {
 		{"reruns are bounded", 2, 10, &pgconn.PgError{Code: "40001"}, 3, true},
 		{"zero retries disables reruns", 0, 1, &pgconn.PgError{Code: "40001"}, 1, true},
 		{"unique violation is not rerun", 3, 1, &pgconn.PgError{Code: "23505"}, 1, true},
+		{"lock timeout is not rerun", 3, 1, &pgconn.PgError{Code: "55P03"}, 1, true},
 		{"plain error is not rerun", 3, 1, errors.New("plain"), 1, true},
 	}
 	for _, tc := range tests {
