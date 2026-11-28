@@ -12,14 +12,30 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sync"
 )
 
 // sqlStatePattern is a well-formed SQLSTATE: a two-character class and a three-character subclass of digits and upper case letters.
 var sqlStatePattern = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
-// safeSentinels are the sentinels a [SafeError] result matches with errors.Is, by identity, when the original error's chain holds
-// them: cancellation and the database/sql connection states callers branch on.
-var safeSentinels = []error{context.Canceled, context.DeadlineExceeded, sql.ErrConnDone, sql.ErrTxDone, driver.ErrBadConn}
+// dbClosedError captures the unexported database/sql error from a pool that never connects.
+var dbClosedError = sync.OnceValue(func() error {
+	db := sql.OpenDB(closedConnector{})
+	if err := db.Close(); err != nil {
+		return err
+	}
+	_, err := db.Conn(context.Background())
+	return err
+})
+
+type closedConnector struct{}
+
+func (closedConnector) Connect(context.Context) (driver.Conn, error) { return nil, driver.ErrBadConn }
+
+func (closedConnector) Driver() driver.Driver { return nil }
+
+// IsDBClosed reports whether err matches the error returned by a closed [sql.DB].
+func IsDBClosed(err error) bool { return errors.Is(err, dbClosedError()) }
 
 // SQLState returns the SQLSTATE of the first error in err's chain that carries one through a SQLState method (pgx, lib/pq), or ""
 // when none does or the value is not a well-formed five-character code: the method is the driver's, and its result may be any text.
@@ -67,8 +83,8 @@ func SQLStates(err error) []string {
 // store/postgres still work.
 //
 // It does not unwrap, and errors.Is matches only kind and the sentinels context.Canceled, context.DeadlineExceeded, sql.ErrConnDone,
-// sql.ErrTxDone and driver.ErrBadConn, by identity in err's chain: the original error's own Is methods are never called, so a crafted
-// error cannot be probed through it. kind may be nil. A nil err returns nil.
+// sql.ErrTxDone, driver.ErrBadConn, and the closed [sql.DB] error, by identity in err's chain. The original error's own Is methods are
+// never called, so a crafted error cannot be probed through it. kind may be nil. A nil err returns nil.
 func SafeError(kind error, op string, err error) error {
 	if err == nil {
 		return nil
@@ -78,7 +94,9 @@ func SafeError(kind error, op string, err error) error {
 	if e.state != "" {
 		e.msg = fmt.Sprintf("%s failed (%T, SQLSTATE %s)", op, err, e.state)
 	}
-	for _, s := range safeSentinels {
+	for _, s := range [...]error{
+		context.Canceled, context.DeadlineExceeded, sql.ErrConnDone, sql.ErrTxDone, driver.ErrBadConn, dbClosedError(),
+	} {
 		if chainHolds(err, s) {
 			e.sentinels = append(e.sentinels, s)
 		}
