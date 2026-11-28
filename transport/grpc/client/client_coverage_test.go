@@ -359,6 +359,9 @@ func TestClient_TimeoutCeiling(t *testing.T) {
 			cancel()
 			require.True(t, ok, "%s: expected a deadline", tt.name)
 			require.Equal(t, tt.want, deadline.Sub(now), tt.name)
+			if tt.ctx == near && ctx != near {
+				t.Errorf("%s: got a derived context, want the original context", tt.name)
+			}
 		}
 	})
 }
