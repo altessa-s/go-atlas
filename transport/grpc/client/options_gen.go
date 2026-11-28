@@ -321,10 +321,9 @@ func WithTLSConfig(v *tls.Config) Option {
 	}
 }
 
-// WithTimeoutCeiling enables the timeoutCeiling option.
-//
-// timeoutCeiling makes the query and mutation timeouts ceilings: ApplyQueryTimeout and ApplyMutationTimeout then
-// also shorten a caller deadline that lies further away. Without it they only fill in a missing deadline.
+// WithTimeoutCeiling makes [Client.ApplyQueryTimeout] and [Client.ApplyMutationTimeout]
+// also shorten caller deadlines that exceed the configured timeout. By default, these
+// helpers apply the timeout only when the caller has no deadline.
 func WithTimeoutCeiling() Option {
 	return func(o *options) {
 		value := true
