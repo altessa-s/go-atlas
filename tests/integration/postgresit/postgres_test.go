@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 
 	"github.com/altessa-s/go-atlas-core/types/redacted"
@@ -33,6 +34,7 @@ import (
 	"github.com/altessa-s/go-atlas/store/postgres"
 	"github.com/altessa-s/go-atlas/tests/integration/internal/livebackend"
 
+	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 	outboxconfig "github.com/altessa-s/go-atlas/config/outbox"
 	cfg "github.com/altessa-s/go-atlas/config/postgres"
 	tlsconfig "github.com/altessa-s/go-atlas/config/tls"
@@ -285,6 +287,10 @@ func testFailedCommit(t *testing.T, db *sql.DB, schema string) {
 	name, ok := postgres.UniqueViolation(err)
 	require.True(t, ok)
 	require.Equal(t, "deferred_items_n_key", name)
+	require.ErrorIs(t, err, postgres.Unique)
+	require.ErrorIs(t, err, coreerrs.ErrAlreadyExists)
+	var pgErr *pgconn.PgError
+	require.False(t, errors.As(err, &pgErr))
 	require.False(t, called)
 	require.Zero(t, count(t, t.Context(), db, table))
 }

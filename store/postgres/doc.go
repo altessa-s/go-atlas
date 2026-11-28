@@ -12,4 +12,12 @@
 // Prepare [Pools.Binding] during construction to reuse group transactions without
 // acquiring another connection at statement time.
 // [Open] accepts observability dependencies through functional options.
+//
+// # Storage errors
+//
+// [Diagnostic] keeps PostgreSQL errors behind the storage boundary.
+// Use errors.Is with an [ErrorKind] to check a diagnostic and [Classify]
+// to retrieve the kind and constraint name.
+//
+//	return postgres.Diagnostic("insert widget", err)
 package postgres

@@ -58,8 +58,7 @@ func NewCommitter(db *sql.DB, opts ...CommitterOption) (*Committer, error) {
 		c.policy = retry.NewPolicy(
 			retry.WithMaxAttempts(o.txRetries),
 			retry.WithShouldRetry(func(err error) bool {
-				kind, _ := Classify(err)
-				return kind.RetryableTransaction() && !errors.Is(err, ErrTransactionPanicked)
+				return IsRetryable(err) && !errors.Is(err, ErrTransactionPanicked)
 			}),
 			retry.WithNextDelay(retry.Exponential(o.txRetryDelay)),
 			retry.WithJoinLastError(),
