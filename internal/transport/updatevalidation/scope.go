@@ -8,7 +8,9 @@ import (
 	"maps"
 
 	"github.com/altessa-s/go-aip/fieldmask"
+	"github.com/altessa-s/go-aip/fieldmask/update"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -20,6 +22,56 @@ func (s *Selection) Tree() fieldmask.FieldMask {
 		names = append(names, path.Path)
 	}
 	return fieldmask.FromPaths(names...)
+}
+
+// formatTree includes the selected fields and supplied inputs independently
+// checked by the spec. An unresolved mask leaves only routing identity.
+func (s *Selection) formatTree() (fieldmask.FieldMask, error) {
+	tree := make(fieldmask.FieldMask)
+	if s.Err == nil {
+		tree = s.Tree()
+	}
+	var policyErr error
+	resource := s.Resource.ProtoReflect()
+	resource.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		name := string(fd.Name())
+		if _, selected := tree[name]; selected {
+			return true
+		}
+		var always bool
+		if s.Err == nil {
+			always, policyErr = s.AlwaysCheck(fd)
+		} else {
+			var policy update.FieldPolicy
+			policy, policyErr = s.FieldPolicy(fd)
+			always = policy.Identity
+		}
+		if always {
+			tree[name] = nil
+		}
+		return policyErr == nil
+	})
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	return UnionMapScopes(tree, resource.Descriptor()), nil
+}
+
+// ProjectFormats selects the resource fields in scope on a private request copy.
+func (s *Selection) ProjectFormats() (proto.Message, error) {
+	tree, err := s.formatTree()
+	if err != nil {
+		return nil, err
+	}
+	body := proto.Clone(s.Request)
+	resource := body.ProtoReflect()
+	for _, fd := range s.Route {
+		resource = resource.Get(fd).Message()
+	}
+	if err := tree.Select(resource.Interface()); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 // MapKeyScope returns the selection of a concrete map entry.
