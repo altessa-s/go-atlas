@@ -7,10 +7,13 @@ package postgres
 import (
 	"cmp"
 	"context"
+	"crypto/tls"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,30 +29,88 @@ var ErrPooledTimeoutDefaults = errors.New("database role needs nonzero timeout d
 // ErrDatabaseMismatch indicates that pools or a transaction and pool belong to different databases.
 var ErrDatabaseMismatch = errors.New("transaction belongs to a different database")
 
+// ErrTLSCertificateVerification indicates that the server certificate failed TLS verification.
+var ErrTLSCertificateVerification = errors.New("PostgreSQL TLS certificate verification failed")
+
 var errInvalidDSN = errors.New("invalid PostgreSQL DSN")
 
-// driverDiagnostic keeps the public error chain available for programmatic inspection while
-// formatting only the operation, error type and validated SQLSTATE.
+// driverDiagnostic exposes only safe metadata for a statement failure.
 type driverDiagnostic struct {
-	error
+	safe    error
+	class   classification
+	matches []error
+	// Internal operations also carry application errors from transaction bodies.
+	// Keep their errors.Is contract without exposing their error chains.
 	cause error
 }
 
-func (e *driverDiagnostic) Unwrap() error    { return e.cause }
+func (e *driverDiagnostic) Error() string    { return e.safe.Error() }
 func (e *driverDiagnostic) GoString() string { return e.Error() }
+func (e *driverDiagnostic) SQLState() string { return sqldialect.SQLState(e.safe) }
+
+func (e *driverDiagnostic) Is(target error) bool {
+	return slices.Contains(e.matches, target) || errors.Is(e.cause, target)
+}
 
 func diagnostic(op string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return &driverDiagnostic{error: sqldialect.SafeError(nil, op, err), cause: err}
+	d := newDiagnostic(op, err)
+	d.cause = err
+	return d
 }
 
-// Diagnostic wraps the driver error of a storage statement for return across a storage boundary. Its text is
-// "<op> failed (<Go type of err>)", with ", SQLSTATE <code>" when err carries a well-formed one: driver text, which may quote
-// statement values or the connection string, is never formatted. The cause stays available to errors.Is, errors.AsType and
-// [Classify]. A nil err returns nil.
-func Diagnostic(op string, err error) error { return diagnostic(op, err) }
+func newDiagnostic(op string, err error) *driverDiagnostic {
+	d := &driverDiagnostic{safe: sqldialect.SafeError(nil, op, err), class: classifyCommon(err)}
+	for _, target := range [...]error{
+		context.Canceled, context.DeadlineExceeded, sql.ErrNoRows, sql.ErrConnDone, sql.ErrTxDone, driver.ErrBadConn,
+		coreerrs.ErrNotFound, coreerrs.ErrAlreadyExists, coreerrs.ErrConflict, coreerrs.ErrInvalidArgument,
+		coreerrs.ErrFailedPrecondition, coreerrs.ErrUnavailable, coreerrs.ErrBusy,
+		ErrTLSCertificateVerification,
+	} {
+		if errors.Is(err, target) {
+			d.matches = append(d.matches, target)
+		}
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok && !errors.Is(d, ErrTLSCertificateVerification) {
+		d.matches = append(d.matches, ErrTLSCertificateVerification)
+	}
+	if d.class.kind != Unknown {
+		d.matches = append(d.matches, d.class.kind)
+	}
+	if errors.Is(d, context.Canceled) || d.class.queryCanceled && d.class.kind == Unknown {
+		d.matches = append(d.matches, Canceled)
+	}
+	network, _ := errors.AsType[net.Error](err)
+	if errors.Is(d, context.DeadlineExceeded) || d.class.kind == StatementTimeout ||
+		errors.Is(err, Timeout) || pgconn.Timeout(err) || (network != nil && network.Timeout()) {
+		d.matches = append(d.matches, Timeout)
+	}
+	switch d.class.kind {
+	case Unique:
+		d.matches = append(d.matches, coreerrs.ErrAlreadyExists)
+	case ForeignKey, Check:
+		d.matches = append(d.matches, coreerrs.ErrFailedPrecondition)
+	case ConnectionBeforeSend, ConnectionLost:
+		d.matches = append(d.matches, coreerrs.ErrUnavailable)
+	default:
+		// The remaining kinds have no equivalent core class.
+	}
+	return d
+}
+
+// Diagnostic returns a storage-boundary error with the operation, Go error type
+// and validated SQLSTATE. It discards the cause and its text. Use [Classify] for
+// the kind and constraint name, and [errors.Is] for [ErrorKind] values, matching
+// core error classes and context cancellation or deadline errors. A nil err
+// returns nil.
+func Diagnostic(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return newDiagnostic(op, err)
+}
 
 // ErrorKind identifies PostgreSQL diagnostics useful at a storage boundary.
 type ErrorKind string
@@ -73,12 +134,16 @@ const (
 	ConnectionLost ErrorKind = "connection_lost"
 	// StatementTimeout identifies a server statement_timeout diagnostic.
 	StatementTimeout ErrorKind = "statement_timeout"
-	// Timeout identifies a client context deadline expiry.
+	// Timeout identifies a client context deadline expiry. Diagnostics also
+	// match Timeout for a server statement or network timeout.
 	Timeout ErrorKind = "timeout"
 	// Canceled identifies request cancellation. Classify also uses it for
 	// deadline expiry and recognized server cancel messages.
 	Canceled ErrorKind = "canceled"
 )
+
+// Error makes a known ErrorKind usable as a target for [errors.Is] on diagnostics.
+func (k ErrorKind) Error() string { return string(k) }
 
 // RetryableTransaction reports whether PostgreSQL aborted a transaction for a serialization failure or deadlock.
 func (k ErrorKind) RetryableTransaction() bool { return k == Serialization || k == Deadlock }
@@ -94,15 +159,8 @@ func Classify(err error) (ErrorKind, string) {
 	if coreerrs.IsContextCanceledOrDeadlineExceeded(err) {
 		return Canceled, ""
 	}
-	return classifyCommon(err, func(e *pgconn.PgError) ErrorKind {
-		if strings.Contains(e.Message, "statement timeout") {
-			return StatementTimeout
-		}
-		if strings.Contains(e.Message, "user request") {
-			return Canceled
-		}
-		return Unknown
-	})
+	class := classifyCommon(err)
+	return class.kind, class.constraint
 }
 
 // ClassifyContext classifies err using ctx to disambiguate SQLSTATE 57014
@@ -119,25 +177,36 @@ func ClassifyContext(ctx context.Context, err error) (ErrorKind, string) {
 	if coreerrs.IsContextCanceled(err) {
 		return Canceled, ""
 	}
-	var ctxErr error
-	if ctx != nil {
-		ctxErr = ctx.Err()
-	}
-	return classifyCommon(err, func(*pgconn.PgError) ErrorKind {
+	class := classifyCommon(err)
+	if class.queryCanceled {
+		var ctxErr error
+		if ctx != nil {
+			ctxErr = ctx.Err()
+		}
 		switch {
 		case errors.Is(ctxErr, context.DeadlineExceeded):
-			return Timeout
+			return Timeout, ""
 		case errors.Is(ctxErr, context.Canceled):
-			return Canceled
+			return Canceled, ""
 		default:
-			return StatementTimeout
+			return StatementTimeout, ""
 		}
-	})
+	}
+	return class.kind, class.constraint
 }
 
-func classifyCommon(err error, classify57014 func(*pgconn.PgError) ErrorKind) (ErrorKind, string) {
+type classification struct {
+	kind          ErrorKind
+	constraint    string
+	queryCanceled bool // SQLSTATE 57014 is shared by statement timeout and cancellation.
+}
+
+func classifyCommon(err error) classification {
 	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
-		return ConnectionBeforeSend, ""
+		return classification{kind: ConnectionBeforeSend}
+	}
+	if d, ok := errors.AsType[*driverDiagnostic](err); ok && (d.class.kind != Unknown || d.class.queryCanceled) {
+		return d.class
 	}
 	e, ok := errors.AsType[*pgconn.PgError](err)
 	if !ok {
@@ -146,33 +215,41 @@ func classifyCommon(err error, classify57014 func(*pgconn.PgError) ErrorKind) (E
 
 	switch e.Code {
 	case "23505":
-		return Unique, e.ConstraintName
+		return classification{kind: Unique, constraint: e.ConstraintName}
 	case "23503":
-		return ForeignKey, e.ConstraintName
+		return classification{kind: ForeignKey, constraint: e.ConstraintName}
 	case "23514":
-		return Check, e.ConstraintName
+		return classification{kind: Check, constraint: e.ConstraintName}
 	case "40001":
-		return Serialization, ""
+		return classification{kind: Serialization}
 	case "40P01":
-		return Deadlock, ""
+		return classification{kind: Deadlock}
 	case "57014":
-		return classify57014(e), ""
+		class := classification{queryCanceled: true}
+		switch {
+		case strings.Contains(e.Message, "statement timeout"):
+			class.kind = StatementTimeout
+		case strings.Contains(e.Message, "user request"):
+			class.kind = Canceled
+		}
+		return class
 	case "57P01", "57P02", "57P03":
-		return ConnectionLost, ""
+		return classification{kind: ConnectionLost}
 	}
 	severity := cmp.Or(e.SeverityUnlocalized, e.Severity)
 	if strings.HasPrefix(e.Code, "08") || severity == "FATAL" || severity == "PANIC" {
-		return ConnectionLost, ""
+		return classification{kind: ConnectionLost}
 	}
 	if sqldialect.SafeToRetry(err) {
-		return ConnectionBeforeSend, ""
+		return classification{kind: ConnectionBeforeSend}
 	}
 
-	_, network := errors.AsType[net.Error](err)
-	if network || errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, pgconn.ErrConnClosed) {
-		return ConnectionLost, ""
+	network, ok := errors.AsType[net.Error](err)
+	if (ok && !errors.Is(network, context.DeadlineExceeded)) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, pgconn.ErrConnClosed) {
+		return classification{kind: ConnectionLost}
 	}
-	return Unknown, ""
+	return classification{}
 }
 
 // UniqueViolation returns the violated unique constraint or index name.
@@ -184,8 +261,22 @@ func UniqueViolation(err error) (string, bool) {
 	return "", false
 }
 
+// IsUniqueViolation reports whether err is a unique constraint violation.
+func IsUniqueViolation(err error) bool {
+	_, ok := UniqueViolation(err)
+	return ok
+}
+
+// IsRetryable reports whether PostgreSQL aborted the transaction for a
+// serialization failure or deadlock. Replay requires a replay-safe transaction.
+func IsRetryable(err error) bool {
+	kind, _ := Classify(err)
+	return kind.RetryableTransaction()
+}
+
 // ResourceError maps absent and duplicate resources to application-supplied errors.
 // A duplicate preserves the server diagnostic for constraint inspection.
+// Pass a [Diagnostic] as err when the result crosses a storage boundary.
 func ResourceError(err, missing, duplicate error) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return missing
