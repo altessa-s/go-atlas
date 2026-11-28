@@ -22,6 +22,7 @@ import (
 	"github.com/altessa-s/go-atlas-net/httpx"
 	"github.com/altessa-s/go-atlas/coord/limiters"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/limiter"
+	"github.com/altessa-s/go-atlas/transport/http/server/router/std"
 	"github.com/altessa-s/go-atlas/transport/policy/fallback"
 
 	sharedlimiter "github.com/altessa-s/go-atlas/coord/limiters"
@@ -137,4 +138,41 @@ func TestHandler_FallbackErrorBehavior(t *testing.T) {
 	limiter.New(spy, limiter.WithFallbackBehavior(fallback.Error)).Handler(okHandler()).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api", nil))
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestHandler_LogsOnlyRouteTemplate(t *testing.T) {
+	t.Parallel()
+
+	const pathMarker = "private-path-marker"
+	const queryMarker = "private-query-marker"
+	for _, tc := range []struct {
+		name, path, route string
+		status            int
+	}{
+		{"matched", "/orders/" + pathMarker, "/orders/{id}", http.StatusOK},
+		{"unmatched", "/missing/" + pathMarker, "/_unknown", http.StatusNotFound},
+		{"redirect", "/orders//" + pathMarker, "/_unknown", http.StatusTemporaryRedirect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			spy := &spyLimiter{info: &sharedlimiter.LimitInfo{Limit: 10, Remaining: 9}}
+			router := std.New()
+			router.Use(limiter.Middleware(spy, limiter.WithLogger(logger)))
+			router.Handle("GET /orders/{id}", okHandler())
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path+"?token="+queryMarker, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, 2, strings.Count(logs.String(), "path="+tc.route))
+			require.Contains(t, logs.String(), "setting rate limit headers")
+			require.Contains(t, logs.String(), "rate limit check passed")
+			require.NotContains(t, logs.String(), pathMarker)
+			require.NotContains(t, logs.String(), queryMarker)
+		})
+	}
 }

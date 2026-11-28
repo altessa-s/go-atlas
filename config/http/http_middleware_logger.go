@@ -20,7 +20,7 @@ type LoggerMiddleware struct {
 	// BaseMiddleware provides standard enable and filtering fields.
 	BaseMiddleware `yaml:",inline"`
 
-	// LogClientDetails includes client addresses, User-Agent, Host, and the raw URL path.
+	// LogClientDetails includes client addresses, User-Agent, Host, and the route template.
 	LogClientDetails bool `yaml:"logClientDetails" default:"false"`
 
 	// LogRequest enables or disables logging of the request body.
@@ -47,12 +47,10 @@ type LoggerMiddleware struct {
 	// Example: ["OPTIONS", "HEAD"] to skip logging preflight and HEAD requests.
 	IgnoreHttpMethods []string `yaml:"ignoreHTTPMethods"`
 
-	// LogQuery adds the raw query string to each entry as http.query.
-	// CAUTION: query strings can carry tokens; list them in RedactQueryParams.
+	// LogQuery adds a fixed redaction marker as http.query when a query is present.
 	LogQuery bool `yaml:"logQuery" default:"false"`
 
-	// RedactQueryParams lists query parameter names whose values are logged
-	// as REDACTED.
+	// RedactQueryParams is retained for configuration compatibility. Query strings are fully redacted.
 	RedactQueryParams []string `yaml:"redactQueryParams"`
 
 	// StatusLevels overrides the log level per status code, e.g. {401: info}.

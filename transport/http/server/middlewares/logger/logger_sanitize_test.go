@@ -30,8 +30,7 @@ func loggedFields(t *testing.T, req *http.Request, opts ...Option) map[string]an
 	return got
 }
 
-// A decoded path can carry CR/LF and other control characters; logged raw they
-// forge log lines.
+// Keep client-supplied path data out of the record and strip controls from User-Agent.
 func TestHandler_StripsControlCharacters(t *testing.T) {
 	t.Parallel()
 
@@ -39,7 +38,8 @@ func TestHandler_StripsControlCharacters(t *testing.T) {
 	req.Header.Set("User-Agent", "agent\twith\ttabs")
 	got := loggedFields(t, req, WithLogClientDetails(true))
 
-	require.Equal(t, "/items/level=ERROR msg=forged[31m", got[FieldKeyHTTPTarget])
+	require.Equal(t, "/_unknown", got[FieldKeyHTTPPath])
+	require.Equal(t, "/_unknown", got[FieldKeyHTTPTarget])
 	require.Equal(t, "agentwithtabs", got[observability.FieldKeyClientUserAgent])
 }
 
@@ -48,7 +48,8 @@ func TestHandler_CapsPathAndUserAgent(t *testing.T) {
 
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", 3*DefaultMaxPathLength), nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items", nil)
+		req.Pattern = "/" + strings.Repeat("a", 3*DefaultMaxPathLength)
 		req.Header.Set("User-Agent", strings.Repeat("u", 3*DefaultMaxUserAgentLength))
 		got := loggedFields(t, req, WithLogClientDetails(true))
 
@@ -65,7 +66,8 @@ func TestHandler_CapsPathAndUserAgent(t *testing.T) {
 
 	t.Run("configured caps", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/abcdefghijklmnop", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items", nil)
+		req.Pattern = "/abcdefghijklmnop"
 		req.Header.Set("User-Agent", "0123456789abcdef")
 		got := loggedFields(t, req, WithLogClientDetails(true), WithMaxPathLength(8), WithMaxUserAgentLength(6))
 
@@ -75,20 +77,22 @@ func TestHandler_CapsPathAndUserAgent(t *testing.T) {
 
 	t.Run("values within the caps are logged as is", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/items/42", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/items/private-path-marker", nil)
+		req.Pattern = "GET /api/v1/items/{id}"
 		req.Header.Set("User-Agent", "curl/8.4.0")
 		got := loggedFields(t, req, WithLogClientDetails(true))
 
-		require.Equal(t, "/api/v1/items/42", got[FieldKeyHTTPTarget])
+		require.Equal(t, "/api/v1/items/{id}", got[FieldKeyHTTPTarget])
 		require.Equal(t, "curl/8.4.0", got[observability.FieldKeyClientUserAgent])
 	})
 
 	t.Run("a non-positive cap keeps the default", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/items/42", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/items/private-path-marker", nil)
+		req.Pattern = "GET /api/v1/items/{id}"
 		got := loggedFields(t, req, WithLogClientDetails(true), WithMaxPathLength(0), WithMaxUserAgentLength(-1))
 
-		require.Equal(t, "/api/v1/items/42", got[FieldKeyHTTPTarget])
+		require.Equal(t, "/api/v1/items/{id}", got[FieldKeyHTTPTarget])
 	})
 }
 

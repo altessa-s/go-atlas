@@ -16,6 +16,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/realip"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/requestid"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 
 	corestrings "github.com/altessa-s/go-atlas-core/text/strings"
 	tracingmw "github.com/altessa-s/go-atlas/transport/http/server/middlewares/tracing"
@@ -75,6 +76,11 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		start := time.Now()
+		// Snapshot the router's registered template before dispatch can change Pattern.
+		route := router.RouteTemplate(r)
+		if route != router.UnknownRoute {
+			route = corestrings.TruncateBytes(route, m.opts.maxPathLength, TruncationSuffix)
+		}
 
 		sw := middlewares.NewResponseWriter(w, false)
 		defer sw.Release()
@@ -97,15 +103,14 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		if actor.UserAgent == "" {
 			actor.UserAgent = r.UserAgent()
 		}
-		// The path and the User-Agent are client-controlled: cap what one
-		// request can write into the audit store.
+		// Cap the client-controlled User-Agent before writing it to the audit store.
 		actor.UserAgent = corestrings.TruncateBytes(actor.UserAgent, m.opts.maxUserAgentLength, TruncationSuffix)
 
 		ctx := r.Context()
 		info := audit.RequestInfo{
 			Action:       httpMethodToAction(r.Method),
 			ResourceType: "http.endpoint",
-			ResourcePath: corestrings.TruncateBytes(r.URL.Path, m.opts.maxPathLength, TruncationSuffix),
+			ResourcePath: route,
 			Actor:        actor,
 			Context: audit.NewEventContext(
 				tracing.TraceIDFromContext(ctx),

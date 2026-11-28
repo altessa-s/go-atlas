@@ -102,7 +102,7 @@ func WithLogger(v *slog.Logger) Option {
 
 // WithMaxPathLength sets the maxPathLength option.
 //
-// maxPathLength caps, in bytes, the URL path stored as the event's
+// maxPathLength caps, in bytes, the route template stored as the event's
 // resource path. A longer path is truncated, never rejected. Values below
 // 1 are ignored.
 func WithMaxPathLength(v int) Option {

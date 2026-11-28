@@ -18,6 +18,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth/mtls"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/realip"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 	"github.com/altessa-s/go-atlas/transport/policy/fallback"
 
 	sharedlimiter "github.com/altessa-s/go-atlas/coord/limiters"
@@ -87,11 +88,11 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 }
 
 func (m *middleware) rateLimit(w http.ResponseWriter, r *http.Request) error {
-	path := r.URL.Path
+	route := router.RouteTemplate(r)
 	ctx := r.Context()
 
 	if m.ShouldIgnoreRequest(r) {
-		m.LogIgnored(ctx, path)
+		m.LogIgnored(ctx, route)
 		return nil
 	}
 
@@ -106,7 +107,7 @@ func (m *middleware) rateLimit(w http.ResponseWriter, r *http.Request) error {
 	info, err := m.limiter.Limit(ctx)
 
 	if info != nil {
-		m.LogDebug(ctx, "setting rate limit headers", path,
+		m.LogDebug(ctx, "setting rate limit headers", route,
 			slog.String("method", r.Method),
 			slog.Int64("limit", info.Limit),
 			slog.Int64("remaining", info.Remaining),
@@ -119,7 +120,7 @@ func (m *middleware) rateLimit(w http.ResponseWriter, r *http.Request) error {
 
 	if err != nil {
 		if errors.Is(err, sharedlimiter.ErrLimitExceeded) {
-			m.LogDebug(ctx, "rate limit exceeded", path,
+			m.LogDebug(ctx, "rate limit exceeded", route,
 				slog.String("method", r.Method))
 			if info != nil {
 				w.Header().Set(httpx.RetryAfter, strconv.FormatInt(retryAfterSeconds(info.Reset, time.Now()), 10))
@@ -128,7 +129,7 @@ func (m *middleware) rateLimit(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
-		m.LogWarn(ctx, "rate limit check failed", path, nil, slog.String("classification", diagnostics.ErrorClass(err)),
+		m.LogWarn(ctx, "rate limit check failed", route, nil, slog.String("classification", diagnostics.ErrorClass(err)),
 			slog.String("method", r.Method))
 
 		switch m.fallbackBehavior {
@@ -143,7 +144,7 @@ func (m *middleware) rateLimit(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	m.LogDebug(ctx, "rate limit check passed", path,
+	m.LogDebug(ctx, "rate limit check passed", route,
 		slog.String("method", r.Method))
 	return nil
 }

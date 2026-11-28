@@ -23,6 +23,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth/mtls"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 	"github.com/altessa-s/go-atlas/transport/policy/fallback"
 
 	coremaps "github.com/altessa-s/go-atlas-core/collections/maps"
@@ -154,9 +155,11 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		// 3. Lifecycle (Success/Error), deferred so a panicking handler
 		// releases its lock while the panic keeps unwinding.
 		panicked := true
+		// Snapshot the router's registered template before dispatch can change Pattern.
+		route := router.RouteTemplate(r)
 		defer func() {
 			if storageKey != "" {
-				m.finalize(r, sw, storageKey, lockState, panicked)
+				m.finalize(r, sw, route, storageKey, lockState, panicked)
 			}
 		}()
 
@@ -172,7 +175,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 // under internalidem.FinalizeContext, so a client that disconnected does not
 // leave the key in progress until the lock expires.
 func (m *middleware) finalize(
-	r *http.Request, sw *middlewares.ResponseWriter, storageKey string, lockState *idempotency.State, panicked bool,
+	r *http.Request, sw *middlewares.ResponseWriter, route, storageKey string, lockState *idempotency.State, panicked bool,
 ) {
 	ctx, cancel := internalidem.FinalizeContext(r.Context())
 	defer cancel()
@@ -189,24 +192,24 @@ func (m *middleware) finalize(
 		// and another node took over — our result is dropped rather than
 		// overwriting the new holder's state.
 		if err := m.i.Complete(ctx, storageKey, m.completionData(r, sw, panicked), lockState); err != nil {
-			m.LogWarn(ctx, "idempotency key not completed", r.URL.Path, nil,
+			m.LogWarn(ctx, "idempotency key not completed", route, nil,
 				slog.String("classification", diagnostics.ErrorClass(err)), slog.String("method", r.Method))
 		}
 		return
 	}
 	// Release only the lock owned by this failed request.
 	if err := m.i.Release(ctx, storageKey, lockState); err != nil {
-		m.LogWarn(ctx, "idempotency key not released", r.URL.Path, nil,
+		m.LogWarn(ctx, "idempotency key not released", route, nil,
 			slog.String("classification", diagnostics.ErrorClass(err)), slog.String("method", r.Method))
 	}
 }
 
 func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (string, *idempotency.State, error) {
-	path := r.URL.Path
+	route := router.RouteTemplate(r)
 	ctx := r.Context()
 
 	if m.ShouldIgnoreRequest(r) {
-		m.LogIgnored(ctx, path)
+		m.LogIgnored(ctx, route)
 		return "", nil, nil
 	}
 
@@ -225,7 +228,7 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 
 	idempotencyKey := m.requestKey(r)
 	if idempotencyKey == "" {
-		m.LogDebug(ctx, "no idempotency key found", path,
+		m.LogDebug(ctx, "no idempotency key found", route,
 			slog.String("method", r.Method))
 
 		if policy.Mandatory(m.opts.enforceMandatory) {
@@ -236,7 +239,7 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 	}
 
 	if err := m.opts.keyFormatValidator(idempotencyKey); err != nil {
-		m.LogDebug(ctx, "invalid idempotency key format", path,
+		m.LogDebug(ctx, "invalid idempotency key format", route,
 			m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 		m.opts.errorHandler(w, r, ErrorIDKInvalidFormat, nil)
 		return "", nil, errIdempotencyKeyInvalidFormat
@@ -244,7 +247,7 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 
 	storageKey := m.buildKey(r.Method, r.URL.EscapedPath(), idempotencyKey)
 
-	m.LogDebug(ctx, "checking idempotency key", path,
+	m.LogDebug(ctx, "checking idempotency key", route,
 		m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 
 	fingerprint, err := m.requestFingerprint(r)
@@ -253,7 +256,7 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge || errors.Is(err, spool.ErrTooLarge) {
 			scenario = ErrorIDKBodyTooLarge
 		}
-		m.LogDebug(ctx, "request body could not be fingerprinted", path, slog.String("classification", diagnostics.ErrorClass(err)))
+		m.LogDebug(ctx, "request body could not be fingerprinted", route, slog.String("classification", diagnostics.ErrorClass(err)))
 		m.opts.errorHandler(w, r, scenario, nil)
 		return "", nil, errKeyNotUnique
 	}
@@ -271,11 +274,11 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 	outcome, record := internalidem.ClassifyLock(locked, state != nil, lockStatus, data, errKind)
 	switch outcome {
 	case internalidem.LockFingerprintMismatch:
-		m.LogDebug(ctx, "idempotency key used for a different request", path, m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
+		m.LogDebug(ctx, "idempotency key used for a different request", route, m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 		m.opts.errorHandler(w, r, ErrorIDKMismatch, nil)
 		return "", nil, errKeyNotUnique
 	case internalidem.LockOwnerMismatch:
-		m.LogDebug(ctx, "idempotency key belongs to another caller", path, m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
+		m.LogDebug(ctx, "idempotency key belongs to another caller", route, m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 		// A ReplayAuthorizer refusal carrying an HTTP status (404 to hide
 		// the record) is answered with that status and its standard text.
 		if se, ok := errors.AsType[httpStatusError](err); ok {
@@ -291,14 +294,14 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 	case internalidem.LockNilState:
 		return "", nil, m.handleStorageError(w, r, errors.New("lock failed but state is nil"))
 	case internalidem.LockInProgress:
-		m.LogDebug(ctx, "idempotency key in progress", path,
+		m.LogDebug(ctx, "idempotency key in progress", route,
 			m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 
 		w.Header().Set(m.opts.idempotencyKeyStatusHeader, "in_progress")
 		m.opts.errorHandler(w, r, ErrorIDKInProgress, state)
 		return "", nil, errKeyNotUnique
 	case internalidem.LockCompleted:
-		m.LogDebug(ctx, "idempotency key already used", path,
+		m.LogDebug(ctx, "idempotency key already used", route,
 			m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 
 		w.Header().Set(m.opts.idempotencyKeyStatusHeader, "success")
@@ -317,7 +320,7 @@ func (m *middleware) checkIdempotency(w http.ResponseWriter, r *http.Request) (s
 	case internalidem.LockAcquired:
 	}
 
-	m.LogDebug(ctx, "idempotency key registered", path,
+	m.LogDebug(ctx, "idempotency key registered", route,
 		m.keyLogAttrs(ctx, r.Method, idempotencyKey)...)
 
 	// Return the *State so Handler can pass its CAS token to Complete.
@@ -504,7 +507,7 @@ func isSafeMethod(method string) bool {
 }
 
 func (m *middleware) handleStorageError(w http.ResponseWriter, r *http.Request, err error) error {
-	m.LogWarn(r.Context(), "idempotency storage error", r.URL.Path, nil, slog.String("classification", diagnostics.ErrorClass(err)),
+	m.LogWarn(r.Context(), "idempotency storage error", router.RouteTemplate(r), nil, slog.String("classification", diagnostics.ErrorClass(err)),
 		slog.String("method", r.Method))
 
 	switch m.opts.fallbackBehavior {
