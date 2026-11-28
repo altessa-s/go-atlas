@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"math/big"
 	"net/url"
 	"testing"
 
@@ -127,16 +128,62 @@ func TestPeerCertificate(t *testing.T) {
 
 	_, err = mtls.PeerCertificate(t.Context())
 	require.ErrorIs(t, err, mtls.ErrNoPeer)
+
+	got, err = mtls.PeerCertificate(ctxWithVerifiedCert(t.Context(), nil))
+	require.ErrorIs(t, err, mtls.ErrNoVerifiedCert)
+	require.Nil(t, got)
 }
 
 // TestPeerCredential stands the verified certificate in for a bearer token and refuses a call without one.
 func TestPeerCredential(t *testing.T) {
 	t.Parallel()
-	cert := spiffeCert(t, "spiffe://example.org/x")
+	cert := &x509.Certificate{SerialNumber: big.NewInt(42)}
 	token, err := mtls.PeerCredential().ExtractToken(ctxWithVerifiedCert(t.Context(), cert))
 	require.NoError(t, err)
-	require.Equal(t, cert.SerialNumber.String(), token)
+	require.Equal(t, "42", token)
+}
 
-	_, err = mtls.PeerCredential().ExtractToken(t.Context())
-	require.Equal(t, codes.Unauthenticated, status.Code(err))
+func TestPeerCredentialUnauthenticated(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ctx  func(t *testing.T) context.Context
+	}{
+		{"no peer", func(t *testing.T) context.Context { return t.Context() }},
+		{"not tls", func(t *testing.T) context.Context {
+			return peer.NewContext(t.Context(), &peer.Peer{})
+		}},
+		{"no verified chains", func(t *testing.T) context.Context {
+			return peer.NewContext(t.Context(), &peer.Peer{AuthInfo: credentials.TLSInfo{}})
+		}},
+		{"empty verified chain", func(t *testing.T) context.Context {
+			return peer.NewContext(t.Context(), &peer.Peer{
+				AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}},
+			})
+		}},
+		{"unverified peer cert", func(t *testing.T) context.Context {
+			return peer.NewContext(t.Context(), &peer.Peer{
+				AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+					PeerCertificates: []*x509.Certificate{{SerialNumber: big.NewInt(42)}},
+				}},
+			})
+		}},
+		{"nil leaf", func(t *testing.T) context.Context {
+			return ctxWithVerifiedCert(t.Context(), nil)
+		}},
+		{"nil serial number", func(t *testing.T) context.Context {
+			return ctxWithVerifiedCert(t.Context(), spiffeCert(t, "spiffe://example.org/x"))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := tc.ctx(t)
+			require.NotPanics(t, func() {
+				token, err := mtls.PeerCredential().ExtractToken(ctx)
+				require.Equal(t, codes.Unauthenticated, status.Code(err), "token = %q", token)
+				require.Empty(t, token)
+			})
+		})
+	}
 }
