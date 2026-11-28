@@ -24,6 +24,7 @@ import (
 	"github.com/altessa-s/go-atlas/observability/health"
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/metrics/adapters/memory"
+	"github.com/altessa-s/go-atlas/store/postgres"
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 	postgresconfig "github.com/altessa-s/go-atlas/config/postgres"
@@ -152,8 +153,8 @@ func TestTLSBuildAndDiagnostics(t *testing.T) {
 					require.ErrorIs(t, err, coreerrs.ErrInvalidArgument)
 					require.Empty(t, startup, "a reserved pool's bad CA must fail before opening the primary")
 				} else {
-					var certErr *tls.CertificateVerificationError
-					require.ErrorAs(t, err, &certErr)
+					require.ErrorIs(t, err, postgres.ErrTLSCertificateVerification)
+					require.ErrorIs(t, err, coreerrs.ErrUnavailable)
 				}
 			}
 		})

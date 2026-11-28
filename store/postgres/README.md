@@ -143,14 +143,31 @@ subsystem SQL stores apply the same limit through their `database/sql` connectio
 or scan error is final. Use an executor with contexts for the same logical database. Call `CheckDatabase(ctx, db)` at a boundary that accepts a
 transaction context and a separately supplied pool. Call `CheckDirect(ctx, conn, database)` before session-level work to verify backend identity and
 reject a transaction pooler with `ErrDirectConnectionRequired`. Code using `*sql.DB` directly receives Go's native bad-connection retry policy.
-Diagnostics format only the operation, Go error type and validated SQLSTATE, omitting raw driver and DSN text while keeping the underlying cause
-available to `errors.Is` and `errors.As`. A storage built on this package gives its own statement errors the same form with
-`Diagnostic(op, err)` before returning them. `Classify` and `ClassifyContext` identify integrity violations (with the constraint name), retryable
-transaction failures, connection failures, timeouts, statement timeouts and cancellations. Use `kind.RetryableTransaction()` to identify failures
-eligible for whole-transaction replay. An ambiguous connection failure can represent a committed write. PostgreSQL reports both server-side timeout and
-cancellation as SQLSTATE 57014. `ClassifyContext(ctx, err)` classifies this code as `Timeout` for a deadline, `Canceled` for cancellation, and
-`StatementTimeout` for an active or nil context, regardless of the server message. `Classify(err)` uses English server messages for 57014 and
-returns `Unknown` for unrecognized text.
+
+Use `Diagnostic(op, err)` when returning statement errors across a storage boundary. It discards the driver error and formats only the operation,
+Go error type and validated SQLSTATE. The returned error supports `SQLState() string` and matches the following targets with `errors.Is`.
+
+| Failure                           | PostgreSQL targets                        | Core error class        |
+|-----------------------------------|-------------------------------------------|-------------------------|
+| Unique constraint violation       | `Unique`                                  | `ErrAlreadyExists`      |
+| Foreign key or check violation    | `ForeignKey`, `Check`                     | `ErrFailedPrecondition` |
+| Serialization failure or deadlock | `Serialization`, `Deadlock`               |                         |
+| Query or context cancellation     | `Canceled`                               |                         |
+| Server statement timeout          | `StatementTimeout`, `Timeout`             |                         |
+| Client context deadline           | `Timeout`                                |                         |
+| Connection failure                | `ConnectionBeforeSend`, `ConnectionLost`  | `ErrUnavailable`       |
+| Network timeout                   | `Timeout` and the connection failure kind | `ErrUnavailable`      |
+
+Diagnostics also preserve existing matches to core error classes, `context.Canceled`, `context.DeadlineExceeded`, `sql.ErrNoRows`,
+`sql.ErrConnDone`, `sql.ErrTxDone`, and `driver.ErrBadConn`. A server statement timeout matches `Timeout` without implying a client deadline.
+Server certificate verification failures match `ErrTLSCertificateVerification`.
+
+`Classify` and `ClassifyContext` work with both driver errors and diagnostics, including constraint names for integrity violations.
+`UniqueViolation` returns the constraint name, `IsUniqueViolation` tests for the violation, and `IsRetryable` identifies failures eligible for
+whole-transaction replay. An ambiguous connection failure can represent a committed write. PostgreSQL reports server-side timeout and cancellation as
+SQLSTATE 57014. `ClassifyContext(ctx, err)` classifies this code as `Timeout` for a deadline, `Canceled` for cancellation, and `StatementTimeout` for
+an active or nil context. `Classify(err)` uses English server messages for 57014 and returns `Unknown` for unrecognized text. A diagnostic with
+unrecognized 57014 text matches `Canceled` for callers checking the SQLSTATE class.
 
 ## Migrations
 
