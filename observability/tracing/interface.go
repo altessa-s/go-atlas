@@ -34,8 +34,10 @@ type TracerProvider interface {
 // Recorder creates [Span] instances for tracking operations.
 // Obtain via [Tracer.Recorder].
 type Recorder interface {
-	// Start creates a new span and returns the updated context.
-	// The returned context contains the span and should be used for child spans.
+	// Start returns a span and the context to use for child spans.
+	// When Start creates a span, it adds the span to the returned context.
+	// When [WithSampledParent] skips span creation, Start returns ctx unchanged
+	// and a no-op span. The context retains any existing parent span.
 	//
 	// Example:
 	//   ctx, span := recorder.Start(ctx, "ProcessOrder")

@@ -39,9 +39,10 @@ option types; a custom `Tracer`, `Recorder` or `Span` resolves them with `ApplyR
 `WithSampledParent` records a span only under a sampled parent span; without one `Start` returns the context unchanged and a span that records
 nothing, so background work outside a sampled trace starts no trace of its own.
 
-`WithAttributes`, `WithLinks` and `WithEventAttributes` accumulate across repeated options; the others are last-wins. On a recording span,
-`SetAttributes` (as well as start and sampler-returned attributes) deduplicates keys with last-wins semantics. `WithStackTrace(true)` attaches the
-caller stack under `exception.stacktrace` on both `Span.RecordError` and `Span.AddEvent`.
+`WithAttributes`, `WithLinks` and `WithEventAttributes` accumulate across repeated options. `WithSampledParent()` enables the sampled-parent
+requirement each time it is applied. For the remaining options, the last value wins. On a recording span, `SetAttributes` (as well as start and
+sampler-returned attributes) deduplicates keys with last-wins semantics. `WithStackTrace(true)` attaches the caller stack under
+`exception.stacktrace` on both `Span.RecordError` and `Span.AddEvent`.
 
 | Span limit option   | Optional YAML key under `tracing.spanLimits` | Default | Description                                                                                                           |
 |---------------------|----------------------------------------------|---------|-----------------------------------------------------------------------------------------------------------------------|
