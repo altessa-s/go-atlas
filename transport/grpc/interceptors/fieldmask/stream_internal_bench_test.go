@@ -23,7 +23,7 @@ func BenchmarkStreamReadMask(b *testing.B) {
 	const method = "/x.v1.X/ListResources"
 	newRI := func() *requestInterceptor {
 		opts := newOptions()
-		_, builtinRead := newBuiltinExtractors(nil, opts.metadataReadMaskHeader)
+		_, builtinRead := newBuiltinExtractors(nil, opts)
 		ic := &interceptor{
 			BaseInterceptor: interceptors.NewBaseInterceptorWithFilter(interceptorName, nil, nil, opts.logger),
 			opts:            opts,
