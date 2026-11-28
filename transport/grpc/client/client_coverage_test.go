@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -318,33 +319,46 @@ func TestWithInterceptors(t *testing.T) {
 	require.Equal(t, "echo:second/first/request", got)
 }
 
-// TestClient_TimeoutCeiling shortens a caller deadline beyond the configured timeouts only with WithTimeoutCeiling.
 func TestClient_TimeoutCeiling(t *testing.T) {
 	t.Parallel()
 
+	const (
+		queryTimeout    = 2 * time.Second
+		mutationTimeout = 3 * time.Second
+		farTimeout      = time.Hour
+		nearTimeout     = time.Second
+	)
 	b := startBackend(t)
-	far, cancel := context.WithTimeout(t.Context(), time.Hour)
-	defer cancel()
+	plain := newClient(t, b, client.WithQueryTimeout(queryTimeout), client.WithMutationTimeout(mutationTimeout))
+	capped := newClient(t, b, client.WithQueryTimeout(queryTimeout), client.WithMutationTimeout(mutationTimeout), client.WithTimeoutCeiling())
 
-	plain := newClient(t, b, client.WithQueryTimeout(2*time.Second), client.WithMutationTimeout(3*time.Second))
-	ctx, done := plain.ApplyQueryTimeout(far)
-	defer done()
-	deadline, _ := ctx.Deadline()
-	require.WithinDuration(t, time.Now().Add(time.Hour), deadline, time.Second, "a caller deadline wins without the ceiling")
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		far, cancelFar := context.WithDeadline(t.Context(), now.Add(farTimeout))
+		defer cancelFar()
+		near, cancelNear := context.WithDeadline(t.Context(), now.Add(nearTimeout))
+		defer cancelNear()
 
-	capped := newClient(t, b, client.WithQueryTimeout(2*time.Second), client.WithMutationTimeout(3*time.Second), client.WithTimeoutCeiling())
-	ctx, done = capped.ApplyQueryTimeout(far)
-	defer done()
-	deadline, _ = ctx.Deadline()
-	require.WithinDuration(t, time.Now().Add(2*time.Second), deadline, time.Second)
-	ctx, done = capped.ApplyMutationTimeout(far)
-	defer done()
-	deadline, _ = ctx.Deadline()
-	require.WithinDuration(t, time.Now().Add(3*time.Second), deadline, time.Second)
-
-	near, cancelNear := context.WithTimeout(t.Context(), time.Second)
-	defer cancelNear()
-	ctx, done = capped.ApplyQueryTimeout(near)
-	defer done()
-	require.Equal(t, near, ctx, "a sooner caller deadline stays")
+		for _, tt := range []struct {
+			name  string
+			apply func(context.Context) (context.Context, context.CancelFunc)
+			ctx   context.Context
+			want  time.Duration
+		}{
+			{"plain query with later deadline", plain.ApplyQueryTimeout, far, farTimeout},
+			{"plain mutation with later deadline", plain.ApplyMutationTimeout, far, farTimeout},
+			{"capped query with later deadline", capped.ApplyQueryTimeout, far, queryTimeout},
+			{"capped mutation with later deadline", capped.ApplyMutationTimeout, far, mutationTimeout},
+			{"capped query with earlier deadline", capped.ApplyQueryTimeout, near, nearTimeout},
+			{"capped mutation with earlier deadline", capped.ApplyMutationTimeout, near, nearTimeout},
+			{"capped query without deadline", capped.ApplyQueryTimeout, t.Context(), queryTimeout},
+			{"capped mutation without deadline", capped.ApplyMutationTimeout, t.Context(), mutationTimeout},
+		} {
+			ctx, cancel := tt.apply(tt.ctx)
+			deadline, ok := ctx.Deadline()
+			cancel()
+			require.True(t, ok, "%s: expected a deadline", tt.name)
+			require.Equal(t, tt.want, deadline.Sub(now), tt.name)
+		}
+	})
 }
