@@ -14,8 +14,8 @@ import (
 
 // Constants for default server options.
 const (
-	// DefaultAddress is the default server address.
-	DefaultAddress = ":0"
+	// DefaultAddress binds to IPv4 loopback on an ephemeral port.
+	DefaultAddress = "127.0.0.1:0"
 	// DefaultName is the default server name.
 	DefaultName = ""
 )

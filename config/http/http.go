@@ -14,7 +14,7 @@ import (
 
 // Default values for Http configuration.
 const (
-	defaultHttpListenAddress     = "0.0.0.0:9080"
+	defaultHttpListenAddress     = "127.0.0.1:9080"
 	defaultHttpReadTimeout       = 300 * time.Second
 	defaultHttpReadHeaderTimeout = 10 * time.Second
 	defaultHttpIdleTimeout       = 600 * time.Second
@@ -46,8 +46,8 @@ type Config struct {
 	RouterPrefix string `yaml:"routerPrefix"`
 
 	// ListenAddress specifies the address and port to bind the Http server to.
-	// Defaults to "0.0.0.0:9080" which binds to all interfaces on port 9080.
-	ListenAddress string `yaml:"listenAddress" default:"0.0.0.0:9080"`
+	// Defaults to "127.0.0.1:9080" on IPv4 loopback.
+	ListenAddress string `yaml:"listenAddress" default:"127.0.0.1:9080"`
 
 	// ReadTimeout is the maximum duration for reading the entire request,
 	// including the body. Defaults to 300 seconds.

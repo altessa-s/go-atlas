@@ -116,11 +116,9 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 			require.NotContains(t, logOutput, pathSecret)
 			require.NotContains(t, logOutput, querySecret)
 			require.NotContains(t, spanOutput, querySecret)
+			require.NotContains(t, spanOutput, pathSecret)
 			if tc.optIn {
 				require.Contains(t, logOutput, `"query":"REDACTED"`)
-				require.Contains(t, spanOutput, pathSecret)
-			} else {
-				require.NotContains(t, spanOutput, pathSecret)
 			}
 			for _, secret := range []string{hostSecret, agentSecret, ipSecret, "kaboom"} {
 				if tc.optIn {
@@ -157,6 +155,12 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 				route, ok := span.Attributes[tracingmw.HTTPRouteKey].(string)
 				require.True(t, ok)
 				require.Equal(t, "GET "+route, span.Name)
+				if tc.optIn {
+					require.Equal(t, route, span.Attributes[tracingmw.HTTPTargetKey])
+					host, ok := span.Attributes[tracingmw.HTTPHostKey].(string)
+					require.True(t, ok)
+					require.Equal(t, "http://"+host+route, span.Attributes[tracingmw.HTTPURLKey])
+				}
 				routeCounts[route]++
 			}
 			require.Equal(t, map[string]int{"/ops/readyz": 1, "/_unknown": 2, "/ops/boom": 1}, routeCounts)

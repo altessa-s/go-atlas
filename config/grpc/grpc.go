@@ -17,7 +17,7 @@ import (
 
 // Default values for Grpc configuration.
 const (
-	defaultGrpcListenAddress = "0.0.0.0:7777"
+	defaultGrpcListenAddress = "127.0.0.1:7777"
 	defaultGrpcReflection    = false
 
 	// MaxMessageSize caps the value operators can configure for
@@ -148,8 +148,8 @@ type Config struct {
 	TLS *TLS `yaml:"tls" default:"-"`
 
 	// ListenAddress specifies the address and port to bind the gRPC server to.
-	// Defaults to "0.0.0.0:7777" which binds to all interfaces on port 7777.
-	ListenAddress string `yaml:"listenAddress" default:"0.0.0.0:7777"`
+	// Defaults to "127.0.0.1:7777" on IPv4 loopback.
+	ListenAddress string `yaml:"listenAddress" default:"127.0.0.1:7777"`
 
 	// Reflection enables or disables gRPC server reflection.
 	// When enabled, clients can discover available services and methods.

@@ -32,7 +32,7 @@ func TestDefault(t *testing.T) {
 	t.Parallel()
 
 	c := httpconfig.Default()
-	require.Equal(t, "0.0.0.0:9080", c.ListenAddress)
+	require.Equal(t, "127.0.0.1:9080", c.ListenAddress)
 	require.Equal(t, 10*time.Second, c.ReadHeaderTimeout)
 	require.NoError(t, c.Validate())
 

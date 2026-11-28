@@ -32,7 +32,7 @@ Each call to `RegisterHandlers` appends handlers. Implement `Register(grpc.Servi
 
 | Option              | Default  | Description                                                                   |
 |---------------------|----------|-------------------------------------------------------------------------------|
-| `WithAddress`, `WithName`, `WithLogger` | :0, empty, discard | TCP listen address and lifecycle logging |
+| `WithAddress`, `WithName`, `WithLogger` | `127.0.0.1:0`, empty, discard | TCP listen address and lifecycle logging |
 | `WithTLSConfig` | nil | TLS settings for the listener |
 | `WithLifecycleTimeouts` | See below | Startup verification, graceful shutdown limit, and warning interval |
 | `WithGrpcOptions`   | --       | Appends `grpc.ServerOption` values in call order                               |

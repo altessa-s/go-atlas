@@ -19,8 +19,11 @@ import (
 )
 
 func TestNewBaseServer(t *testing.T) {
+	t.Parallel()
+
 	s := NewBaseServer(WithAddress(":0"))
 	require.NotNil(t, s)
+	require.Equal(t, ":0", s.Address())
 	require.False(t, s.IsStarted(), "new server should not be started")
 	require.False(t, s.IsShutdown(), "new server should not be shutdown")
 }
@@ -62,13 +65,18 @@ func TestBaseServer_Timeouts(t *testing.T) {
 }
 
 func TestBaseServer_Listen(t *testing.T) {
-	s := NewBaseServer(WithAddress("127.0.0.1:0"))
+	t.Parallel()
+
+	s := NewBaseServer()
+	require.Equal(t, "127.0.0.1:0", s.Address())
 	ln, err := s.Listen()
 	require.NoError(t, err)
 	defer ln.Close()
 
 	require.True(t, s.HasListener(), "HasListener() = false after Listen()")
-	require.NotEqual(t, "", s.Address())
+	host, _, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", host)
 
 	// Second call should return same listener
 	ln2, err := s.Listen()
