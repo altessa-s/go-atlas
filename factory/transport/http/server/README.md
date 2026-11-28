@@ -109,7 +109,7 @@ factory.New(cfg.Http).
 |--------|-------------|
 | `WithReadTimeout` | Overrides the read timeout from config |
 | `WithReadHeaderTimeout` | Overrides the header-read timeout from config |
-| `WithWriteTimeout` | Overrides the write timeout from config |
+| `WithWriteTimeout` | Overrides the write timeout from config. Zero disables it. |
 | `WithIdleTimeout` | Overrides the idle timeout from config |
 
 ### TLS

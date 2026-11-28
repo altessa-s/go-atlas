@@ -20,6 +20,36 @@ import (
 	"github.com/altessa-s/go-atlas/transport/http/server/router/std"
 )
 
+func TestHTTPServerWriteTimeout(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		want time.Duration
+	}{
+		{name: "omitted", want: DefaultWriteTimeout},
+		{name: "disabled", opts: []Option{WithWriteTimeout(0)}, want: 0},
+		{name: "positive", opts: []Option{WithWriteTimeout(time.Second)}, want: time.Second},
+		{name: "negative keeps previous setting", opts: []Option{WithWriteTimeout(time.Second), WithWriteTimeout(-1)}, want: time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := append([]Option{WithRouter(std.New()), WithAddress("127.0.0.1:0")}, tc.opts...)
+			srv, err := New(opts...)
+			require.NoError(t, err)
+			require.NoError(t, srv.Start())
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+				defer cancel()
+				require.NoError(t, srv.Shutdown(ctx))
+			})
+			require.Equal(t, tc.want, srv.http.WriteTimeout)
+		})
+	}
+}
+
 func TestHTTPServerGeneralOptionsAndErrorLogger(t *testing.T) {
 	t.Parallel()
 

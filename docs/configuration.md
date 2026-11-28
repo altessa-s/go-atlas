@@ -430,6 +430,9 @@ reconnects after an outage. See [ADR 0002](adr/0002-grpc-client-dns-resolver.md)
 
 ## Transport policies
 
+Set `http.writeTimeout` to `"0s"` to disable the HTTP response write timeout for long-lived responses such as SSE. The HTTP server factory
+uses 300 seconds when the setting is omitted. [HTTP server configuration](../config/http/README.md#response-write-timeout)
+
 For a gRPC server without authentication, set `grpc.interceptors.cache.publicMethods` to the exact full RPC names eligible for shared caching.
 Register a response policy for each method with `UseCacheMethodPolicies` in the gRPC server factory. Default cache metadata keys cover API version,
 feature flags, and the read mask. Caller identity comes from verified context. [gRPC cache](../transport/grpc/interceptors/cache/README.md)
