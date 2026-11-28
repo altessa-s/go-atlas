@@ -11,10 +11,11 @@ held in an [`auth/scope.Registry`](../../../../auth/scope/README.md) through an 
 Callback failures retain their gRPC code and support sentinel matching with `errors.Is`. Logs and observers receive a fixed classification. The client
 receives the code name, with callback messages and status details discarded.
 
-A callback that refuses deliberately returns a `*Rejection`: the client then also receives an `ErrorInfo` with its reason and domain. This applies
-to the token extractor, the auth function and the client authorization alike. A code outside `Canceled`..`Unauthenticated` becomes
-`Unauthenticated`, and a reason that is not an AIP-193 reason (`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`) and a domain that is not a lowercase host name are
-dropped, so a rejection cannot carry callback text either. A nil `*Rejection` is a plain `Unauthenticated` refusal.
+A token extractor, auth function, or client authorization callback can return a `*Rejection` to attach an `ErrorInfo` detail. Use public,
+application-defined constants for `Reason` and `Domain`, independent of request data and callback error text. The auth interceptor attaches
+`ErrorInfo` only when `Reason` matches the AIP-193 format (`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`). It includes `Domain` in that detail only when the
+domain is a valid lowercase host name. A code outside `Canceled`..`Unauthenticated` becomes `Unauthenticated`. A nil `*Rejection` is a plain
+`Unauthenticated` refusal.
 
 ```go
 return ctx, &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED", Domain: "accounts.example.com"}

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -132,6 +133,8 @@ func TestAuthCallbackPlainError(t *testing.T) {
 
 func TestAuthCallbackRejection(t *testing.T) {
 	t.Parallel()
+	unavailable := status.Error(codes.Unavailable, "private provider failure")
+	suspended := &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED"}
 	for _, tc := range []struct {
 		name      string
 		rejection error
@@ -143,7 +146,10 @@ func TestAuthCallbackRejection(t *testing.T) {
 			codes.Unauthenticated, "TOKEN_REVOKED", "accounts.example.com"},
 		{"wrapped", fmt.Errorf("check account: %w", &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED"}),
 			codes.PermissionDenied, "ACCOUNT_SUSPENDED", ""},
+		{"status before rejection", errors.Join(unavailable, suspended), codes.Unavailable, "", ""},
+		{"rejection before status", errors.Join(suspended, unavailable), codes.PermissionDenied, "ACCOUNT_SUSPENDED", ""},
 		{"free text reason", &auth.Rejection{Code: codes.Unauthenticated, Reason: "Bearer private-rejection-token"}, codes.Unauthenticated, "", ""},
+		{"domain without reason", &auth.Rejection{Code: codes.PermissionDenied, Domain: "accounts.example.com"}, codes.PermissionDenied, "", ""},
 		{"free text domain", &auth.Rejection{Code: codes.Unauthenticated, Reason: "TOKEN_REVOKED", Domain: "Bearer private token"},
 			codes.Unauthenticated, "TOKEN_REVOKED", ""},
 		{"no code", &auth.Rejection{Reason: "TOKEN_REVOKED"}, codes.Unauthenticated, "TOKEN_REVOKED", ""},
@@ -211,8 +217,59 @@ func TestRejectionStatus(t *testing.T) {
 	var nilRejection *auth.Rejection
 	require.Equal(t, "Unauthenticated", nilRejection.Error())
 	require.Equal(t, codes.Unauthenticated, nilRejection.GRPCStatus().Code())
-	require.Equal(t, "PermissionDenied: ACCOUNT_SUSPENDED", (&auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED"}).Error())
+	for _, tc := range []struct {
+		name      string
+		rejection *auth.Rejection
+		code      codes.Code
+	}{
+		{"zero value", &auth.Rejection{}, codes.Unauthenticated},
+		{"zero code", &auth.Rejection{Reason: "TOKEN_REVOKED"}, codes.Unauthenticated},
+		{"out of range", &auth.Rejection{Code: codes.Code(99), Reason: "TOKEN_REVOKED"}, codes.Unauthenticated},
+		{"empty reason", &auth.Rejection{Code: codes.PermissionDenied}, codes.PermissionDenied},
+		{"public reason", &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED"}, codes.PermissionDenied},
+		{"free text reason", &auth.Rejection{Code: codes.Unauthenticated, Reason: "Bearer private-rejection-token"}, codes.Unauthenticated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.code.String(), tc.rejection.Error())
+			require.Equal(t, tc.code, tc.rejection.GRPCStatus().Code())
+		})
+	}
 	require.Equal(t, codes.Unauthenticated, (&auth.Rejection{Code: codes.Code(42)}).GRPCStatus().Code())
 	require.Equal(t, codes.Unauthenticated, (&auth.Rejection{Code: codes.OK}).GRPCStatus().Code())
 	require.Equal(t, codes.Aborted, status.Code(&auth.Rejection{Code: codes.Aborted}))
+}
+
+func TestRejectionDomain(t *testing.T) {
+	t.Parallel()
+	label := strings.Repeat("a", 63)
+	maxDomain := strings.Repeat(label+".", 3) + label[:61]
+	for _, tc := range []struct {
+		name   string
+		domain string
+		valid  bool
+	}{
+		{"empty label", "accounts..example.com", false},
+		{"leading hyphen", "accounts.-example.com", false},
+		{"trailing hyphen", "accounts-.example.com", false},
+		{"oversized label", label + "a.example.com", false},
+		{"maximum length label", label + ".example.com", true},
+		{"maximum length domain", maxDomain, true},
+		{"oversized domain", maxDomain + "a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED", Domain: tc.domain}
+			wantDomain := ""
+			if tc.valid {
+				wantDomain = tc.domain
+			}
+			details := r.GRPCStatus().Details()
+			require.Len(t, details, 1)
+			info, ok := details[0].(*errdetails.ErrorInfo)
+			require.True(t, ok)
+			require.Equal(t, r.Reason, info.GetReason())
+			require.Equal(t, wantDomain, info.GetDomain())
+		})
+	}
 }
