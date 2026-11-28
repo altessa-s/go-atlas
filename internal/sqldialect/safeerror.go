@@ -18,6 +18,9 @@ import (
 // sqlStatePattern is a well-formed SQLSTATE: a two-character class and a three-character subclass of digits and upper case letters.
 var sqlStatePattern = regexp.MustCompile(`^[0-9A-Z]{5}$`)
 
+// ErrConnectionSetup marks a driver-confirmed connection setup failure before any statement was sent.
+var ErrConnectionSetup = errors.New("connection setup failed")
+
 // dbClosedError captures the unexported database/sql error from a pool that never connects.
 var dbClosedError = sync.OnceValue(func() error {
 	db := sql.OpenDB(closedConnector{})
@@ -83,8 +86,8 @@ func SQLStates(err error) []string {
 // store/postgres still work.
 //
 // It does not unwrap, and errors.Is matches only kind and the sentinels context.Canceled, context.DeadlineExceeded, sql.ErrConnDone,
-// sql.ErrTxDone, driver.ErrBadConn, and the closed [sql.DB] error, by identity in err's chain. The original error's own Is methods are
-// never called, so a crafted error cannot be probed through it. kind may be nil. A nil err returns nil.
+// sql.ErrTxDone, driver.ErrBadConn, [ErrConnectionSetup], and the closed [sql.DB] error, by identity in err's chain. The original
+// error's own Is methods are never called, so a crafted error cannot be probed through it. kind may be nil. A nil err returns nil.
 func SafeError(kind error, op string, err error) error {
 	if err == nil {
 		return nil
@@ -95,7 +98,7 @@ func SafeError(kind error, op string, err error) error {
 		e.msg = fmt.Sprintf("%s failed (%T, SQLSTATE %s)", op, err, e.state)
 	}
 	for _, s := range [...]error{
-		context.Canceled, context.DeadlineExceeded, sql.ErrConnDone, sql.ErrTxDone, driver.ErrBadConn, dbClosedError(),
+		context.Canceled, context.DeadlineExceeded, sql.ErrConnDone, sql.ErrTxDone, driver.ErrBadConn, ErrConnectionSetup, dbClosedError(),
 	} {
 		if chainHolds(err, s) {
 			e.sentinels = append(e.sentinels, s)
