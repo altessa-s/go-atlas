@@ -19,7 +19,7 @@ import (
 // Option is a functional option for configuring options.
 type Option func(o *options)
 
-// WithAddress sets the TCP listen address. The default is ":0".
+// WithAddress sets the TCP listen address. The default is "127.0.0.1:0".
 func WithAddress[T interface{ string | *string }](v T) Option {
 	return func(o *options) {
 		var value string

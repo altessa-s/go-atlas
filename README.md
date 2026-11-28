@@ -64,6 +64,14 @@ MongoDB repository reads now issue independent queries by default. Pass `mongo.W
 [sharing in-flight queries](store/mongo/README.md#read-deduplication-and-tenant-isolation).
 MongoDB migrations can register [cleanup for a failed up step](store/mongo/migrations/README.md#cleanup-after-a-failed-step).
 
+## Listener default change
+
+The previous defaults bound to all interfaces. Omitting `listenAddress` now binds gRPC to `127.0.0.1:7777` and HTTP to
+`127.0.0.1:9080`. Direct HTTP and gRPC server
+constructors default to `127.0.0.1:0` (an ephemeral port). Deployments that need traffic from outside the host or container
+must set an explicit bind address, such as `0.0.0.0:7777` for gRPC or `0.0.0.0:9080` for HTTP. See the
+[configuration guide](docs/configuration.md#server-listen-addresses).
+
 ## Package Overview
 
 | Package                                                                             | Description                                                                                                                                                         |

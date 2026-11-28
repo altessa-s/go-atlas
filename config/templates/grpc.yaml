@@ -6,8 +6,9 @@
 #grpc:
 #  # <string> Specifies the address to bind to for listening.
 #  # Format: host:port or :port for all interfaces.
-#  # Default value: 0.0.0.0:7777
-#  listenAddress: 0.0.0.0:7777
+#  # Default value: 127.0.0.1:7777
+#  # Set explicitly to 0.0.0.0:7777 to bind to all IPv4 interfaces.
+#  listenAddress: 127.0.0.1:7777
 #
 #  # <bool> Enable gRPC reflection for debugging and development.
 #  # Allows tools like grpcurl to discover available services.

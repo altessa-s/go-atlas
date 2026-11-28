@@ -238,6 +238,17 @@ type Config struct {
 Defaults support environment variable substitution; an unset variable yields an empty value. Defaults are applied only to fields that are still
 zero and were not set explicitly by a file or the environment. A trailing `,skip_zero` (`default:"value,skip_zero"`) is accepted and ignored.
 
+### Server listen addresses
+
+| Setting              | Default         | All IPv4 interfaces |
+|----------------------|-----------------|---------------------|
+| `grpc.listenAddress` | `127.0.0.1:7777` | `0.0.0.0:7777`      |
+| `http.listenAddress` | `127.0.0.1:9080` | `0.0.0.0:9080`      |
+
+Choose an explicit bind address for clients, proxies, or health probes that connect through a non-loopback interface.
+For containers with published ports, configure the listener inside the container as well as publishing the port.
+Direct server constructors default to `127.0.0.1:0`. Use `WithAddress` to set their bind address explicitly.
+
 ---
 
 ## Secret expansion

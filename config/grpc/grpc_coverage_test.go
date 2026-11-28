@@ -6,10 +6,14 @@ package grpcconfig_test
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/altessa-s/go-nomos/loader"
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 	grpcconfig "github.com/altessa-s/go-atlas/config/grpc"
@@ -33,7 +37,7 @@ func TestDefault(t *testing.T) {
 	t.Parallel()
 
 	c := grpcconfig.Default()
-	require.Equal(t, "0.0.0.0:7777", c.ListenAddress)
+	require.Equal(t, "127.0.0.1:7777", c.ListenAddress)
 	require.False(t, c.Reflection)
 	require.NoError(t, c.Validate())
 
@@ -312,4 +316,28 @@ func TestInterceptorFilter_FilterValidationRules(t *testing.T) {
 	verrs := fieldErrors(t, bad.Validate())
 	require.Contains(t, verrs, "IgnoreMethods")
 	require.Contains(t, verrs, "IgnorePatterns")
+}
+
+func TestLoadListenAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{name: "omitted", yaml: "{}", want: "127.0.0.1:7777"},
+		{name: "explicit wildcard", yaml: "listenAddress: 0.0.0.0:7777", want: "0.0.0.0:7777"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "grpc.yaml"), []byte(tc.yaml), 0o600))
+			var cfg grpcconfig.Config
+			_, err := loader.New(nil, loader.WithPath(dir), loader.WithStrict(), loader.WithSkipEnv()).Load(&cfg)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.ListenAddress)
+		})
+	}
 }
