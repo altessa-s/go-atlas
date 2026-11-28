@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -185,7 +186,9 @@ func migrate(ctx context.Context, db *sql.DB, down bool, opts ...Option) error {
 	err = withLock(ctx, acquire, conn, o, func(pinned *sql.DB) error {
 		steps := make([]*goose.Migration, 0, len(registered))
 		for _, m := range registered {
-			steps = append(steps, goose.NewGoMigration(m.Version, transactionalStep(m.Up), transactionalStep(m.Down)))
+			upStep := transactionalStep(m.Up, o.migrationLockTimeout)
+			downStep := transactionalStep(m.Down, o.migrationLockTimeout)
+			steps = append(steps, goose.NewGoMigration(m.Version, upStep, downStep))
 		}
 		p, runErr := goose.NewProvider(goose.DialectPostgres, pinned, nil,
 			goose.WithDisableGlobalRegistry(true), goose.WithGoMigrations(steps...),
@@ -209,7 +212,7 @@ func migrate(ctx context.Context, db *sql.DB, down bool, opts ...Option) error {
 
 // Goose rolls back returned errors. Release the transaction on panic as well, before
 // goose closes its pinned connection (which waits for the transaction to finish).
-func transactionalStep(step MigrationFunc) *goose.GoFunc {
+func transactionalStep(step MigrationFunc, lockTimeout time.Duration) *goose.GoFunc {
 	return &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
 		returned := false
 		defer func() {
@@ -217,6 +220,13 @@ func transactionalStep(step MigrationFunc) *goose.GoFunc {
 				_ = tx.Rollback()
 			}
 		}()
+		if lockTimeout > 0 {
+			milliseconds := strconv.FormatInt(max(1, lockTimeout.Milliseconds()), 10)
+			if _, err := tx.ExecContext(ctx, "SELECT set_config('lock_timeout', $1, true)", milliseconds); err != nil {
+				returned = true
+				return err
+			}
+		}
 		err := step(ctx, tx)
 		returned = true
 		return err

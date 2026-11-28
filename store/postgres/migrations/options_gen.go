@@ -38,6 +38,17 @@ func WithLogger(v *slog.Logger) Option {
 	}
 }
 
+// WithMigrationLockTimeout overrides PostgreSQL's lock_timeout within each up or down step.
+// Without this option, steps use the connection's settings.
+func WithMigrationLockTimeout(v time.Duration) Option {
+	return func(o *options) {
+		if v <= 0 {
+			return
+		}
+		o.migrationLockTimeout = v
+	}
+}
+
 // WithRegistry selects an independent set of migrations for this run.
 func WithRegistry(v *Registry) Option {
 	return func(o *options) {
