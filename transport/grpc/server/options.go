@@ -23,7 +23,7 @@ import (
 const DefaultStartupVerification = timeouts.DefaultStartupVerification
 
 type options struct {
-	// WithAddress sets the TCP listen address. The default is ":0".
+	// WithAddress sets the TCP listen address. The default is "127.0.0.1:0".
 	address string `optval:"lower"`
 	// WithName sets the server name used in lifecycle logs.
 	name string `optval:"lower"`

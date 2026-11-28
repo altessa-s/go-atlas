@@ -42,3 +42,27 @@ func TestLoadWriteTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadListenAddress(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{name: "omitted", yaml: "{}", want: "127.0.0.1:9080"},
+		{name: "explicit wildcard", yaml: "listenAddress: 0.0.0.0:9080", want: "0.0.0.0:9080"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "http.yaml"), []byte(tc.yaml), 0o600))
+			var cfg httpconfig.Config
+			_, err := loader.New(nil, loader.WithPath(dir), loader.WithStrict(), loader.WithSkipEnv()).Load(&cfg)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.ListenAddress)
+		})
+	}
+}
