@@ -69,8 +69,9 @@ optional `Memory`, `Nats` and `Redis` sub-configs. Rate limiters use `limitercon
 
 ## Other subpackages
 
-| Package                       | Description                                         |
-|-------------------------------|-----------------------------------------------------|
-| `config/templates`            | Commented YAML templates for every schema           |
-| `config/internal/utils`       | Internal file-lookup helpers                        |
-| `config/internal/validators`  | Internal custom validators (MongoDB)                |
+| Package                           | Description                                      |
+|-----------------------------------|--------------------------------------------------|
+| [`config/validators`](validators) | Reusable URL rules for application configuration |
+| `config/templates`                | Commented YAML templates for every schema        |
+| `config/internal/utils`           | Internal file-lookup helpers                     |
+| `config/internal/validators`      | Shared internal configuration rules              |
