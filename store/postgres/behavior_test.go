@@ -13,12 +13,14 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 
@@ -37,12 +39,9 @@ func TestClassify(t *testing.T) {
 		{"23505", "", Unique}, {"23503", "", ForeignKey}, {"23514", "", Check}, {"40001", "", Serialization}, {"40P01", "", Deadlock},
 		{"57014", "canceling statement due to statement timeout", StatementTimeout}, {"57014", "canceling statement due to user request", Canceled},
 		{"57014", "unrecognized cancellation diagnostic", Unknown}, {"08006", "", ConnectionLost}, {"57P01", "", ConnectionLost}, {"42P01", "", Unknown},
-		{"55P03", "", LockTimeout}, {"53300", "", ConnectionBeforeSend},
+		{"55P03", "", LockTimeout},
 	} {
 		e := fmt.Errorf("execute: %w", &pgconn.PgError{Code: tc.code, Message: tc.msg, ConstraintName: "items_constraint"})
-		if tc.code == "53300" {
-			e = fmt.Errorf("execute: %w", &pgconn.PgError{Severity: "FATAL", Code: tc.code, Message: "sorry, too many clients already"})
-		}
 		k, name := Classify(e)
 		require.Equal(t, tc.kind, k)
 		if k == Unique || k == Check || k == ForeignKey {
@@ -51,12 +50,12 @@ func TestClassify(t *testing.T) {
 			require.Empty(t, name)
 		}
 	}
-	closed := sql.OpenDB(closedConnector{})
+	closed, _ := testhelpers.NewFakeSQL(t, nil)
 	require.NoError(t, closed.Close())
 	_, closedErr := closed.ExecContext(t.Context(), "SELECT 1")
 	for err, want := range map[error]ErrorKind{nil: Unknown, context.Canceled: Canceled, context.DeadlineExceeded: Canceled,
 		io.ErrUnexpectedEOF: ConnectionLost, driver.ErrBadConn: ConnectionBeforeSend, closedErr: PoolClosed,
-		fmt.Errorf("list: %w", closedErr): PoolClosed, &pgconn.PgError{Severity: "FATAL", Code: "53300"}: ConnectionBeforeSend,
+		fmt.Errorf("list: %w", closedErr): PoolClosed, sql.ErrConnDone: Unknown, sql.ErrTxDone: Unknown,
 		&pgconn.PgError{Code: "55P03", Message: "could not obtain lock on row"}: LockTimeout} {
 		kind, _ := Classify(err)
 		require.Equal(t, want, kind)
@@ -76,6 +75,92 @@ func TestClassify(t *testing.T) {
 	require.ErrorIs(t, Changed(0, nil, missing), missing)
 	require.NoError(t, Changed(1, nil, missing))
 	require.ErrorIs(t, Changed(0, io.EOF, missing), io.EOF)
+}
+
+func TestClassifyTooManyConnectionsDuringStatement(t *testing.T) {
+	t.Parallel()
+
+	db, fake := testhelpers.NewFakeSQL(t, func(string, []any) testhelpers.FakeSQLReply {
+		return testhelpers.FakeSQLReply{Err: &pgconn.PgError{Severity: "ERROR", Code: "53300"}}
+	})
+	_, err := db.ExecContext(t.Context(), "INSERT INTO items DEFAULT VALUES")
+	require.Error(t, err)
+	require.Len(t, fake.Calls(), 1)
+	for _, tc := range []struct {
+		name string
+		err  error
+		want ErrorKind
+	}{
+		{"statement", err, Unknown},
+		{"redacted statement", sqldialect.SafeError(nil, "insert item", err), Unknown},
+		{"fatal outside startup", &pgconn.PgError{Severity: "FATAL", Code: "53300"}, ConnectionLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			kind, _ := Classify(tc.err)
+			require.Equal(t, tc.want, kind)
+			kind, _ = ClassifyContext(t.Context(), tc.err)
+			require.Equal(t, tc.want, kind)
+		})
+	}
+}
+
+func TestClassifyStartupRefusal(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{"53300", "08P01"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := pgconn.ParseConfig("postgres://test@127.0.0.1/db?sslmode=disable")
+			require.NoError(t, err)
+			client, server := net.Pipe()
+			defer client.Close()
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			deadline, _ := ctx.Deadline()
+			require.NoError(t, server.SetDeadline(deadline))
+			done := make(chan error, 1)
+			go func() {
+				backend := pgproto3.NewBackend(server, server)
+				if _, err := backend.ReceiveStartupMessage(); err != nil {
+					done <- err
+					return
+				}
+				backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: code, Message: "connection limit reached"})
+				done <- backend.Flush()
+			}()
+			cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) { return client, nil }
+			_, err = pgconn.ConnectConfig(ctx, cfg)
+			require.Error(t, err)
+			require.NoError(t, <-done)
+			_, ok := errors.AsType[*pgconn.ConnectError](err)
+			require.True(t, ok)
+			pgErr, ok := errors.AsType[*pgconn.PgError](err)
+			require.True(t, ok)
+			require.Equal(t, code, pgErr.Code)
+			kind, _ := Classify(err)
+			require.Equal(t, ConnectionBeforeSend, kind)
+			kind, _ = ClassifyContext(ctx, err)
+			require.Equal(t, ConnectionBeforeSend, kind)
+		})
+	}
+}
+
+func TestClassifyRedactedClosedPool(t *testing.T) {
+	t.Parallel()
+
+	db, _ := testhelpers.NewFakeSQL(t, nil)
+	require.NoError(t, db.Close())
+	_, err := db.Conn(t.Context())
+	require.Error(t, err)
+	err = sqldialect.SafeError(nil, "checkout connection", err)
+	kind, _ := Classify(err)
+	require.Equal(t, PoolClosed, kind)
+	kind, _ = ClassifyContext(t.Context(), err)
+	require.Equal(t, PoolClosed, kind)
 }
 
 func TestValues(t *testing.T) {
@@ -277,7 +362,10 @@ func TestPoolBinding(t *testing.T) {
 }
 
 func TestRetryableTransaction(t *testing.T) {
-	for _, kind := range []ErrorKind{Unique, ForeignKey, Check, Serialization, Deadlock, ConnectionBeforeSend, ConnectionLost, Canceled, Timeout, StatementTimeout, Unknown} {
+	for _, kind := range []ErrorKind{
+		Unique, ForeignKey, Check, Serialization, Deadlock, ConnectionBeforeSend, ConnectionLost,
+		Canceled, Timeout, StatementTimeout, LockTimeout, PoolClosed, Unknown,
+	} {
 		require.Equal(t, kind == Serialization || kind == Deadlock, kind.RetryableTransaction(), string(kind))
 	}
 }
