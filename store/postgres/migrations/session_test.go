@@ -15,11 +15,69 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+
+	"github.com/altessa-s/go-atlas/store/postgres"
 )
+
+func TestStartupRefusalDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *sql.DB, ...Option) error
+	}{
+		{"up", Run},
+		{"down", Down},
+		{"status", func(ctx context.Context, db *sql.DB, opts ...Option) error {
+			_, err := Status(ctx, db, opts...)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := pgx.ParseConfig("postgres://test@127.0.0.1/test?sslmode=disable")
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			client, server := net.Pipe()
+			defer func() { _ = client.Close() }()
+			defer func() { _ = server.Close() }()
+			deadline, _ := ctx.Deadline()
+			require.NoError(t, server.SetDeadline(deadline))
+			done := make(chan error, 1)
+			go func() {
+				backend := pgproto3.NewBackend(server, server)
+				if _, err := backend.ReceiveStartupMessage(); err != nil {
+					done <- err
+					return
+				}
+				backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "53300", Message: "password=secret"})
+				done <- backend.Flush()
+			}()
+			cfg.DialFunc = func(context.Context, string, string) (net.Conn, error) { return client, nil }
+			db := stdlib.OpenDB(*cfg)
+			defer func() { _ = db.Close() }()
+			var reg Registry
+			require.NoError(t, reg.Register(1, "first", noop, nil))
+			err = tc.call(ctx, db, WithRegistry(&reg))
+			require.NoError(t, <-done)
+			require.ErrorContains(t, err, "SQLSTATE 53300")
+			require.NotContains(t, fmt.Sprintf("%+v", err), "secret")
+			_, exposed := errors.AsType[*pgconn.ConnectError](err)
+			require.False(t, exposed)
+			kind, _ := postgres.Classify(err)
+			require.Equal(t, postgres.ConnectionBeforeSend, kind)
+			kind, _ = postgres.ClassifyContext(ctx, err)
+			require.Equal(t, postgres.ConnectionBeforeSend, kind)
+		})
+	}
+}
 
 // Each reply consumes one statement on the single physical session. An extra checkout or
 // any SQL before verification fails the script, even if a subsequent unlock succeeds.
