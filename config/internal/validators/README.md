@@ -12,10 +12,10 @@ Internal package `validators` provides custom [ozzo-validation](https://github.c
 
 ### Network addresses
 
-| Rule                                     | Accepted values                                                                                     |
-|------------------------------------------|-----------------------------------------------------------------------------------------------------|
-| `CIDRPrefix`                             | IPv4 or IPv6 CIDR prefix with an explicit prefix length                                             |
-| `HTTPSURL(allowHTTP, allowLoopbackHTTP)` | Empty string or absolute HTTPS URL. HTTP can be enabled for all hosts or only for loopback hosts. |
+| Rule                                     | Accepted values                                         |
+|------------------------------------------|---------------------------------------------------------|
+| `CIDRPrefix`                             | IPv4 or IPv6 CIDR prefix with an explicit prefix length |
+| `HTTPSURL(allowHTTP, allowLoopbackHTTP)` | See the [public URL rule](../../validators).            |
 
 ### MongoDirectionConnect
 
