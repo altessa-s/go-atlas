@@ -365,9 +365,9 @@ func TestBuild_WarmsProviders(t *testing.T) {
 
 			sched := &recordingScheduler{}
 			vault := &warmingProvider{
-				fakeProvider: fakeProvider{typ: tlsproviders.ProviderTypeVault}, warmErr: tc.warmErr,
+				typ: tlsproviders.ProviderTypeVault, warmErr: tc.warmErr,
 			}
-			s3 := &warmingProvider{fakeProvider: fakeProvider{typ: tlsproviders.ProviderTypeS3}, closeErr: errClose}
+			s3 := &warmingProvider{typ: tlsproviders.ProviderTypeS3, closeErr: errClose}
 
 			cfg := &tlsconfig.Provider{
 				Vault: &tlsconfig.ProviderVault{CommonName: "x", Role: "r"},
