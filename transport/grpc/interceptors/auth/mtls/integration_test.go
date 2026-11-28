@@ -14,19 +14,20 @@ import (
 
 	"github.com/altessa-s/go-atlas/auth/spiffe"
 	"github.com/altessa-s/go-atlas/internal/testhelpers/mtlstest"
+	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth/mtls"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	coremtls "github.com/altessa-s/go-atlas/auth/mtls"
 	authgrpc "github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth"
 )
-
-// principalKey carries the authenticated principal from the interceptor to the
-// handler within the test.
-type principalKey struct{}
 
 // whoamiHandler is the hand-rolled service method: it echoes the principal that
 // the auth interceptor installed in the context, so the client can assert the
@@ -36,7 +37,8 @@ func whoamiHandler(_ any, ctx context.Context, dec func(any) error, interceptor 
 		return nil, err
 	}
 	h := func(ctx context.Context, _ any) (any, error) {
-		id, _ := ctx.Value(principalKey{}).(spiffe.ID)
+		creds, _ := authgrpc.CredentialsFromContext(ctx)
+		id, _ := creds.Data.(spiffe.ID)
 		return wrapperspb.String(id.String()), nil
 	}
 	if interceptor == nil {
@@ -55,8 +57,8 @@ var echoDesc = grpc.ServiceDesc{
 // handshake: a real server requires and verifies the client certificate, so the
 // peer's VerifiedChains are populated by the gRPC TLS transport itself (not
 // synthesized). The interceptor derives the principal from that verified
-// certificate and the handler echoes it back, asserting the SPIFFE identity in
-// the client certificate's URI SAN reaches application code.
+// certificate without bearer metadata, and the handler echoes the SPIFFE
+// identity in the client certificate's URI SAN.
 func TestAuthFuncRealHandshake(t *testing.T) {
 	t.Parallel()
 	ca := mtlstest.NewCA(t)
@@ -64,17 +66,13 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 	spiffeID := "spiffe://example.org/ns/default/sa/billing"
 	clientCert := ca.ClientCert(t, spiffeID)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
+	ln := bufconn.Listen(65536)
 
 	authFn := mustAuthFunc(t, coremtls.WithTrustDomains("example.org"))
-	authInterceptor := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		principal, err := authFn(ctx, authgrpc.Request{})
-		if err != nil {
-			return nil, err
-		}
-		return handler(context.WithValue(ctx, principalKey{}, principal), req)
-	}
+	authInterceptor := authgrpc.ServerInterceptor(
+		authgrpc.WithTokenExtractor(mtls.PeerCredential()),
+		authgrpc.WithAuthFn(authFn),
+	).ServerUnaryInterceptor()
 
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(&tls.Config{
@@ -89,11 +87,15 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(srv.Stop)
 
-	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
-		Certificates: []tls.Certificate{clientCert},
-		RootCAs:      ca.Pool,
-		MinVersion:   tls.VersionTLS13,
-	})))
+	conn, err := grpc.NewClient("passthrough:///mtls-test",
+		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+			Certificates: []tls.Certificate{clientCert},
+			RootCAs:      ca.Pool,
+			ServerName:   "127.0.0.1",
+			MinVersion:   tls.VersionTLS13,
+		})),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return ln.DialContext(ctx) }),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -101,4 +103,23 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 	err = conn.Invoke(t.Context(), "/e2e.Echo/Whoami", &emptypb.Empty{}, &reply)
 	require.NoError(t, err)
 	require.Equal(t, spiffeID, reply.GetValue()) // peer cert → spiffe.ID principal, end to end
+}
+
+func TestPeerCredentialInterceptorRejectsUnverifiedPeer(t *testing.T) {
+	t.Parallel()
+	ctx := peer.NewContext(t.Context(), &peer.Peer{AuthInfo: credentials.TLSInfo{}})
+	authInterceptor := authgrpc.ServerInterceptor(
+		authgrpc.WithTokenExtractor(mtls.PeerCredential()),
+		authgrpc.WithAuthFn(authgrpc.AuthFunc(func(context.Context, authgrpc.Request) (any, error) {
+			t.Fatal("AuthFunc called for a peer without a verified certificate")
+			return nil, nil
+		})),
+	).ServerUnaryInterceptor()
+
+	_, err := authInterceptor(ctx, &emptypb.Empty{}, &grpc.UnaryServerInfo{FullMethod: "/e2e.Echo/Whoami"},
+		func(context.Context, any) (any, error) {
+			t.Fatal("handler called for a peer without a verified certificate")
+			return nil, nil
+		})
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
 }
