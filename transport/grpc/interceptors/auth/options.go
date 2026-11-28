@@ -44,22 +44,21 @@ func (f ClientAuthFunc) ClientAuth(ctx context.Context, cred Credentials) (conte
 
 var _ ClientAuth = ClientAuthFunc(nil)
 
-// Rejection is a deliberate refusal a callback may publish. The client receives Code with the code's name as the
-// message and an ErrorInfo detail carrying Reason and Domain. A Code outside Canceled..Unauthenticated becomes
-// Unauthenticated, a Reason that is not an AIP-193 reason (^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$) is dropped, and so is a
-// Domain that is not a lowercase host name. A nil *Rejection is a plain Unauthenticated refusal.
+// Rejection is a deliberate refusal a callback may publish. Code is normalized to Unauthenticated when outside
+// Canceled..Unauthenticated. A nil *Rejection is a plain Unauthenticated refusal.
+//
+// Reason and Domain are public, application-defined constants. Use fixed values independent of request data
+// and callback error text. ErrorInfo is attached only when Reason matches the AIP-193 format
+// (^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$). Domain is included only if it is a valid lowercase host name.
 type Rejection struct {
 	Code   codes.Code
 	Reason string
 	Domain string
 }
 
-// Error returns the code and the reason. A nil Rejection reads as Unauthenticated.
+// Error returns the normalized code's name.
 func (r *Rejection) Error() string {
-	if r == nil {
-		return codes.Unauthenticated.String()
-	}
-	return r.Code.String() + ": " + r.Reason
+	return r.code().String()
 }
 
 // TokenExtractor is an interface for extracting authentication tokens from context.
