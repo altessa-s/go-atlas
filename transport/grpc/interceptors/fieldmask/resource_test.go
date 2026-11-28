@@ -20,8 +20,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	pb "github.com/altessa-s/go-atlas/proto/gen/fieldbehaviortest/v1"
 )
@@ -29,7 +35,7 @@ import (
 func listResponse() *pb.ListResourcesResponse {
 	return &pb.ListResourcesResponse{
 		Resources: []*pb.Resource{
-			{Id: "1", Name: "first", Description: "one", Aliases: []*pb.Profile{{DisplayName: "a"}}},
+			{Id: "1", Name: "first", TenantId: "tenant-1", Description: "one", Aliases: []*pb.Profile{{Id: "p1", DisplayName: "a"}}},
 			{Id: "2", Name: "second", Description: "two"},
 		},
 		NextPageToken: "next",
@@ -82,13 +88,15 @@ func TestResourceReadMask_ListFiltersEachResource(t *testing.T) {
 	}{
 		{"fields", []string{"name", "aliases.*.display_name"}, func(r *pb.ListResourcesResponse) {
 			for _, res := range r.Resources {
-				res.Id, res.Description = "", ""
+				res.Id, res.TenantId, res.Description = "", "", ""
 			}
+			r.Resources[0].Aliases[0].Id = ""
 		}},
-		{"json spelling", []string{"id"}, func(r *pb.ListResourcesResponse) {
+		{"json spelling", []string{"tenantId", "aliases.*.displayName"}, func(r *pb.ListResourcesResponse) {
 			for _, res := range r.Resources {
-				res.Name, res.Description, res.Aliases = "", "", nil
+				res.Id, res.Name, res.Description = "", "", ""
 			}
+			r.Resources[0].Aliases[0].Id = ""
 		}},
 		{"wildcard", []string{"*"}, func(*pb.ListResourcesResponse) {}},
 		{"empty", []string{}, func(*pb.ListResourcesResponse) {}},
@@ -165,22 +173,98 @@ func TestResourceReadMask_AmbiguousCollectionAddressesResponse(t *testing.T) {
 	require.Nil(t, seen)
 }
 
+func TestResourceReadMask_CollectionWithoutItemsAddressesResponse(t *testing.T) {
+	t.Parallel()
+	uni := newUnary(t, fieldmask.WithResourceReadMask())
+	resp := &pb.Profile{Id: "drop", DisplayName: "kept"}
+	_, got, err := runUnary(t, uni, "/x.v1.X/ListProfiles", listRequest("display_name"), resp, nil)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(&pb.Profile{DisplayName: "kept"}, got.(proto.Message)), "got %v", got)
+}
+
 // A method missing from the registry is checked by its response after the handler runs.
 func TestResourceReadMask_UnregisteredMethod(t *testing.T) {
 	t.Parallel()
 	uni := newUnary(t, fieldmask.WithResourceReadMask())
+	const method = "/x.v1.X/ListResources"
 	want := listResponse()
 	for _, res := range want.Resources {
-		res.Id, res.Description, res.Aliases = "", "", nil
+		res.Id, res.TenantId, res.Description, res.Aliases = "", "", "", nil
 	}
-	_, got, err := runUnary(t, uni, "/x.v1.X/ListResources", listRequest("name"), listResponse(), nil)
+	_, got, err := runUnary(t, uni, method, listRequest("name"), listResponse(), nil)
 	require.NoError(t, err)
 	require.True(t, proto.Equal(want, got.(proto.Message)), "got %v", got)
 
-	seen, got, err := runUnary(t, uni, "/x.v1.X/ListResources", listRequest("no_such_field"), listResponse(), nil)
-	requireMaskViolation(t, err, "read_mask")
-	require.NotNil(t, seen, "without a descriptor the handler runs")
-	require.Nil(t, got)
+	_, got, err = runUnary(t, uni, "/x.v1.X/BatchGetResources", listRequest("name"), listResponse(), nil)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(want, got.(proto.Message)), "got %v", got)
+
+	for _, tc := range []struct {
+		name string
+		resp func() *pb.ListResourcesResponse
+	}{
+		{"empty", func() *pb.ListResourcesResponse { return &pb.ListResourcesResponse{} }},
+		{"typed nil", func() *pb.ListResourcesResponse { return nil }},
+		{"populated", listResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, paths := range [][]string{{"no_such_field"}, {"next_page_token"}, {"profile", "profile.no_such"}} {
+				seen, got, err := runUnary(t, uni, method, listRequest(paths...), tc.resp(), nil)
+				requireMaskViolation(t, err, "read_mask")
+				require.NotNil(t, seen, "without a descriptor the handler runs for %v", paths)
+				require.Nil(t, got)
+			}
+		})
+	}
+}
+
+func TestResourceReadMask_DynamicValues(t *testing.T) {
+	t.Parallel()
+	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
+		Name: new("dynamic_resources.proto"), Syntax: new("proto3"),
+		Dependency: []string{"google/protobuf/struct.proto"},
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: new("ListDynamicResourcesResponse"),
+			Field: []*descriptorpb.FieldDescriptorProto{
+				{Name: new("resources"), Number: new(int32(1)), Label: new(descriptorpb.FieldDescriptorProto_LABEL_REPEATED),
+					Type: new(descriptorpb.FieldDescriptorProto_TYPE_MESSAGE), TypeName: new(".google.protobuf.Value")},
+				{Name: new("next_page_token"), Number: new(int32(2)), Type: new(descriptorpb.FieldDescriptorProto_TYPE_STRING)},
+			},
+		}},
+	}, protoregistry.GlobalFiles)
+	require.NoError(t, err)
+	const mixed = `{"resources":["drop",{"name":"kept","description":"drop"}],"nextPageToken":"next"}`
+	for _, tc := range []struct {
+		name, path, input, want string
+	}{
+		{"mixed", "name", mixed, `{"resources":[{"name":"kept"}],"nextPageToken":"next"}`},
+		{"all dropped", "name", `{"resources":["drop"],"nextPageToken":"next"}`, `{"nextPageToken":"next"}`},
+		{"wildcard", "*", mixed, mixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			resp := dynamicpb.NewMessage(file.Messages().Get(0))
+			want := resp.New().Interface()
+			require.NoError(t, protojson.Unmarshal([]byte(tc.input), resp))
+			require.NoError(t, protojson.Unmarshal([]byte(tc.want), want))
+			uni := newUnary(t, fieldmask.WithResourceReadMask())
+			_, got, err := runUnary(t, uni, "/x.v1.X/ListDynamicResources", listRequest(tc.path), resp, nil)
+			require.NoError(t, err)
+			require.True(t, proto.Equal(want, got.(proto.Message)), "got %v", got)
+		})
+	}
+	t.Run("ListValue response", func(t *testing.T) {
+		t.Parallel()
+		resp, err := structpb.NewList([]any{"drop", map[string]any{"name": "kept", "description": "drop"}})
+		require.NoError(t, err)
+		want, err := structpb.NewList([]any{map[string]any{"name": "kept"}})
+		require.NoError(t, err)
+		uni := newUnary(t, fieldmask.WithResourceReadMask())
+		_, got, err := runUnary(t, uni, "/x.v1.X/ListDynamicResources", listRequest("name"), resp, nil)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(want, got.(proto.Message)), "got %v", got)
+	})
 }
 
 // The default mode is unchanged: List paths address the response message.
@@ -226,6 +310,14 @@ func TestResourceReadMask_MetadataHeader(t *testing.T) {
 	ctx = metadata.NewIncomingContext(t.Context(), metadata.Pairs(fieldmask.DefaultMetadataReadMaskHeader, "next_page_token"))
 	_, err = uni(ctx, listRequest(), info, handler)
 	requireMaskViolation(t, err, "read_mask")
+	customField := newUnary(t, fieldmask.WithResourceReadMask(), fieldmask.WithMaskFieldName("fields"))
+	_, err = customField(ctx, listRequest(), info, handler)
+	requireMaskViolation(t, err, "fields")
+
+	ctx = metadata.NewIncomingContext(t.Context(), metadata.Pairs(fieldmask.DefaultMetadataReadMaskHeader, " * "))
+	got, err = uni(ctx, listRequest("name"), info, handler)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(listResponse(), got.(proto.Message)), "got %v", got)
 }
 
 func TestResourceReadMask_ReadMaskFromContext(t *testing.T) {
