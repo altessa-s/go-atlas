@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/altessa-s/go-atlas-core/types/nilcheck"
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/tracing"
 	"github.com/altessa-s/go-atlas/transport/http/server"
@@ -248,7 +249,7 @@ func (b *ServerBuilder) WithHandler(h ...server.Handler) *ServerBuilder {
 	return b
 }
 
-// WithoutBuiltinHandlers disables all built-in handlers (ping, healthz, readyz, pprof, metrics).
+// WithoutBuiltinHandlers disables all built-in handlers (ping, healthz, readyz, healthz/details, pprof, metrics).
 func (b *ServerBuilder) WithoutBuiltinHandlers() *ServerBuilder {
 	b.builtinEnabled = false
 	b.pprofEnabled = new(false)
@@ -285,16 +286,26 @@ func (b *ServerBuilder) UseMetricsHandler(h http.Handler) *ServerBuilder {
 }
 
 // UseHealthReporter backs the built-in readiness endpoint (<internal prefix>/readyz) with the reporter, typically
-// the health coordinator, and adds <internal prefix>/healthz/details listing its services. Readiness then turns 503
-// as soon as the reporter stops serving, for example during a graceful shutdown. Without a reporter readiness
-// always answers 200.
+// the health coordinator. Readiness returns 503 when the reporter stops serving, for example during graceful shutdown.
+// A nil reporter restores static readiness, which always returns 200.
 func (b *ServerBuilder) UseHealthReporter(r healthh.HealthReporter) *ServerBuilder {
+	if nilcheck.IsNil(r) {
+		r = nil
+	}
 	b.healthReporter = r
 	return b
 }
 
+// WithHealthDetails enables <internal prefix>/healthz/details on the application listener
+// when built-in handlers and a health reporter are configured. The endpoint runs live
+// health checks and exposes registered service names and statuses.
+func (b *ServerBuilder) WithHealthDetails() *ServerBuilder {
+	b.healthDetailsEnabled = true
+	return b
+}
+
 // WithInternalPrefix overrides the path prefix for built-in handlers
-// (ping, healthz, readyz, pprof, metrics). Default is "/internal".
+// (ping, healthz, readyz, healthz/details, pprof, metrics). Default is "/internal".
 func (b *ServerBuilder) WithInternalPrefix(prefix string) *ServerBuilder {
 	b.internalPrefix = prefix
 	return b
