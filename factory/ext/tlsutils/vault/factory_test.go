@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -52,6 +53,43 @@ func TestBuilder_RequiresClient(t *testing.T) {
 		UseProvider(tlsproviders.ProviderTypeVault, factory.Builder(nil)).
 		Build(t.Context())
 	require.ErrorIs(t, err, factory.ErrClientRequired)
+}
+
+func TestBuilder_ConcurrentIssuanceWithDuplicateNormalizedSANs(t *testing.T) {
+	t.Parallel()
+
+	errVault := errors.New("test Vault response")
+	config := vaultApi.DefaultConfig()
+	config.Address = "http://vault.test"
+	config.MaxRetries = 0
+	config.HttpClient = &http.Client{Transport: vaultTransport(func(*http.Request) (*http.Response, error) {
+		return nil, errVault
+	})}
+	vc, err := vaultApi.NewClient(config)
+	require.NoError(t, err)
+	cfg := &tlsconfig.Provider{Vault: &tlsconfig.ProviderVault{
+		CommonName: "svc.example", Role: "web",
+		SubjectAlternativeNames: []string{"alt.example", "ALT.Example."},
+	}}
+	p, err := factory.BuilderWithOptions(vc, factory.WithConfiguredNames())(cfg, tlsfactory.ProviderEnv{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, p.Close(t.Context())) })
+	server, err := p.TLSConfig()
+	require.NoError(t, err)
+
+	// Different names bypass certify's per-name request coalescing.
+	var requests sync.WaitGroup
+	start := make(chan struct{})
+	for _, name := range []string{"svc.example", "alt.example"} {
+		requests.Go(func() {
+			<-start
+			if _, err := server.GetCertificate(&tls.ClientHelloInfo{ServerName: name}); !errors.Is(err, errVault) {
+				t.Errorf("GetCertificate(%q) = %v, want %v", name, err, errVault)
+			}
+		})
+	}
+	close(start)
+	requests.Wait()
 }
 
 func TestBuild_CancelsVaultRequest(t *testing.T) {
