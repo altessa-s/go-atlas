@@ -43,8 +43,10 @@ func MetadataReadExtractor(opts ...MetadataExtractorOption) extract.ReadFunc {
 		}
 	}
 
-	header := cfg.metadataHeader
+	return metadataReadExtractor(cfg.metadataHeader, false)
+}
 
+func metadataReadExtractor(header string, includeWildcard bool) extract.ReadFunc {
 	return func(ctx context.Context, _ proto.Message) (*fieldmaskpb.FieldMask, bool) {
 		md, ok := metadata.FromIncomingContext(ctx)
 		if !ok {
@@ -57,7 +59,7 @@ func MetadataReadExtractor(opts ...MetadataExtractorOption) extract.ReadFunc {
 		}
 
 		raw := strings.TrimSpace(values[0])
-		if raw == "" || raw == "*" {
+		if raw == "" || (raw == "*" && !includeWildcard) {
 			return nil, false
 		}
 

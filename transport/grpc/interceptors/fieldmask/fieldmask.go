@@ -130,7 +130,7 @@ func (i *interceptor) DrivenInterceptor(ctx context.Context) (driver.Driver, con
 func ServerInterceptor(opt ...Option) interceptors.ServerInterceptor {
 	opts := newOptions(opt...)
 
-	_, builtinRead := newBuiltinExtractors(extractOptions(opts), opts.metadataReadMaskHeader)
+	_, builtinRead := newBuiltinExtractors(extractOptions(opts), opts)
 
 	ic := &interceptor{
 		BaseInterceptor: interceptors.NewBaseInterceptorWithFilter(
@@ -386,8 +386,10 @@ func (ri *requestInterceptor) captureReadMask(ctx context.Context, req proto.Mes
 		if err != nil {
 			return ri.rejectReadMask(ctx)
 		}
-		if ri.opts.resourceReadMask && !ri.resourcePathsValid(mask.GetPaths()) {
-			return ri.rejectReadMask(ctx)
+		if ri.opts.resourceReadMask {
+			if err := validateResourcePaths(ri.readResource(ri.meta.FullyMethodName), mask.GetPaths()); err != nil {
+				return ri.rejectReadMask(ctx)
+			}
 		}
 		snap.mask, _ = proto.Clone(mask).(*fieldmaskpb.FieldMask)
 		snap.parsed = parsed
@@ -432,11 +434,13 @@ func (ri *requestInterceptor) filterResponse(ctx context.Context, resp proto.Mes
 	}
 	// A path the response schema does not hold is the client's error
 	// (AIP-161); the response is not sent half-filtered.
-	filter := msk.Filter
+	var filterErr error
 	if ri.opts.resourceReadMask {
-		filter = func(resp proto.Message, _ ...pbfieldmask.Option) error { return ri.filterResources(resp, msk) }
+		filterErr = ri.filterResources(resp, msk, rawMask.GetPaths())
+	} else {
+		filterErr = msk.Filter(resp)
 	}
-	if filterErr := filter(resp); filterErr != nil {
+	if filterErr != nil {
 		return ri.rejectReadMask(ctx)
 	}
 
