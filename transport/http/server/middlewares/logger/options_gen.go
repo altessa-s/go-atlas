@@ -130,17 +130,14 @@ func WithIgnoreResponseCodes(v ...int) Option {
 
 // WithLogClientDetails sets the logClientDetails option.
 //
-// logClientDetails includes client addresses, User-Agent, Host, and the raw URL path.
+// logClientDetails includes client addresses, User-Agent, Host, and the route template.
 func WithLogClientDetails(v bool) Option {
 	return func(o *options) {
 		o.logClientDetails = v
 	}
 }
 
-// WithLogQuery enables the logQuery option.
-//
-// logQuery adds the raw query string as the http.query field. Off by
-// default: query strings can carry tokens and personal data.
+// WithLogQuery logs a fixed redaction marker in http.query when a query is present.
 func WithLogQuery() Option {
 	return func(o *options) {
 		value := true
@@ -187,7 +184,7 @@ func WithLogResponseCodes(v ...int) Option {
 
 // WithMaxPathLength sets the maxPathLength option.
 //
-// maxPathLength caps, in bytes, the URL path logged as http.target. A longer
+// maxPathLength caps, in bytes, the route template logged as http.target. A longer
 // path is truncated and marked with [TruncationSuffix]. Values below 1 are
 // ignored.
 func WithMaxPathLength(v int) Option {
@@ -210,34 +207,6 @@ func WithMaxUserAgentLength(v int) Option {
 			return
 		}
 		o.maxUserAgentLength = v
-	}
-}
-
-// WithRedactQueryParams sets the redactQueryParams option.
-//
-// redactQueryParams lists query parameter names (exact, case-sensitive)
-// whose values are replaced with [RedactedQueryValue] in http.query.
-func WithRedactQueryParams(v ...string) Option {
-	return func(o *options) {
-		if len(v) == 0 {
-			return
-		}
-		transformed := make([]string, len(v))
-		for i, element := range v {
-			transformed[i] = strings.TrimSpace(element)
-		}
-		deduped := make([]string, 0, len(transformed))
-		{
-			seen := make(map[string]struct{}, len(transformed))
-			for _, item := range transformed {
-				if _, ok := seen[item]; ok {
-					continue
-				}
-				seen[item] = struct{}{}
-				deduped = append(deduped, item)
-			}
-		}
-		o.redactQueryParams = deduped
 	}
 }
 

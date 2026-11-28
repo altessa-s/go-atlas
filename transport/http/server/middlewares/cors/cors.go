@@ -12,6 +12,7 @@ import (
 
 	"github.com/altessa-s/go-atlas/internal/transportconfig"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 )
 
 // Header names for CORS.
@@ -119,7 +120,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Check if this path should be ignored
 		if m.ShouldIgnoreRequest(r) {
-			m.LogIgnored(r.Context(), r.URL.Path)
+			m.LogIgnored(r.Context(), router.RouteTemplate(r))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -138,7 +139,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 
 		// Check if origin is allowed
 		if !m.isOriginAllowed(origin) {
-			m.LogDebug(r.Context(), "origin not allowed", r.URL.Path)
+			m.LogDebug(r.Context(), "origin not allowed", router.RouteTemplate(r))
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -228,19 +229,19 @@ func (m *middleware) handlePreflight(w http.ResponseWriter, r *http.Request, ori
 	// Validate request method
 	reqMethod := r.Header.Get(HeaderAccessControlRequestMethod)
 	if reqMethod == "" {
-		m.LogDebug(r.Context(), "missing Access-Control-Request-Method", r.URL.Path)
+		m.LogDebug(r.Context(), "missing Access-Control-Request-Method", router.RouteTemplate(r))
 		return
 	}
 
 	if !m.isMethodAllowed(reqMethod) {
-		m.LogDebug(r.Context(), "method not allowed", r.URL.Path)
+		m.LogDebug(r.Context(), "method not allowed", router.RouteTemplate(r))
 		return
 	}
 
 	// Validate request headers
 	reqHeaders := r.Header.Get(HeaderAccessControlRequestHeaders)
 	if reqHeaders != "" && !m.areHeadersAllowed(reqHeaders) {
-		m.LogDebug(r.Context(), "headers not allowed", r.URL.Path)
+		m.LogDebug(r.Context(), "headers not allowed", router.RouteTemplate(r))
 		return
 	}
 
