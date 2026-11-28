@@ -5,6 +5,7 @@
 package propagation
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -344,13 +345,37 @@ func TestTraceContext_ExtractCombinesMultipleHTTPTracestateHeaders(t *testing.T)
 
 func TestTraceContextHeaders(t *testing.T) {
 	t.Parallel()
+	var nilContext context.Context
+	require.Nil(t, TraceContextHeaders(nilContext), "nil context")
 	require.Nil(t, TraceContextHeaders(t.Context()), "no span context")
+	require.Nil(t, TraceContextHeaders(tracing.ContextWithSpanContext(t.Context(), nil)), "nil span context")
+	require.Nil(t, TraceContextHeaders(tracing.ContextWithSpanContext(t.Context(), &RemoteSpanContext{})), "invalid span context")
 
-	const parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
-	ctx := NewTraceContext().Extract(t.Context(), MapCarrier{"traceparent": parent, "tracestate": "vendor=value"})
-	headers := TraceContextHeaders(ctx)
-	require.Equal(t, MapCarrier{"traceparent": parent, "tracestate": "vendor=value"}, headers)
+	const sampled = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	withState := MapCarrier{"traceparent": sampled, "tracestate": "vendor=value"}
+	tc := NewTraceContext()
+	require.Equal(t, withState, TraceContextHeaders(tc.Extract(t.Context(), withState)))
 
-	invalid := NewTraceContext().Extract(t.Context(), MapCarrier{"traceparent": "00-00000000000000000000000000000000-b7ad6b7169203331-01"})
-	require.Nil(t, TraceContextHeaders(invalid), "an invalid span context")
+	const unsampled = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"
+	withoutState := MapCarrier{"traceparent": unsampled}
+	require.Equal(t, withoutState, TraceContextHeaders(tc.Extract(t.Context(), withoutState)))
+}
+
+type singleContextReadSpan struct {
+	tracing.Span
+	first tracing.SpanContext
+}
+
+func (s *singleContextReadSpan) SpanContext() tracing.SpanContext {
+	sc := s.first
+	s.first = nil
+	return sc
+}
+
+func TestTraceContextHeadersUsesOneSpanContext(t *testing.T) {
+	t.Parallel()
+	want := MapCarrier{"traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}
+	ctx := NewTraceContext().Extract(t.Context(), want)
+	span := &singleContextReadSpan{first: tracing.SpanContextFromContext(ctx)}
+	require.Equal(t, want, TraceContextHeaders(tracing.ContextWithSpan(t.Context(), span)))
 }
