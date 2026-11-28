@@ -94,7 +94,7 @@ factory.New(cfg.Http).
 | `UseMeter`     | Sets the `metrics.Meter` (a `metrics.Collector` also fits) used by the metrics middleware (no-op when unset) |
 | `UseGeoResolver` | Sets the geo resolver used by the geoacl middleware |
 | `UseMetricsHandler` | Sets the `http.Handler` mounted at `<internalPrefix>/metrics` (required to expose metrics) |
-| `UseHealthReporter` | Answers `<internalPrefix>/readyz` from a health reporter such as the health coordinator and adds `<internalPrefix>/healthz/details`; liveness stays static |
+| `UseHealthReporter` | Answers `<internalPrefix>/readyz` from a health reporter such as the health coordinator. Liveness stays static |
 | `Meter` | Returns the configured `metrics.Meter`, or `metrics.Noop()` when none was set |
 
 ### Router
@@ -180,7 +180,8 @@ from `ipACL` and `geoACL`, and requires an idempotency key once `idempotency.man
 | Method | Description |
 |--------|-------------|
 | `WithHandler` | Adds custom handlers |
-| `WithoutBuiltinHandlers` | Disables all built-in handlers (ping, healthz, readyz, pprof, metrics) |
+| `WithoutBuiltinHandlers` | Disables all built-in handlers (ping, healthz, readyz, healthz/details, pprof, metrics) |
+| `WithHealthDetails` | Exposes live per-service health on the application listener at `<internalPrefix>/healthz/details` when a reporter is configured |
 | `WithPprof` | Enables pprof handlers, overriding config |
 | `WithoutPprof` | Disables pprof handlers |
 | `WithoutMetrics` | Disables the metrics endpoint (which otherwise mounts only when `UseMetricsHandler` is supplied) |
