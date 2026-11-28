@@ -88,7 +88,7 @@ func WithPropagator(v propagation.TextMapPropagator) Option {
 
 // WithRecordClientDetails sets the recordClientDetails option.
 //
-// recordClientDetails exports client addresses, User-Agent, Host and URL path.
+// recordClientDetails exports client addresses, User-Agent, Host and route-based URL attributes.
 func WithRecordClientDetails(v bool) Option {
 	return func(o *options) {
 		o.recordClientDetails = v

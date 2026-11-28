@@ -15,7 +15,7 @@ type TracingMiddleware struct {
 	// BaseMiddleware provides standard enable and filtering fields.
 	BaseMiddleware `yaml:",inline"`
 
-	// RecordClientDetails exports client IP, User-Agent, Host, and the raw URL path.
+	// RecordClientDetails exports client IP, User-Agent, Host, and route-based URL attributes.
 	RecordClientDetails bool `yaml:"recordClientDetails" default:"false"`
 
 	// RecordRawErrors exports raw panic values and stack traces.
