@@ -5,6 +5,7 @@
 package bufhelpers
 
 import (
+	"math"
 	"slices"
 	"strconv"
 
@@ -201,7 +202,8 @@ func isEmpty(msg protoreflect.Message, fd protoreflect.FieldDescriptor) bool {
 	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind, protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
 		return value.Uint() == 0
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
-		return value.Float() == 0
+		// Float() preserves the sign of zero for both protobuf kinds.
+		return math.Float64bits(value.Float()) == 0
 	default:
 		return false
 	}
@@ -270,7 +272,7 @@ func (r *requiredViolations) addResolved(msg protoreflect.Message, prefix []*val
 		default:
 			prefix = extendPath(prefix, part)
 			if len(tree) == 0 {
-				r.add(msg, fd, prefix)
+				r.addResolvedField(msg, fd, prefix)
 				return nil
 			}
 			// Whole map entries can expand into leaves below an absent optional
@@ -288,6 +290,16 @@ func (r *requiredViolations) addResolved(msg protoreflect.Message, prefix []*val
 		prefix = extendPath(prefix, part)
 	}
 	return nil
+}
+
+func (r *requiredViolations) addResolvedField(msg protoreflect.Message, fd protoreflect.FieldDescriptor, path []*validate.FieldPathElement) {
+	// go-aip's required check compares floats numerically. Recheck scalar
+	// floats before letting that result suppress their value rules.
+	floating := fd.Kind() == protoreflect.FloatKind || fd.Kind() == protoreflect.DoubleKind
+	if floating && !fd.IsList() && msg.Has(fd) && !isEmpty(msg, fd) {
+		return
+	}
+	r.add(msg, fd, path)
 }
 
 func onlyPath(tree fieldmask.FieldMask) (string, fieldmask.FieldMask) {

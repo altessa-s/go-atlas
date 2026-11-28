@@ -240,7 +240,7 @@ func (n *Normalizer) normalizeRegistered(ctx context.Context, req proto.Message,
 		return Result{}, n.convert(errors.New("updatemask: the update resource is not held by the request"))
 	}
 	sel := &updatevalidation.Selection{Request: req, Resource: resource, Route: route, Spec: spec, OriginalMask: proto.CloneOf(raw)}
-	sel.Mask, sel.Err = spec.ResolveMask(resource, raw)
+	sel.Mask, sel.Err = updatevalidation.ResolveMask(spec, resource, raw)
 	if sel.Err != nil {
 		if _, ok := errors.AsType[*update.MaskPathError](sel.Err); !ok {
 			return Result{}, n.convert(sel.Err)
