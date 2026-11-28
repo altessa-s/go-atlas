@@ -47,7 +47,8 @@ type options struct {
 	// selects every field.
 	resourceReadMask bool
 	// WithReadMaskErrorStatus replaces the status of every invalid read mask refusal, for an application
-	// with its own error contract. A nil or OK status keeps the default InvalidArgument INVALID_FIELD_MASK refusal.
+	// with its own error contract. A nil status is ignored. An OK status resets any previous override to the
+	// default InvalidArgument INVALID_FIELD_MASK refusal.
 	readMaskErrorStatus *status.Status `optgen:"notnil"`
 	// WithSkipReadMask disables the response-side Filter pass that runs on
 	// KindRead methods. Use it when the handler already applies the read mask

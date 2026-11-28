@@ -6,6 +6,7 @@ package fieldmask
 
 import (
 	"context"
+	"strings"
 
 	"github.com/altessa-s/go-aip/fieldmask/extract"
 	"github.com/altessa-s/go-aip/fieldmask/update"
@@ -121,7 +122,7 @@ func newBuiltinExtractors(
 	extractOpts []extract.Option,
 	opts *options,
 ) (extract.UpdateFunc, extract.ReadFunc) {
-	header := opts.metadataReadMaskHeader
+	header := strings.TrimSpace(opts.metadataReadMaskHeader)
 	if header == "" {
 		header = DefaultMetadataReadMaskHeader
 	}
