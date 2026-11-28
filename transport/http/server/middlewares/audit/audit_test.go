@@ -51,7 +51,8 @@ func TestMiddleware_AuditsRequest(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/items", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/items/42", nil)
+	req.Pattern = "GET /api/v1/items/{id}"
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -63,7 +64,7 @@ func TestMiddleware_AuditsRequest(t *testing.T) {
 	events := store.Events()
 	assert.Equal(t, audit.EventTypeAPIRequest, events[0].Type)
 	assert.Equal(t, audit.ActionRead, events[0].Action)
-	assert.Equal(t, "/api/v1/items", events[0].Resource.Path)
+	assert.Equal(t, "/api/v1/items/{id}", events[0].Resource.Path)
 	assert.Equal(t, audit.ResultStatusSuccess, events[0].Result.Status)
 }
 

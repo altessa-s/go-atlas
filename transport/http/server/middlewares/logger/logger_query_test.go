@@ -45,17 +45,10 @@ func TestLogQuery(t *testing.T) {
 		opts   []Option
 		want   string
 	}{
-		{"off_by_default", "/cb?code=abc", nil, ""},
-		{"raw", "/cb?a=1&b=2", []Option{WithLogQuery()}, "a=1&b=2"},
-		{"no_query", "/cb", []Option{WithLogQuery()}, ""},
-		{"redacted_in_order", "/cb?state=s&code=abc&x=1&code=def", []Option{WithLogQuery(), redact},
-			"state=s&code=REDACTED&x=1&code=REDACTED"},
-		{"encoded_name", "/cb?acc%65ss_token=t&b=2", []Option{WithLogQuery(), redact}, "acc%65ss_token=REDACTED&b=2"},
-		{"name_without_value", "/cb?code&b", []Option{WithLogQuery(), redact}, "code=REDACTED&b"},
-		{"case_sensitive", "/cb?Code=abc", []Option{WithLogQuery(), redact}, "Code=abc"},
-		{"semicolon_separator", "/cb?x=1;access_token=secret;y=2", []Option{WithLogQuery(), redact}, "x=1;access_token=REDACTED;y=2"},
-		{"trailing_separator", "/cb?code=abc&", []Option{WithLogQuery(), redact}, "code=REDACTED&"},
-		{"bad_escape_kept", "/cb?%zz=1&code=x", []Option{WithLogQuery(), redact}, "%zz=1&code=REDACTED"},
+		{"off by default", "/cb?code=private-query-marker", nil, ""},
+		{"redacted", "/cb?private-query-name=private-query-marker", []Option{WithLogQuery()}, RedactedQueryValue},
+		{"no query", "/cb", []Option{WithLogQuery()}, ""},
+		{"legacy redaction option", "/cb?code=abc&private-query-name=private-query-marker", []Option{WithLogQuery(), redact}, RedactedQueryValue},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

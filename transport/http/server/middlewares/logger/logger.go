@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -60,7 +59,6 @@ type middleware struct {
 	ignoreMethodsMap map[string]struct{}
 	logCodesSet      *coremaps.ImmutableMap[int, struct{}]
 	ignoreCodesSet   *coremaps.ImmutableMap[int, struct{}]
-	redactQuery      *coremaps.ImmutableMap[string, struct{}]
 }
 
 // Dependencies returns middlewares that logger reads from context.
@@ -157,17 +155,23 @@ func (m *middleware) serve(next http.Handler, writer http.ResponseWriter, reques
 func (m *middleware) requestFields(request *http.Request) slogx.Fields {
 	// Pre-allocate fields with expected capacity
 	fields := make(slogx.Fields, 0, DefaultFieldsCapacity)
+	route := router.RouteTemplate(request)
 	fields = append(fields,
 		slogx.Field{Key: FieldKeyHTTPMethod, Value: middlewares.BoundedMethod(request.Method)},
-		slogx.Field{Key: FieldKeyHTTPPath, Value: router.RouteTemplate(request)},
+		slogx.Field{Key: FieldKeyHTTPPath, Value: route},
 		slogx.Field{Key: FieldKeyHTTPProto, Value: request.Proto},
 	)
 	if m.opts.logQuery && request.URL.RawQuery != "" {
-		fields = append(fields, slogx.Field{Key: FieldKeyHTTPQuery, Value: m.redactedQuery(request.URL.RawQuery)})
+		fields = append(fields, slogx.Field{Key: FieldKeyHTTPQuery, Value: RedactedQueryValue})
 	}
 
 	if !m.opts.logClientDetails {
 		return fields
+	}
+
+	target := route
+	if route != router.UnknownRoute {
+		target = corestrings.TruncateBytes(route, m.opts.maxPathLength, TruncationSuffix)
 	}
 
 	// Extract peer IP
@@ -178,7 +182,7 @@ func (m *middleware) requestFields(request *http.Request) slogx.Fields {
 	fields = append(fields,
 		slogx.Field{Key: observability.FieldKeyClientPeerIP, Value: sanitizeLogValue(peerIP, m.opts.maxPathLength)},
 		slogx.Field{Key: FieldKeyHTTPHost, Value: sanitizeLogValue(request.Host, m.opts.maxPathLength)},
-		slogx.Field{Key: FieldKeyHTTPTarget, Value: sanitizeLogValue(request.URL.Path, m.opts.maxPathLength)},
+		slogx.Field{Key: FieldKeyHTTPTarget, Value: target},
 		slogx.Field{
 			Key:   observability.FieldKeyClientUserAgent,
 			Value: sanitizeLogValue(request.UserAgent(), m.opts.maxUserAgentLength),
@@ -196,8 +200,7 @@ func (m *middleware) requestFields(request *http.Request) slogx.Fields {
 
 // sanitizeLogValue prepares a client-controlled string for a log record: it
 // is cut to maxLen bytes and its control characters (CR, LF, the rest of C0,
-// DEL and C1) are removed, so a decoded path such as "/a%0d%0alevel=ERROR"
-// cannot forge a log line and an oversized value cannot bloat the record.
+// DEL and C1) are removed, preventing forged log lines and oversized records.
 func sanitizeLogValue(s string, maxLen int) string {
 	s = corestrings.TruncateBytes(s, maxLen, TruncationSuffix)
 	if !strings.ContainsFunc(s, unicode.IsControl) {
@@ -304,11 +307,6 @@ func New(logHandler LogHandler, opt ...Option) *middleware {
 		logCodesSet = newStatusCodeSet(opts.logResponseCodes)
 	}
 
-	redactQuery := make(map[string]struct{}, len(opts.redactQueryParams))
-	for _, name := range opts.redactQueryParams {
-		redactQuery[name] = struct{}{}
-	}
-
 	return &middleware{
 		BaseMiddleware: middlewares.NewBaseMiddlewareWithFilter(
 			middlewareName,
@@ -321,7 +319,6 @@ func New(logHandler LogHandler, opt ...Option) *middleware {
 		ignoreMethodsMap: ignoreMethodsMap,
 		logCodesSet:      logCodesSet,
 		ignoreCodesSet:   newStatusCodeSet(opts.ignoreResponseCodes),
-		redactQuery:      coremaps.NewImmutableMap(redactQuery),
 	}
 }
 
@@ -378,42 +375,6 @@ type readCloser struct {
 type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
-
-// redactedQuery returns raw with the value of every parameter listed in
-// [WithRedactQueryParams] replaced by [RedactedQueryValue], keeping the
-// parameters' order, separators and encoding. Both "&" and ";" separate
-// parameters, since a handler behind [http.AllowQuerySemicolons] reads ";"
-// as one. A name is compared after unescaping, so an encoded name
-// ("acc%65ss_token") is redacted too.
-func (m *middleware) redactedQuery(raw string) string {
-	if m.redactQuery.Len() == 0 {
-		return raw
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for raw != "" {
-		part := raw
-		sep := ""
-		if i := strings.IndexAny(raw, "&;"); i >= 0 {
-			part, sep, raw = raw[:i], raw[i:i+1], raw[i+1:]
-		} else {
-			raw = ""
-		}
-		key, _, _ := strings.Cut(part, "=")
-		name, err := url.QueryUnescape(key)
-		if err != nil {
-			name = key
-		}
-		if m.redactQuery.Contains(name) {
-			b.WriteString(key)
-			b.WriteString("=" + RedactedQueryValue)
-		} else {
-			b.WriteString(part)
-		}
-		b.WriteString(sep)
-	}
-	return b.String()
-}
 
 // shouldLogStatusCode determines if a status code should be logged based on pre-computed sets.
 // Both lookups are O(1) for optimal performance in the hot path.

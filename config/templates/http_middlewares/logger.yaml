@@ -9,7 +9,7 @@
 #  # Default value: false
 #  enabled: false
 #
-#  # <bool> Include client IPs, User-Agent, Host, and the raw URL path in logs.
+#  # <bool> Include client IPs, User-Agent, Host, and the route template in logs.
 #  # Default value: false
 #  logClientDetails: false
 #
@@ -57,11 +57,11 @@
 #    - "OPTIONS"
 #    - "HEAD"
 #
-#  # <bool> Log the raw query string as http.query. Query strings can carry tokens: list them in redactQueryParams.
+#  # <bool> Log a fixed redaction marker as http.query when a query is present.
 #  # Default value: false
 #  logQuery: false
 #
-#  # <list[string]> Query parameter names whose values are logged as REDACTED.
+#  # <list[string]> Legacy option retained for compatibility. Query strings are fully redacted.
 #  # Default value: not set
 #  redactQueryParams:
 #    - "access_token"
