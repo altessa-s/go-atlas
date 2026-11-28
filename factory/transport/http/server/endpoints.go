@@ -19,25 +19,27 @@ import (
 
 type endpoints struct {
 	// Handlers
-	handlers       []server.Handler
-	builtinEnabled bool
-	pprofEnabled   *bool // nil = use config or default (false: pprof is opt-in)
-	metricsEnabled bool
-	metricsHandler http.Handler
-	healthReporter healthh.HealthReporter
-	internalPrefix string
+	handlers             []server.Handler
+	builtinEnabled       bool
+	pprofEnabled         *bool // nil = use config or default (false: pprof is opt-in)
+	metricsEnabled       bool
+	metricsHandler       http.Handler
+	healthReporter       healthh.HealthReporter
+	healthDetailsEnabled bool
+	internalPrefix       string
 }
 
-// registerBuiltinHandlers registers built-in HTTP handlers (ping, healthz, readyz, pprof, metrics). With a
-// health reporter, readyz answers its overall status and healthz/details lists its services; liveness stays static,
-// so a failing dependency never restarts the process.
+// registerBuiltinHandlers registers probes and any enabled diagnostic routes.
+// With a reporter, readiness reflects its overall status. Liveness stays static.
 func (b *endpoints) registerBuiltinHandlers(srv *server.Server, routes router.Router, cfg *httpconfig.Pprof) {
 	if b.builtinEnabled {
 		srv.Handle(b.internalPrefix+"/ping", pingh.Handler).Methods(http.MethodGet)
 		srv.Handle(b.internalPrefix+"/healthz", healthh.K8sHealtz).Methods(http.MethodGet)
 		if b.healthReporter != nil {
 			srv.Handle(b.internalPrefix+"/readyz", healthh.Readyz(b.healthReporter)).Methods(http.MethodGet)
-			srv.Handle(b.internalPrefix+"/healthz/details", healthh.Detailed(b.healthReporter)).Methods(http.MethodGet)
+			if b.healthDetailsEnabled {
+				srv.Handle(b.internalPrefix+"/healthz/details", healthh.Detailed(b.healthReporter)).Methods(http.MethodGet)
+			}
 		} else {
 			srv.Handle(b.internalPrefix+"/readyz", healthh.K8sReadyz).Methods(http.MethodGet)
 		}

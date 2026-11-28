@@ -78,6 +78,10 @@ func New(opts ...Option) *Writer {
 // Write writes a response with content negotiation.
 // Returns ErrNilResponseWriter or ErrNilRequest if arguments are nil.
 func (wr *Writer) Write(w http.ResponseWriter, r *http.Request, data any) error {
+	return wr.write(w, r, data, 0)
+}
+
+func (wr *Writer) write(w http.ResponseWriter, r *http.Request, data any, status int) error {
 	if w == nil {
 		return ErrNilResponseWriter
 	}
@@ -91,6 +95,9 @@ func (wr *Writer) Write(w http.ResponseWriter, r *http.Request, data any) error 
 	}
 
 	structuredResponse, statusCode := wr.options.responseBuilder.Build(r, data)
+	if status > 0 {
+		statusCode = status
+	}
 
 	encoder, mimeType, err := wr.negotiateEncoder(r)
 	if err != nil {
@@ -349,6 +356,20 @@ type ReadWriter interface {
 	WriteStream(data any) error
 }
 
+// WriteStatus encodes data with rw's configured writer and sends it with the
+// given HTTP status. Custom [ReadWriter] implementations can provide a
+// WriteStatus(any, int) error method. Otherwise WriteStatus sets the status
+// on the underlying response writer before calling rw.Write.
+func WriteStatus(rw ReadWriter, data any, status int) error {
+	if sw, ok := rw.(interface{ WriteStatus(any, int) error }); ok {
+		return sw.WriteStatus(data, status)
+	}
+	w := rw.ResponseWriter()
+	respwriter.MarkStructured(w)
+	w.WriteHeader(status)
+	return rw.Write(data)
+}
+
 // readWriter implements ReadWriter interface.
 type readWriter struct {
 	w       http.ResponseWriter
@@ -411,6 +432,10 @@ func (rw *readWriter) Read(out any) error {
 
 func (rw *readWriter) Write(data any) error {
 	return rw.writer.Write(rw.w, rw.r, data)
+}
+
+func (rw *readWriter) WriteStatus(data any, status int) error {
+	return rw.writer.write(rw.w, rw.r, data, status)
 }
 
 func (rw *readWriter) WriteError(err error, statusCode ...int) error {

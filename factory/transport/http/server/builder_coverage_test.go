@@ -12,11 +12,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/altessa-s/go-atlas/factory/transport/http/server"
@@ -25,14 +27,17 @@ import (
 	"github.com/altessa-s/go-atlas/observability/tracing"
 	"github.com/altessa-s/go-atlas/transport/http/server"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
+	"github.com/altessa-s/go-atlas/transport/http/server/responder"
+	"github.com/altessa-s/go-atlas/transport/http/server/router/std"
 	"github.com/altessa-s/go-atlas/transport/http/server/writer"
 	"github.com/altessa-s/go-atlas/transport/policy/geoacl"
 
 	httpconfig "github.com/altessa-s/go-atlas/config/http"
 	middlewareconfig "github.com/altessa-s/go-atlas/config/middleware"
-	obshealth "github.com/altessa-s/go-atlas/observability/health"
 	tlsconfig "github.com/altessa-s/go-atlas/config/tls"
 	sharedlimiter "github.com/altessa-s/go-atlas/coord/limiters"
+	obshealth "github.com/altessa-s/go-atlas/observability/health"
+	healthh "github.com/altessa-s/go-atlas/transport/http/server/handlers/health"
 	corsmw "github.com/altessa-s/go-atlas/transport/http/server/middlewares/cors"
 	tlsproviders "github.com/altessa-s/go-tlsutils/providers"
 )
@@ -300,48 +305,177 @@ func TestBuiltinReadinessFollowsTheReporter(t *testing.T) {
 	t.Parallel()
 
 	cfg := httpconfig.Default()
-	reporter := &switchReporter{status: obshealth.StatusServing}
-	base := start(t, factory.New(&cfg).UseHealthReporter(reporter))
-	for path, want := range map[string]int{"/internal/readyz": http.StatusOK, "/internal/healthz/details": http.StatusOK} {
-		resp, _ := get(t, base+path, nil)
-		require.Equal(t, want, resp.StatusCode, path)
+	coord := obshealth.New()
+	t.Cleanup(coord.Close)
+	var status atomic.Int32
+	status.Store(int32(obshealth.StatusServing))
+	coord.RegisterService("db", obshealth.Func(func(context.Context) obshealth.ServingStatus {
+		return obshealth.ServingStatus(status.Load())
+	}))
+	handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(coord).WithHealthDetails().WithInternalPrefix("/sys"))
+	checkHealthResponse(t, handler, "/sys/readyz", http.StatusOK, `{"data":{"status":"SERVING"}}`)
+	checkHealthResponse(t, handler, "/sys/healthz/details", http.StatusOK,
+		`{"data":{"status":"SERVING","services":{"db":{"status":"SERVING"}}}}`)
+
+	status.Store(int32(obshealth.StatusNotServing))
+	checkHealthResponse(t, handler, "/sys/healthz/details", http.StatusServiceUnavailable,
+		`{"data":{"status":"NOT_SERVING","services":{"db":{"status":"NOT_SERVING"}}}}`)
+
+	coord.SetOverallStatus(obshealth.StatusNotServing)
+	checkHealthResponse(t, handler, "/sys/readyz", http.StatusServiceUnavailable, `{}`)
+	checkHealthResponse(t, handler, "/sys/healthz", http.StatusOK, `{"data":{"status":"ok"}}`)
+}
+
+func TestBuiltinHealthDetailsRequireOptIn(t *testing.T) {
+	t.Parallel()
+
+	cfg := httpconfig.Default()
+	coord := obshealth.New()
+	t.Cleanup(coord.Close)
+	var checks atomic.Int32
+	coord.RegisterService("payments-primary", obshealth.Func(func(context.Context) obshealth.ServingStatus {
+		checks.Add(1)
+		return obshealth.StatusServing
+	}))
+	handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(coord))
+
+	for range 2 {
+		resp, body := getHealth(t, handler, "/internal/healthz/details")
+		assert.Equal(t, http.StatusNotFound, resp.Code, body)
 	}
+	assert.Zero(t, checks.Load(), "requests to the unmounted route must not run health checks")
+	checkHealthResponse(t, handler, "/internal/readyz", http.StatusOK, `{"data":{"status":"SERVING"}}`)
+}
 
-	reporter.set(obshealth.StatusNotServing)
-	for path, want := range map[string]int{
-		"/internal/readyz":          http.StatusServiceUnavailable,
-		"/internal/healthz/details": http.StatusServiceUnavailable,
-		"/internal/healthz":         http.StatusOK,
-	} {
-		resp, _ := get(t, base+path, nil)
-		require.Equal(t, want, resp.StatusCode, path)
+func TestBuiltinHealthFallback(t *testing.T) {
+	t.Parallel()
+
+	var coord *obshealth.Coordinator
+	tests := []struct {
+		name     string
+		reporter healthh.HealthReporter
+	}{
+		{name: "nil"},
+		{name: "typed nil", reporter: coord},
 	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	base = start(t, factory.New(&cfg))
-	resp, _ := get(t, base+"/internal/healthz/details", nil)
-	require.Equal(t, http.StatusNotFound, resp.StatusCode, "details need a reporter")
+			cfg := httpconfig.Default()
+			initial := obshealth.New()
+			t.Cleanup(initial.Close)
+			handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(initial).UseHealthReporter(tc.reporter).WithHealthDetails())
+			t.Run("readiness", func(t *testing.T) {
+				checkHealthResponse(t, handler, "/internal/readyz", http.StatusOK, `{"data":{"status":"ok"}}`)
+			})
+			t.Run("details", func(t *testing.T) {
+				resp, body := getHealth(t, handler, "/internal/healthz/details")
+				require.Equal(t, http.StatusNotFound, resp.Code, body)
+			})
+		})
+	}
 }
 
-// switchReporter reports one status for every service.
-type switchReporter struct {
-	mu     sync.Mutex
-	status obshealth.ServingStatus
+func TestBuiltinHealthDetailsAfterClose(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		service string
+		body    string
+	}{
+		{name: "empty registry", body: `{"data":{"status":"NOT_SERVING"}}`},
+		{name: "registered service", service: "db", body: `{"data":{"status":"NOT_SERVING","services":{"db":{"status":"NOT_SERVING"}}}}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := httpconfig.Default()
+			coord := obshealth.New()
+			t.Cleanup(coord.Close)
+			if tc.service != "" {
+				coord.RegisterService(tc.service, obshealth.Func(func(context.Context) obshealth.ServingStatus {
+					return obshealth.StatusServing
+				}))
+			}
+			handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(coord).WithHealthDetails())
+			checkHealthResponse(t, handler, "/internal/readyz", http.StatusOK, `{"data":{"status":"SERVING"}}`)
+
+			coord.Close()
+			checkHealthResponse(t, handler, "/internal/readyz", http.StatusServiceUnavailable, `{}`)
+			checkHealthResponse(t, handler, "/internal/healthz/details", http.StatusServiceUnavailable, tc.body)
+		})
+	}
 }
 
-func (r *switchReporter) set(s obshealth.ServingStatus) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.status = s
+func TestBuiltinHealthHandlersDisabled(t *testing.T) {
+	t.Parallel()
+
+	cfg := httpconfig.Default()
+	coord := obshealth.New()
+	t.Cleanup(coord.Close)
+	handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(coord).WithHealthDetails().WithoutBuiltinHandlers())
+
+	for _, path := range []string{"/internal/healthz", "/internal/readyz", "/internal/healthz/details"} {
+		resp, body := getHealth(t, handler, path)
+		require.Equal(t, http.StatusNotFound, resp.Code, "%s: %s", path, body)
+	}
 }
 
-func (r *switchReporter) CheckStatus(context.Context, string) obshealth.ServingStatus {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.status
+type failingHealthReporter struct{}
+
+func (failingHealthReporter) CheckStatus(context.Context, string) obshealth.ServingStatus {
+	return obshealth.StatusServing
 }
 
-func (r *switchReporter) ListStatuses(ctx context.Context) (map[string]obshealth.ServingStatus, error) {
-	return map[string]obshealth.ServingStatus{"db": r.CheckStatus(ctx, "db")}, nil
+func (failingHealthReporter) ListStatuses(context.Context) (map[string]obshealth.ServingStatus, error) {
+	return nil, errors.New("failed to list service statuses")
+}
+
+func TestBuiltinHealthDetailsListError(t *testing.T) {
+	t.Parallel()
+
+	cfg := httpconfig.Default()
+	handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(failingHealthReporter{}).WithHealthDetails())
+	checkHealthResponse(t, handler, "/internal/healthz/details", http.StatusInternalServerError,
+		`{"error":{"message":"Internal Server Error"}}`)
+}
+
+func checkHealthResponse(t *testing.T, handler http.Handler, path string, status int, body string) {
+	t.Helper()
+
+	resp, got := getHealth(t, handler, path)
+	require.Equal(t, status, resp.Code, "%s: %s", path, got)
+	result := resp.Result()
+	defer result.Body.Close()
+	require.Contains(t, result.Header.Get("Content-Type"), "application/json")
+	require.JSONEq(t, body, got, path)
+}
+
+// healthHandler serves the factory routes through the server's error interceptor without binding a socket.
+func healthHandler(t *testing.T, b *factory.ServerBuilder) http.Handler {
+	t.Helper()
+
+	routes := std.New()
+	_, err := b.WithRouter(routes).Build()
+	require.NoError(t, err)
+	wr := writer.New()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		interceptor := responder.NewErrorInterceptor(w, r, wr)
+		defer interceptor.Finish()
+		routes.ServeHTTP(interceptor, r)
+	})
+}
+
+func getHealth(t *testing.T, handler http.Handler, path string) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	require.NotPanics(t, func() { handler.ServeHTTP(rec, req) }, path)
+	return rec, rec.Body.String()
 }
 
 func TestRouterPrefixTimeoutsAndCustomMiddleware(t *testing.T) {
