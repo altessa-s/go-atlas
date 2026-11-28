@@ -38,7 +38,7 @@ type options struct {
 	timeFormat  timeformat.Format `optgen:"default=timeformat.RFC3339"`
 	logResponse bool
 	logRequest  bool
-	// logClientDetails includes client addresses, User-Agent, Host, and the raw URL path.
+	// logClientDetails includes client addresses, User-Agent, Host, and the route template.
 	logClientDetails    bool `optval:"param"`
 	ignorePaths         []string
 	ignorePatterns      []*regexp.Regexp `optgen:"default=defaults.IgnorePatterns"`
@@ -50,13 +50,9 @@ type options struct {
 	// If nil, context injection is disabled (default behavior).
 	contextLogger *slog.Logger   `optgen:"default=nil"`
 	bodyRedactor  BodyRedactFunc `optgen:"default=nil"`
-	// logQuery adds the raw query string as the http.query field. Off by
-	// default: query strings can carry tokens and personal data.
+	// WithLogQuery logs a fixed redaction marker in http.query when a query is present.
 	logQuery bool
-	// redactQueryParams lists query parameter names (exact, case-sensitive)
-	// whose values are replaced with [RedactedQueryValue] in http.query.
-	redactQueryParams []string
-	// maxPathLength caps, in bytes, the URL path logged as http.target. A longer
+	// maxPathLength caps, in bytes, the route template logged as http.target. A longer
 	// path is truncated and marked with [TruncationSuffix]. Values below 1 are
 	// ignored.
 	maxPathLength int `optcheck:"min=1" optgen:"default=DefaultMaxPathLength,onfail=skip"`
@@ -66,9 +62,9 @@ type options struct {
 	maxUserAgentLength int `optcheck:"min=1" optgen:"default=DefaultMaxUserAgentLength,onfail=skip"`
 }
 
-// Length caps of the client-controlled request fields.
+// Length caps for request log fields.
 const (
-	// DefaultMaxPathLength is the default cap, in bytes, of the logged URL path.
+	// DefaultMaxPathLength is the default cap, in bytes, of the logged route template.
 	DefaultMaxPathLength = 2048
 	// DefaultMaxUserAgentLength is the default cap, in bytes, of the logged
 	// User-Agent.
@@ -79,6 +75,12 @@ const (
 // counts toward the cap.
 const TruncationSuffix = "..."
 
-// RedactedQueryValue replaces the value of a query parameter listed in
-// [WithRedactQueryParams].
+// RedactedQueryValue is the marker logged when a query string is present and
+// [WithLogQuery] is enabled.
 const RedactedQueryValue = "REDACTED"
+
+// WithRedactQueryParams is retained for compatibility. All query strings are
+// fully redacted when [WithLogQuery] is enabled.
+func WithRedactQueryParams(...string) Option {
+	return func(*options) {}
+}

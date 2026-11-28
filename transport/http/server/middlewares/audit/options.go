@@ -19,7 +19,7 @@ type ActorExtractor func(r *http.Request) audit.Actor
 
 // Length caps of the client-controlled strings stored in an audit event.
 const (
-	// DefaultMaxPathLength is the default cap, in bytes, of the stored URL path.
+	// DefaultMaxPathLength is the default cap, in bytes, of the stored route template.
 	DefaultMaxPathLength = 2048
 	// DefaultMaxUserAgentLength is the default cap, in bytes, of the stored
 	// User-Agent.
@@ -36,7 +36,7 @@ type options struct {
 	ignorePatterns []*regexp.Regexp
 	ignoreMethods  []string
 	logger         *slog.Logger
-	// maxPathLength caps, in bytes, the URL path stored as the event's
+	// maxPathLength caps, in bytes, the route template stored as the event's
 	// resource path. A longer path is truncated, never rejected. Values below
 	// 1 are ignored.
 	maxPathLength int `optcheck:"min=1" optgen:"default=DefaultMaxPathLength,onfail=skip"`

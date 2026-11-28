@@ -32,7 +32,7 @@
 //
 //	mw := middlewares.Func("logging", func(next http.Handler) http.Handler {
 //	    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-//	        log.Printf("Request: %s", r.URL.Path)
+//	        log.Printf("Request: %s", router.RouteTemplate(r))
 //	        next.ServeHTTP(w, r)
 //	    })
 //	})

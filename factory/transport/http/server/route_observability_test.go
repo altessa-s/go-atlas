@@ -33,6 +33,7 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 		pathSecret  = "/probe-secret-path"
 		hostSecret  = "host-secret"
 		agentSecret = "ua-secret"
+		querySecret = "probe-secret-query"
 		ipSecret    = "8.8.4.4"
 	)
 	for _, tc := range []struct {
@@ -53,6 +54,7 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 			mw.Logger.Enabled = true
 			mw.Logger.StatusLevels = map[int]string{http.StatusNotFound: "error"}
 			mw.Logger.LogClientDetails = tc.optIn
+			mw.Logger.LogQuery = tc.optIn
 			mw.Metrics.Enabled = true
 			mw.Tracing.Enabled = true
 			mw.Tracing.RecordClientDetails = tc.optIn
@@ -87,6 +89,7 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 			} {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+request.path, nil)
 				require.NoError(t, err)
+				req.URL.RawQuery = "token=" + querySecret
 				req.Host = hostSecret
 				req.Header.Set("User-Agent", agentSecret)
 				req.Header.Set("X-Forwarded-For", ipSecret)
@@ -110,7 +113,16 @@ func TestPrefixedRoutesAndPrivateObservability(t *testing.T) {
 			require.NoError(t, tracer.ForceFlush(t.Context()))
 
 			logOutput, spanOutput := logs.String(), spans.String()
-			for _, secret := range []string{pathSecret, hostSecret, agentSecret, ipSecret, "kaboom"} {
+			require.NotContains(t, logOutput, pathSecret)
+			require.NotContains(t, logOutput, querySecret)
+			require.NotContains(t, spanOutput, querySecret)
+			if tc.optIn {
+				require.Contains(t, logOutput, `"query":"REDACTED"`)
+				require.Contains(t, spanOutput, pathSecret)
+			} else {
+				require.NotContains(t, spanOutput, pathSecret)
+			}
+			for _, secret := range []string{hostSecret, agentSecret, ipSecret, "kaboom"} {
 				if tc.optIn {
 					require.Contains(t, logOutput, secret)
 					require.Contains(t, spanOutput, secret)

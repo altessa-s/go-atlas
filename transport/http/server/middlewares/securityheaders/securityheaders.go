@@ -12,6 +12,7 @@ import (
 	"github.com/altessa-s/go-atlas-core/collections/slices"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/defaults"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 )
 
 // Header names as constants for consistency.
@@ -110,7 +111,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Check if this path should be ignored
 		if m.ShouldIgnoreRequest(r) {
-			m.LogIgnored(r.Context(), r.URL.Path)
+			m.LogIgnored(r.Context(), router.RouteTemplate(r))
 			next.ServeHTTP(w, r)
 			return
 		}

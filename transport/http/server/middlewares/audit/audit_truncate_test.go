@@ -30,14 +30,14 @@ func auditedEvent(t *testing.T, req *http.Request, opts ...audithttp.Option) *au
 	return emitter.event
 }
 
-// The URL path and the User-Agent are client-controlled; without a cap one
-// request can write megabytes into the audit store.
+// The audit store caps registered templates and client-supplied User-Agent values.
 func TestMiddleware_CapsPathAndUserAgent(t *testing.T) {
 	t.Parallel()
 
 	t.Run("defaults", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/"+strings.Repeat("a", 3*audithttp.DefaultMaxPathLength), nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items", nil)
+		req.Pattern = "/" + strings.Repeat("a", 3*audithttp.DefaultMaxPathLength)
 		req.Header.Set("User-Agent", strings.Repeat("u", 3*audithttp.DefaultMaxUserAgentLength))
 		event := auditedEvent(t, req)
 
@@ -49,7 +49,8 @@ func TestMiddleware_CapsPathAndUserAgent(t *testing.T) {
 
 	t.Run("configured caps", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/abcdefghijklmnop", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items", nil)
+		req.Pattern = "/abcdefghijklmnop"
 		req.Header.Set("User-Agent", "0123456789abcdef")
 		event := auditedEvent(t, req, audithttp.WithMaxPathLength(8), audithttp.WithMaxUserAgentLength(6))
 
@@ -59,33 +60,36 @@ func TestMiddleware_CapsPathAndUserAgent(t *testing.T) {
 
 	t.Run("values within the caps are stored as is", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/items/42", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/items/private-path-marker?token=private-query-marker", nil)
+		req.Pattern = "GET /api/v1/items/{id}"
 		req.Header.Set("User-Agent", "curl/8.4.0")
 		event := auditedEvent(t, req)
 
-		require.Equal(t, "/api/v1/items/42", event.Resource.Path)
+		require.Equal(t, "/api/v1/items/{id}", event.Resource.Path)
 		require.Equal(t, "curl/8.4.0", event.Actor.UserAgent)
 	})
 
 	t.Run("a User-Agent from the actor extractor is capped too", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/items", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/items/private-path-marker?token=private-query-marker", nil)
 		event := auditedEvent(t, req,
 			audithttp.WithActorExtractor(func(*http.Request) audit.Actor {
 				return audit.Actor{ID: "u1", UserAgent: strings.Repeat("x", 3*audithttp.DefaultMaxUserAgentLength)}
 			}))
 
+		require.Equal(t, "/_unknown", event.Resource.Path)
 		require.Equal(t, "u1", event.Actor.ID)
 		require.Len(t, event.Actor.UserAgent, audithttp.DefaultMaxUserAgentLength)
 	})
 
 	t.Run("a non-positive cap keeps the default", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/items/42", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/items/private-path-marker?token=private-query-marker", nil)
+		req.Pattern = "GET /api/v1/items/{id}"
 		req.Header.Set("User-Agent", "curl/8.4.0")
 		event := auditedEvent(t, req, audithttp.WithMaxPathLength(0), audithttp.WithMaxUserAgentLength(-1))
 
-		require.Equal(t, "/api/v1/items/42", event.Resource.Path)
+		require.Equal(t, "/api/v1/items/{id}", event.Resource.Path)
 		require.Equal(t, "curl/8.4.0", event.Actor.UserAgent)
 	})
 }

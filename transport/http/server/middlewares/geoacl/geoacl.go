@@ -16,6 +16,7 @@ import (
 	"github.com/altessa-s/go-atlas/internal/transport/urlpath"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares/realip"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 	"github.com/altessa-s/go-atlas/transport/policy/fallback"
 	"github.com/altessa-s/go-atlas/transport/policy/geoacl"
 )
@@ -81,11 +82,11 @@ func Middleware(resolver geoacl.GeoResolver, registry Evaluator, opt ...Option) 
 // Handler wraps an http.Handler with geographic access control.
 func (m *middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
+		route := router.RouteTemplate(r)
 		ctx := r.Context()
 
 		if m.ShouldIgnoreRequest(r) {
-			m.LogIgnored(ctx, path)
+			m.LogIgnored(ctx, route)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -93,7 +94,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		// A rule is looked up for the path the router dispatches on; any other
 		// spelling of it ("//admin", "/public/../admin", "/v1%2Fadmin") is refused.
 		if !urlpath.IsCanonicalURL(r.URL) {
-			m.LogDebug(ctx, "non-canonical path", path,
+			m.LogDebug(ctx, "non-canonical path", route,
 				slog.String("method", r.Method))
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
@@ -101,7 +102,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 
 		ip := clientip.FromContext(ctx)
 		if !ip.IsValid() {
-			m.LogDebug(ctx, "no valid client IP", path,
+			m.LogDebug(ctx, "no valid client IP", route,
 				slog.String("method", r.Method))
 			switch m.fallbackBehavior {
 			case fallback.Allow:
@@ -113,15 +114,15 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		if m.allowPrivateAddresses && netipx.IsPrivate(ip) {
-			m.LogDebug(ctx, "private client address exempt", path,
+			m.LogDebug(ctx, "private client address exempt", route,
 				slog.String("method", r.Method))
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		allowed, err := m.registry.Evaluate(ctx, m.resolver, ip, path)
+		allowed, err := m.registry.Evaluate(ctx, m.resolver, ip, r.URL.Path)
 		if err != nil {
-			m.LogDebug(ctx, "geo resolver error", path,
+			m.LogDebug(ctx, "geo resolver error", route,
 				slog.String("method", r.Method),
 				slog.String("classification", diagnostics.ErrorClass(err)))
 			switch m.fallbackBehavior {
@@ -136,13 +137,13 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 		}
 
 		if !allowed {
-			m.LogDebug(ctx, "access denied", path,
+			m.LogDebug(ctx, "access denied", route,
 				slog.String("method", r.Method))
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
 
-		m.LogDebug(ctx, "access granted", path,
+		m.LogDebug(ctx, "access granted", route,
 			slog.String("method", r.Method))
 		next.ServeHTTP(w, r)
 	})

@@ -23,7 +23,7 @@
 //
 //	func (d *myDriver) PostRequest(ctx context.Context, w ResponseInfo, r *http.Request, err error) {
 //	    duration := time.Since(d.startTime)
-//	    log.Printf("Request %s took %v", r.URL.Path, duration)
+//	    log.Printf("Request %s took %v", router.RouteTemplate(r), duration)
 //	}
 //
 // Then implement DrivenMiddleware to create request-scoped drivers:

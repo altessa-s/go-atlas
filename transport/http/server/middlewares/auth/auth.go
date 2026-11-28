@@ -15,6 +15,7 @@ import (
 	"github.com/altessa-s/go-atlas/internal/diagnostics"
 	"github.com/altessa-s/go-atlas/internal/transport/authprincipal"
 	"github.com/altessa-s/go-atlas/transport/http/server/middlewares"
+	"github.com/altessa-s/go-atlas/transport/http/server/router"
 )
 
 const middlewareName = "auth"
@@ -68,15 +69,15 @@ func Middleware(opt ...Option) func(http.Handler) http.Handler {
 // Handler wraps an http.Handler with authentication.
 func (m *middleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
+		route := router.RouteTemplate(r)
 
 		if m.ShouldIgnoreRequest(r) {
-			m.LogIgnored(r.Context(), path)
+			m.LogIgnored(r.Context(), route)
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		data, err := m.authenticate(r, path)
+		data, err := m.authenticate(r, route)
 		if err != nil {
 			m.handleAuthError(w, r, err)
 			return
@@ -91,7 +92,7 @@ func (m *middleware) Handler(next http.Handler) http.Handler {
 // installing the result into the request context — keeping context
 // derivation in Handler makes the inheritance visible to static analysis
 // (contextcheck) and avoids round-tripping a context through the return.
-func (m *middleware) authenticate(r *http.Request, path string) (any, error) {
+func (m *middleware) authenticate(r *http.Request, route string) (any, error) {
 	ctx := r.Context()
 
 	token, err := m.opts.tokenExtractor.ExtractToken(r)
@@ -100,7 +101,7 @@ func (m *middleware) authenticate(r *http.Request, path string) (any, error) {
 	}
 
 	if token == "" {
-		m.LogDebug(ctx, "missing token", path,
+		m.LogDebug(ctx, "missing token", route,
 			slog.String("method", r.Method))
 		return nil, ErrMissingToken
 	}
@@ -114,7 +115,7 @@ func (m *middleware) authenticate(r *http.Request, path string) (any, error) {
 		return nil, m.callbackError(r, "authentication failed", err)
 	}
 
-	m.LogDebug(ctx, "authentication successful", path,
+	m.LogDebug(ctx, "authentication successful", route,
 		slog.String("method", r.Method))
 
 	return data, nil
@@ -128,7 +129,7 @@ func (m *middleware) callbackError(r *http.Request, operation string, err error)
 	case errors.Is(err, ErrInvalidToken):
 		class = "invalid_token"
 	}
-	m.LogDebug(r.Context(), operation, r.URL.Path, slog.String("method", r.Method), slog.String("classification", class))
+	m.LogDebug(r.Context(), operation, router.RouteTemplate(r), slog.String("method", r.Method), slog.String("classification", class))
 	safe := diagnostics.ClassifiedError(class, err)
 	if statusErr, ok := errors.AsType[httpStatusError](err); ok {
 		if code := statusErr.HTTPStatus(); code >= http.StatusBadRequest && code <= 599 {

@@ -12,12 +12,12 @@ Configurable path filtering can exclude health-check and metrics endpoints.
 | Option                    | Default                  | Description                                                  |
 |---------------------------|--------------------------|--------------------------------------------------------------|
 | `WithTimeFormat`          | `timeformat.RFC3339`     | Time format of logged timestamps                             |
-| `WithLogClientDetails`    | off                      | Log peer and real IPs, Host, User-Agent, and the raw URL path |
+| `WithLogClientDetails`    | off                      | Log peer and real IPs, Host, User-Agent, and the route template |
 | `WithLogRequest`          | off                      | Log the request body (redacted, see below)                   |
 | `WithLogResponse`         | off                      | Log the response body (redacted, see below)                  |
 | `WithBodyRedactor`        | full mask when bodies on | Scrubs logged bodies                                         |
-| `WithLogQuery`            | off                      | Log the query string as `http.query`                         |
-| `WithRedactQueryParams`   | --                       | Query parameters logged as `REDACTED`                        |
+| `WithLogQuery`            | off                      | Log a redaction marker when a query is present                         |
+| `WithRedactQueryParams`   | --                       | Retained for configuration compatibility                        |
 | `WithLogResponseCodes`    | `DefaultLogStatusCodes`  | Status codes that are logged                                 |
 | `WithIgnoreResponseCodes` | --                       | Status codes that are not logged                             |
 | `WithIgnoreMethods`       | --                       | HTTP methods to skip                                         |
@@ -29,12 +29,10 @@ Configurable path filtering can exclude health-check and metrics endpoints.
 
 ## Client details
 
-Enable `WithLogClientDetails(true)` (YAML `logClientDetails: true`) to include client details. The raw URL path is available separately as `http.target`.
-
-The URL path and the User-Agent come from the client, and the path is logged decoded, so `/a%0d%0alevel=ERROR` would otherwise put a line break
-into the record. Both values are cut to their cap (the cut is marked with `TruncationSuffix`, `...`, which counts toward the cap) and their control
-characters — CR, LF, the rest of C0, DEL and C1 — are removed before logging. The request itself is not changed: handlers see the original path and
-header. A cap below 1 is ignored.
+Enable `WithLogClientDetails(true)` (YAML `logClientDetails: true`) to include the route template as `http.target` alongside client details.
+Matched templates are capped by `WithMaxPathLength`. Requests without a matched template use `/_unknown` for both `http.path` and `http.target`.
+Host, peer IP, and User-Agent are capped and stripped of control characters. Truncation is marked with `TruncationSuffix` (`...`), which counts
+toward the cap. A cap below 1 is ignored.
 
 ## Body logging is redacted by default
 
@@ -52,9 +50,8 @@ logger.New(h, logger.WithLogRequest(), logger.WithBodyRedactor(func(b string) st
 
 ## Query strings
 
-The query string is not logged by default. `WithLogQuery()` (YAML `logQuery: true`) adds it as `http.query`; `WithRedactQueryParams(names...)` (YAML
-`redactQueryParams`) logs the values of the listed parameters as `REDACTED`, keeping the order and encoding of the rest. Names match exactly, after
-unescaping; both `&` and `;` count as separators.
+`WithLogQuery()` (YAML `logQuery: true`) records `http.query=REDACTED` when a query is present. Both parameter names and values stay private.
+`WithRedactQueryParams` (YAML `redactQueryParams`) remains accepted for compatibility.
 
 ## Levels
 
