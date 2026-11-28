@@ -38,4 +38,7 @@ type options struct {
 	lockID int64 `optgen:"default=DefaultLockID"`
 	// WithLockTimeout bounds connection checkout, identity verification and advisory lock acquisition.
 	lockTimeout time.Duration `optval:"positive" optgen:"default=DefaultLockTimeout"`
+	// WithMigrationLockTimeout overrides PostgreSQL's lock_timeout within each up or down step.
+	// Without this option, steps use the connection's settings.
+	migrationLockTimeout time.Duration `optval:"positive"`
 }

@@ -19,35 +19,54 @@ import (
 type Migrations struct {
 	// DSN points directly at PostgreSQL, not at a transaction pooler. Only a migration run requires it.
 	DSN redacted.RedactedString `yaml:"dsn"`
-	// LockTimeout bounds each lock wait inside a migration, so DDL on a busy table fails instead of queueing its traffic.
-	LockTimeout time.Duration `yaml:"lockTimeout" default:"5s"`
+	// LockTimeout bounds each lock wait inside a migration. Zero selects the default within the primary migration budget.
+	LockTimeout time.Duration `yaml:"lockTimeout"`
 }
 
 const defaultMigrationLock = 5 * time.Second
 
-// DefaultMigrations supplies the default lock timeout. Supply DSN before migrating.
-func DefaultMigrations() Migrations {
-	return Migrations{LockTimeout: defaultMigrationLock}
+// DefaultMigrations returns the default migration settings. Supply DSN before migrating.
+func DefaultMigrations() Migrations { return Migrations{} }
+
+// Validate checks the optional DSN and the PostgreSQL range of an explicitly set lock timeout.
+func (m Migrations) Validate() error {
+	if !m.DSN.IsEmpty() && !validDSN(m.DSN) {
+		return errors.New("invalid PostgreSQL migration DSN")
+	}
+	return validationconfig.ValidateStruct(&m, validation.Field(&m.LockTimeout,
+		validation.Min(time.Millisecond), validation.Max(maxServerTimeout)))
 }
 
-// Validate checks the DSN shape when it is set, its compatibility with the primary TLS block it inherits, and that
-// LockTimeout fits PostgreSQL's range and the primary migrationTimeout.
-func (m Migrations) Validate(primary Config) error {
+// ValidateWith also checks the inherited TLS settings and the primary migration budget.
+func (m Migrations) ValidateWith(primary Config) error {
+	if err := m.Validate(); err != nil {
+		return err
+	}
 	if !m.DSN.IsEmpty() {
-		if !validDSN(m.DSN) {
-			return errors.New("invalid PostgreSQL migration DSN")
-		}
 		if err := validateTLS(m.DSN, primary.TLS); err != nil {
 			return err
 		}
 	}
+	if m.DSN.IsEmpty() && m.LockTimeout == 0 {
+		return nil
+	}
+	m.LockTimeout = m.EffectiveLockTimeout(primary)
 	return validationconfig.ValidateStruct(&m, validation.Field(&m.LockTimeout,
-		validation.Required, validation.Min(time.Millisecond), validation.Max(min(primary.MigrationTimeout, maxServerTimeout))))
+		validation.Required, validation.Min(time.Millisecond), validation.Max(primary.MigrationTimeout)))
+}
+
+// EffectiveLockTimeout returns the explicit lock timeout or the default of 5 seconds capped by primary.MigrationTimeout.
+// Call ValidateWith before using the result to run migrations.
+func (m Migrations) EffectiveLockTimeout(primary Config) time.Duration {
+	if m.LockTimeout != 0 {
+		return m.LockTimeout
+	}
+	return min(defaultMigrationLock, primary.MigrationTimeout)
 }
 
 // MigrationSession returns the settings of the single direct session a migration run uses: the primary settings,
-// including TLS, with m.DSN, direct pooling, one connection and no reserved pools. Statement and lock timeouts follow
-// MigrationTimeout, which bounds the advisory lock wait and the run; m.LockTimeout is meant for the lock waits of each migration.
+// including TLS, with m.DSN, direct pooling, one connection and no reserved pools. The session's statement and lock timeouts
+// follow MigrationTimeout up to PostgreSQL's maximum. Configure the runner's acquisition budget and per-step lock timeout separately.
 func (c Config) MigrationSession(m Migrations) Config {
 	c.DSN = m.DSN
 	c.Pooling = direct

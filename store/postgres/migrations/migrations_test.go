@@ -112,6 +112,39 @@ func TestCheckoutDeadline(t *testing.T) { //nolint:paralleltest // replaces the 
 	require.NoError(t, ctx.Err(), "lock budget expires before caller context")
 }
 
+type checkoutDeadline struct {
+	driver.Connector
+	at time.Time
+}
+
+func (c *checkoutDeadline) Connect(ctx context.Context) (driver.Conn, error) {
+	c.at, _ = ctx.Deadline()
+	return nil, context.Canceled
+}
+
+func TestMigrationBudgetAtCheckout(t *testing.T) {
+	t.Parallel()
+	const migrationBudget = 2 * time.Minute
+	for _, callerBudget := range []time.Duration{migrationBudget, time.Minute} {
+		t.Run(callerBudget.String(), func(t *testing.T) {
+			t.Parallel()
+			var registry Registry
+			require.NoError(t, registry.Register(1, "probe", noop, nil))
+			connector := new(checkoutDeadline)
+			db := sql.OpenDB(connector)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+			caller, cancelCaller := context.WithTimeout(t.Context(), callerBudget)
+			defer cancelCaller()
+			ctx, cancel := context.WithTimeout(caller, migrationBudget)
+			defer cancel()
+			want, _ := caller.Deadline()
+			require.ErrorIs(t, Run(ctx, db, WithRegistry(&registry), WithLockTimeout(migrationBudget)), context.Canceled)
+			require.Equal(t, want, connector.at)
+		})
+	}
+}
+
 func TestLedgerSnapshot(t *testing.T) {
 	t.Parallel()
 	db, fake := testhelpers.NewFakeSQL(t, func(string, []any) testhelpers.FakeSQLReply {
@@ -202,7 +235,7 @@ func TestStepPanicReleasesTransaction(t *testing.T) {
 	db, fake := testhelpers.NewFakeSQL(t, nil)
 	tx, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
-	step := transactionalStep(func(context.Context, *sql.Tx) error { panic("step panic") })
+	step := transactionalStep(func(context.Context, *sql.Tx) error { panic("step panic") }, 0)
 	require.PanicsWithValue(t, "step panic", func() { _ = step.RunTx(t.Context(), tx) })
 	require.Equal(t, 1, fake.Rollbacks())
 }

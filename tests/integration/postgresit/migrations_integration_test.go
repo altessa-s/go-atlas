@@ -192,6 +192,65 @@ func TestMigrations_LockTimeout(t *testing.T) {
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
 }
 
+func TestMigrations_StepLockTimeout(t *testing.T) {
+	t.Parallel()
+	db := postgrestest.New(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, "CREATE TABLE mig_ddl (id int PRIMARY KEY)")
+	require.NoError(t, err)
+
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database))
+	cfg, err := pgx.ParseConfig(os.Getenv("POSTGRES_DSN"))
+	require.True(t, err == nil, "invalid PostgreSQL DSN")
+	cfg.Database = database
+	cfg.RuntimeParams["lock_timeout"] = "30000"
+	pool := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	pool.SetMaxOpenConns(1)
+
+	var registry migrations.Registry
+	require.NoError(t, registry.Register(1, "add column", func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "ALTER TABLE mig_ddl ADD COLUMN extra int")
+		return err
+	}, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "ALTER TABLE mig_ddl DROP COLUMN extra")
+		return err
+	}))
+	opts := []migrations.Option{
+		migrations.WithRegistry(&registry), migrations.WithTableName("mig_ddl_versions"),
+		migrations.WithMigrationLockTimeout(250 * time.Millisecond),
+	}
+	for _, step := range []struct {
+		name string
+		run  func(context.Context, *sql.DB, ...migrations.Option) error
+	}{{"up", migrations.Run}, {"down", migrations.Down}} {
+		t.Run(step.name, func(t *testing.T) { //nolint:paralleltest // down follows the committed up step
+			ctx := t.Context()
+			holder, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback() }()
+			_, err = holder.ExecContext(ctx, "LOCK TABLE mig_ddl IN ACCESS SHARE MODE")
+			require.NoError(t, err)
+
+			deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			err = step.run(deadline, pool, opts...)
+			require.ErrorContains(t, err, "SQLSTATE 55P03")
+			require.NoError(t, deadline.Err(), "PostgreSQL enforces the step timeout before the caller deadline")
+
+			require.NoError(t, holder.Rollback())
+			var lockTimeout string
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives rollback")
+
+			require.NoError(t, step.run(ctx, pool, opts...), "retry succeeds after the table lock is released")
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives commit")
+		})
+	}
+}
+
 // The trace records statements sent on this client, including an attempted lock that was later released.
 type migrationTrace struct{ queries []string }
 
