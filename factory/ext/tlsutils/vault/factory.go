@@ -51,7 +51,9 @@ func BuilderWithOptions(client *vaultApi.Client, opts ...Option) tlsfactory.Prov
 		commonName, altNames := v.CommonName, v.SubjectAlternativeNames
 		if settings.configuredNames || settings.issueOnBuild {
 			commonName = normalizeName(commonName)
-			altNames = normalizeNames(altNames)
+			// Deduplicate before the provider allocates its SAN slice. Certify
+			// appends names to shallow copies, so spare capacity can cause a race.
+			altNames = slices.Deduplicate(normalizeNames(altNames))
 		}
 		vaultOpts := []tlsvault.Option{
 			tlsvault.WithVc(client),
