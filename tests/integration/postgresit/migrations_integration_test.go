@@ -7,6 +7,7 @@ package postgresit_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -192,34 +193,52 @@ func TestMigrations_LockTimeout(t *testing.T) {
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
 }
 
-func TestMigrations_StepLockTimeout(t *testing.T) {
-	t.Parallel()
+func TestMigrations_StepLockTimeout(t *testing.T) { //nolint:paralleltest // t.Setenv
+	// Exercise the fixture's URI normalization whenever the configured endpoint uses a URI.
+	dsn := fixtureDSN(t)
+	if scheme, rest, ok := strings.Cut(dsn, "://"); ok && (scheme == "postgres" || scheme == "postgresql") {
+		t.Setenv(postgrestest.DefaultEnv, strings.ToUpper(scheme)+"://"+rest)
+	}
 	db := postgrestest.New(t)
 	ctx := t.Context()
 	_, err := db.ExecContext(ctx, "CREATE TABLE mig_ddl (id int PRIMARY KEY)")
 	require.NoError(t, err)
 
-	var database string
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database))
-	cfg, err := pgx.ParseConfig(os.Getenv("POSTGRES_DSN"))
-	require.True(t, err == nil, "invalid PostgreSQL DSN")
-	cfg.Database = database
+	fixtureConn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	var cfg *pgx.ConnConfig
+	rawErr := fixtureConn.Raw(func(raw any) error {
+		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config()
+		return nil
+	})
+	require.NoError(t, fixtureConn.Close())
+	require.NoError(t, rawErr)
 	cfg.RuntimeParams["lock_timeout"] = "30000"
 	pool := stdlib.OpenDB(*cfg)
 	t.Cleanup(func() { require.NoError(t, pool.Close()) })
 	pool.SetMaxOpenConns(1)
 
+	const stepLockTimeout = 250 * time.Millisecond
+	alterTable := func(ctx context.Context, tx *sql.Tx, query string) error {
+		var timeout string
+		if err := tx.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&timeout); err != nil {
+			return err
+		}
+		if want := stepLockTimeout.String(); timeout != want {
+			return fmt.Errorf("lock_timeout = %q, want %q", timeout, want)
+		}
+		_, err := tx.ExecContext(ctx, query)
+		return err
+	}
 	var registry migrations.Registry
 	require.NoError(t, registry.Register(1, "add column", func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "ALTER TABLE mig_ddl ADD COLUMN extra int")
-		return err
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl ADD COLUMN extra int")
 	}, func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "ALTER TABLE mig_ddl DROP COLUMN extra")
-		return err
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl DROP COLUMN extra")
 	}))
 	opts := []migrations.Option{
 		migrations.WithRegistry(&registry), migrations.WithTableName("mig_ddl_versions"),
-		migrations.WithMigrationLockTimeout(250 * time.Millisecond),
+		migrations.WithMigrationLockTimeout(stepLockTimeout),
 	}
 	for _, step := range []struct {
 		name string
