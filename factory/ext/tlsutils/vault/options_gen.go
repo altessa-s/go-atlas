@@ -21,8 +21,8 @@ func WithConfiguredNames() Option {
 // WithIssueOnBuild enables the issueOnBuild option.
 //
 // issueOnBuild makes tlsfactory.ProvidersBuilder.Build obtain the certificate of every configured name before it
-// returns, so a server never starts without one. Build retries until its context ends and fails when Vault issues
-// none, or issues one that does not outlive renewBefore.
+// returns. Build retries issuance until its context ends and rejects certificates that are missing, expire
+// within renewBefore, or do not cover all configured DNS names and IP addresses.
 func WithIssueOnBuild() Option {
 	return func(o *options) {
 		value := true
