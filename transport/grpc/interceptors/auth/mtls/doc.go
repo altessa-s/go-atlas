@@ -6,7 +6,8 @@
 // returns an [github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth.AuthFunc]
 // that extracts the verified peer certificate from the connection and delegates
 // identity derivation, validation, and audit to a
-// [github.com/altessa-s/go-atlas/auth/mtls.Authenticator].
+// [github.com/altessa-s/go-atlas/auth/mtls.Authenticator]. Use [PeerCredential]
+// to configure the interceptor for certificate-only calls.
 //
 // Configure behavior with the core package's options
 // (mtls.WithTrustDomains / WithIdentity / WithValidator / WithAudit). The
@@ -33,6 +34,7 @@
 //	    return err
 //	}
 //	interceptor := grpcauth.ServerInterceptor(
+//	    grpcauth.WithTokenExtractor(mtls.PeerCredential()),
 //	    grpcauth.WithAuthFn(authFn),
 //	    grpcauth.WithClientAuth(grpcauth.ScopeClientAuth(enf)),
 //	)
