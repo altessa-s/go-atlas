@@ -59,8 +59,10 @@ type options struct {
 	routeRegistrar    router.Router `optgen:"notnil"`
 	readTimeout       time.Duration `optgen:"default=DefaultReadTimeout"`
 	readHeaderTimeout time.Duration `optgen:"default=DefaultReadHeaderTimeout"`
-	writeTimeout      time.Duration `optgen:"default=DefaultWriteTimeout"`
-	idleTimeout       time.Duration `optgen:"default=DefaultIdleTimeout"`
-	maxHeaderBytes    int           `optgen:"default=DefaultMaxHeaderBytes"`
-	writer            ResponseWriter
+	// WithWriteTimeout sets the response write timeout. Zero disables it.
+	// Negative durations leave the current value in place.
+	writeTimeout   time.Duration `optgen:"default=DefaultWriteTimeout,onfail=skip" optcheck:"min=0s"`
+	idleTimeout    time.Duration `optgen:"default=DefaultIdleTimeout"`
+	maxHeaderBytes int           `optgen:"default=DefaultMaxHeaderBytes"`
+	writer         ResponseWriter
 }

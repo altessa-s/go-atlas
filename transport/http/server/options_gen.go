@@ -173,10 +173,11 @@ func WithTLSConfig(v *tls.Config) Option {
 	}
 }
 
-// WithWriteTimeout sets the writeTimeout option.
+// WithWriteTimeout sets the response write timeout. Zero disables it.
+// Negative durations leave the current value in place.
 func WithWriteTimeout(v time.Duration) Option {
 	return func(o *options) {
-		if v <= 0 {
+		if v < (0 * time.Hour) {
 			return
 		}
 		o.writeTimeout = v

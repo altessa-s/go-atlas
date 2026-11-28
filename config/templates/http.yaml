@@ -38,7 +38,8 @@
 #
 #  # <duration> Maximum time from end of request headers to response write completion.
 #  # For HTTPS, this is total time from connection establishment to response completion.
-#  # Default value: 300s
+#  # Use "0s" to disable the write timeout for long-lived responses such as SSE.
+#  # Default value: not set (the HTTP server factory uses 300s)
 #  writeTimeout: "300s"
 #
 #  # <duration> Maximum idle time before disconnecting an inactive connection.

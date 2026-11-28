@@ -51,6 +51,12 @@ a private resolved address (each needs a `cidr`), and a deny rule needs at least
 
 See the [config index](../README.md) for the other schema packages.
 
+## Response write timeout
+
+Omit `writeTimeout` to use the HTTP server factory's 300-second default. Set `writeTimeout: "0s"` to disable the write timeout for long-lived responses
+such as SSE, or supply a positive Go duration to set a limit. In Go, `Config.WriteTimeout` is a `*time.Duration`. Use `nil` for the factory default or
+`new(time.Duration(0))` to disable the timeout.
+
 ## Request body limit
 
 `maxBodySize` controls the factory's `Writer.Read` cap: positive values select a byte limit, negative values disable it, and zero uses 4 MiB or the

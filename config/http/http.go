@@ -17,10 +17,12 @@ const (
 	defaultHttpListenAddress     = "0.0.0.0:9080"
 	defaultHttpReadTimeout       = 300 * time.Second
 	defaultHttpReadHeaderTimeout = 10 * time.Second
-	defaultHttpWriteTimeout      = 300 * time.Second
 	defaultHttpIdleTimeout       = 600 * time.Second
 	defaultHttpLogRequests       = false
 )
+
+// DefaultWriteTimeout is the HTTP server factory's default response write timeout.
+const DefaultWriteTimeout = 300 * time.Second
 
 // Config represents the configuration for HTTP server settings.
 // It contains all necessary parameters for configuring an HTTP server including
@@ -59,8 +61,8 @@ type Config struct {
 	ReadHeaderTimeout time.Duration `yaml:"readHeaderTimeout" default:"10s"`
 
 	// WriteTimeout is the maximum duration before timing out writes of the response.
-	// Defaults to 300 seconds.
-	WriteTimeout time.Duration `yaml:"writeTimeout" default:"300s"`
+	// Nil selects the factory default of 300 seconds. A pointer to zero disables it.
+	WriteTimeout *time.Duration `yaml:"writeTimeout"`
 
 	// IdleTimeout is the maximum amount of time to wait for the next request
 	// when keep-alives are enabled. The server factory treats zero as the
@@ -89,7 +91,7 @@ func Default() Config {
 		ListenAddress:     defaultHttpListenAddress,
 		ReadTimeout:       defaultHttpReadTimeout,
 		ReadHeaderTimeout: defaultHttpReadHeaderTimeout,
-		WriteTimeout:      defaultHttpWriteTimeout,
+		WriteTimeout:      new(DefaultWriteTimeout),
 		IdleTimeout:       defaultHttpIdleTimeout,
 		LogRequests:       defaultHttpLogRequests,
 	}
@@ -105,7 +107,7 @@ func (h *Config) Validate() error {
 		validation.Field(&h.ListenAddress, ozzo_rules.ListenAddress()),
 		validation.Field(&h.ReadTimeout, validationconfig.NonNegativeDuration()),
 		validation.Field(&h.ReadHeaderTimeout, validationconfig.NonNegativeDuration()),
-		validation.Field(&h.WriteTimeout, validationconfig.NonNegativeDuration()),
+		validation.Field(&h.WriteTimeout, validation.When(h.WriteTimeout != nil, validationconfig.NonNegativeDuration())),
 		validation.Field(&h.IdleTimeout, validationconfig.NonNegativeDuration()),
 		validation.Field(&h.TLS, validation.NilOrNotEmpty),
 		validation.Field(&h.Middlewares, validation.NilOrNotEmpty),

@@ -23,6 +23,11 @@ decouples the server from any specific routing library, so implementations can b
 Use `WithAddress` or `WithListener` to choose the listening endpoint, and `WithName` and `WithLogger` to configure lifecycle logs. `Handle` owns cleanup
 of the request helper, including when a handler panics.
 
+## Response write timeout
+
+The server defaults to a 15-second response write timeout. Pass `WithWriteTimeout(0)` to disable the timeout for long-lived responses such as SSE,
+or pass a positive duration to set a limit.
+
 ## TLS listeners
 
 With server TLS configured with `WithTLSConfig`, pass a raw listener if
