@@ -68,7 +68,12 @@ func (s *Selection) ProjectFormats() (proto.Message, error) {
 	for _, fd := range s.Route {
 		resource = resource.Get(fd).Message()
 	}
-	if err := tree.Select(resource.Interface()); err != nil {
+	// The spec already enforced its limits when resolving the request mask.
+	if err := tree.Select(resource.Interface(),
+		fieldmask.WithMaxPaths(0),
+		fieldmask.WithMaxPathLength(0),
+		fieldmask.WithMaxPathDepth(0),
+	); err != nil {
 		return nil, err
 	}
 	return body, nil

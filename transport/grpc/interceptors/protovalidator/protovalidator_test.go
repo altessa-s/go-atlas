@@ -7,6 +7,7 @@ package protovalidator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -535,6 +536,43 @@ func TestFieldInfoNormalizationRegisteredUpdate(t *testing.T) {
 			require.Equal(t, lowerUUID, req.GetOutsideUuid())
 		})
 	}
+}
+
+func TestFieldInfoNormalizationRegisteredLongPath(t *testing.T) {
+	const method = "/test.Service/UpdateSettings"
+	spec, err := update.NewSpec(new(maskv1.Settings), update.WithMaxPathLength(2048))
+	require.NoError(t, err)
+	key := strings.Repeat("x", 1024)
+	picked := &maskv1.Route{FormatUuid: upperUUID}
+	req := &maskv1.UpdateSettingsRequest{
+		Settings: &maskv1.Settings{
+			Delegates: map[string]*maskv1.Route{key: picked, "unselected": {FormatUuid: "bad"}},
+		},
+		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"delegates." + key + ".format_uuid"}},
+	}
+	accept := ValidatorFunc(func(context.Context, proto.Message) error { return nil })
+	plain := ServerInterceptor(accept).ServerUnaryInterceptor()
+	normalize := ServerInterceptor(accept, WithFieldInfoNormalization()).ServerUnaryInterceptor()
+	mask := fieldmask.ServerInterceptor(fieldmask.WithUpdateSpec(method, spec)).ServerUnaryInterceptor()
+	info := &grpc.UnaryServerInfo{FullMethod: method}
+	run := func(validator grpc.UnaryServerInterceptor) (any, error) {
+		return mask(t.Context(), req, info, func(ctx context.Context, msg any) (any, error) {
+			sel := updatevalidation.FromContext(ctx, req)
+			require.NotNil(t, sel)
+			require.NoError(t, sel.Err)
+			return validator(ctx, msg, info, func(_ context.Context, msg any) (any, error) { return msg, nil })
+		})
+	}
+	response, err := run(plain)
+	require.NoError(t, err)
+	require.Same(t, req, response)
+	require.Equal(t, upperUUID, picked.GetFormatUuid())
+
+	response, err = run(normalize)
+	require.NoError(t, err)
+	require.Same(t, req, response)
+	require.Equal(t, lowerUUID, picked.GetFormatUuid())
+	require.Equal(t, "bad", req.Settings.Delegates["unselected"].GetFormatUuid())
 }
 
 func TestFieldInfoNormalizationDeferredUpdate(t *testing.T) {
