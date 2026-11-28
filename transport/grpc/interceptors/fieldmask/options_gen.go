@@ -156,7 +156,8 @@ func WithMethodKind(key string, value Kind) Option {
 }
 
 // WithReadMaskErrorStatus replaces the status of every invalid read mask refusal, for an application
-// with its own error contract. A nil or OK status keeps the default InvalidArgument INVALID_FIELD_MASK refusal.
+// with its own error contract. A nil status is ignored. An OK status resets any previous override to the
+// default InvalidArgument INVALID_FIELD_MASK refusal.
 func WithReadMaskErrorStatus(v *status.Status) Option {
 	return func(o *options) {
 		if v == nil {

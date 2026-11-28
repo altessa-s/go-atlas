@@ -320,6 +320,38 @@ func TestResourceReadMask_MetadataHeader(t *testing.T) {
 	require.True(t, proto.Equal(listResponse(), got.(proto.Message)), "got %v", got)
 }
 
+func TestMetadataReadMaskHeaderNormalization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		option string
+		key    string
+		mask   string
+		opts   []fieldmask.Option
+	}{
+		{"padded header in default mode", " x-custom-fieldmask ", "x-custom-fieldmask", "resources.*.name", nil},
+		{"blank header in default mode", "   ", fieldmask.DefaultMetadataReadMaskHeader, "resources.*.name", nil},
+		{"padded header in resource mode", " x-custom-fieldmask ", "x-custom-fieldmask", "name", []fieldmask.Option{fieldmask.WithResourceReadMask()}},
+		{"blank header in resource mode", "   ", fieldmask.DefaultMetadataReadMaskHeader, "name", []fieldmask.Option{fieldmask.WithResourceReadMask()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			uni := newUnary(t, append(tc.opts, fieldmask.WithMetadataReadMaskHeader(tc.option))...)
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(tc.key, tc.mask))
+			got, err := uni(ctx, listRequest(), &grpc.UnaryServerInfo{FullMethod: listMethod}, func(context.Context, any) (any, error) {
+				return listResponse(), nil
+			})
+			require.NoError(t, err)
+			resources := got.(*pb.ListResourcesResponse).GetResources()
+			require.Len(t, resources, 2)
+			for _, res := range resources {
+				require.NotEmpty(t, res.GetName())
+				require.Empty(t, res.GetId())
+			}
+		})
+	}
+}
+
 func TestResourceReadMask_ReadMaskFromContext(t *testing.T) {
 	t.Parallel()
 	var seen *fieldmaskpb.FieldMask
@@ -402,6 +434,17 @@ func TestReadMaskErrorStatus(t *testing.T) {
 		requireMaskViolation(t, err, "read_mask")
 		require.Nil(t, seen)
 	}
+
+	t.Run("OK resets a previous override", func(t *testing.T) {
+		t.Parallel()
+		uni := newUnary(t, fieldmask.WithResourceReadMask(),
+			fieldmask.WithReadMaskErrorStatus(custom),
+			fieldmask.WithReadMaskErrorStatus(status.New(codes.OK, "")),
+		)
+		seen, _, err := runUnary(t, uni, listMethod, listRequest("no_such_field"), listResponse(), nil)
+		requireMaskViolation(t, err, "read_mask")
+		require.Nil(t, seen)
+	})
 }
 
 func errorInfo(st *status.Status) *errdetails.ErrorInfo {
