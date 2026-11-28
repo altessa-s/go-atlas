@@ -95,33 +95,7 @@ func formatValidationBody(req proto.Message, sel *updatevalidation.Selection) (p
 	if sel == nil || sel.Err != nil || !hasFormatInput(fieldinfo.NewChecker(), sel.Resource.ProtoReflect()) {
 		return req, nil
 	}
-	tree := sel.Tree()
-	var policyErr error
-	sel.Resource.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
-		name := string(fd.Name())
-		if _, selected := tree[name]; selected {
-			return true
-		}
-		always, err := sel.AlwaysCheck(fd)
-		policyErr = err
-		if always {
-			tree[name] = nil
-		}
-		return err == nil
-	})
-	if policyErr != nil {
-		return nil, policyErr
-	}
-	body := proto.Clone(req)
-	resource := body.ProtoReflect()
-	for _, fd := range sel.Route {
-		resource = resource.Get(fd).Message()
-	}
-	tree = updatevalidation.UnionMapScopes(tree, resource.Descriptor())
-	if err := tree.Select(resource.Interface()); err != nil {
-		return nil, err
-	}
-	return body, nil
+	return sel.ProjectFormats()
 }
 
 func hasFormatInput(checker *fieldinfo.Checker, msg protoreflect.Message) bool {
