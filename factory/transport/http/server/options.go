@@ -119,7 +119,7 @@ func (b *ServerBuilder) WithReadHeaderTimeout(d time.Duration) *ServerBuilder {
 	return b
 }
 
-// WithWriteTimeout overrides the write timeout from config.
+// WithWriteTimeout overrides the write timeout from config. Zero disables it.
 func (b *ServerBuilder) WithWriteTimeout(d time.Duration) *ServerBuilder {
 	b.writeTimeout = &d
 	return b
