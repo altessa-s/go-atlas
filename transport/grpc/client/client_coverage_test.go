@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -316,4 +317,51 @@ func TestWithInterceptors(t *testing.T) {
 	got, err := invoke(t, c, "request")
 	require.NoError(t, err)
 	require.Equal(t, "echo:second/first/request", got)
+}
+
+func TestClient_TimeoutCeiling(t *testing.T) {
+	t.Parallel()
+
+	const (
+		queryTimeout    = 2 * time.Second
+		mutationTimeout = 3 * time.Second
+		farTimeout      = time.Hour
+		nearTimeout     = time.Second
+	)
+	b := startBackend(t)
+	plain := newClient(t, b, client.WithQueryTimeout(queryTimeout), client.WithMutationTimeout(mutationTimeout))
+	capped := newClient(t, b, client.WithQueryTimeout(queryTimeout), client.WithMutationTimeout(mutationTimeout), client.WithTimeoutCeiling())
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		far, cancelFar := context.WithDeadline(t.Context(), now.Add(farTimeout))
+		defer cancelFar()
+		near, cancelNear := context.WithDeadline(t.Context(), now.Add(nearTimeout))
+		defer cancelNear()
+
+		for _, tt := range []struct {
+			name  string
+			apply func(context.Context) (context.Context, context.CancelFunc)
+			ctx   context.Context
+			want  time.Duration
+		}{
+			{"plain query with later deadline", plain.ApplyQueryTimeout, far, farTimeout},
+			{"plain mutation with later deadline", plain.ApplyMutationTimeout, far, farTimeout},
+			{"capped query with later deadline", capped.ApplyQueryTimeout, far, queryTimeout},
+			{"capped mutation with later deadline", capped.ApplyMutationTimeout, far, mutationTimeout},
+			{"capped query with earlier deadline", capped.ApplyQueryTimeout, near, nearTimeout},
+			{"capped mutation with earlier deadline", capped.ApplyMutationTimeout, near, nearTimeout},
+			{"capped query without deadline", capped.ApplyQueryTimeout, t.Context(), queryTimeout},
+			{"capped mutation without deadline", capped.ApplyMutationTimeout, t.Context(), mutationTimeout},
+		} {
+			ctx, cancel := tt.apply(tt.ctx)
+			deadline, ok := ctx.Deadline()
+			cancel()
+			require.True(t, ok, "%s: expected a deadline", tt.name)
+			require.Equal(t, tt.want, deadline.Sub(now), tt.name)
+			if tt.ctx == near && ctx != near {
+				t.Errorf("%s: got a derived context, want the original context", tt.name)
+			}
+		}
+	})
 }

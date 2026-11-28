@@ -193,8 +193,9 @@ func migrate(ctx context.Context, db *sql.DB, down bool, opts ...Option) error {
 		}
 		steps := make([]*goose.Migration, 0, len(registered))
 		for _, m := range registered {
-			steps = append(steps, goose.NewGoMigration(m.Version,
-				transactionalStep(m.Up, o.migrationLockTimeout), transactionalStep(m.Down, o.migrationLockTimeout)))
+			upStep := transactionalStep(m.Up, o.migrationLockTimeout)
+			downStep := transactionalStep(m.Down, o.migrationLockTimeout)
+			steps = append(steps, goose.NewGoMigration(m.Version, upStep, downStep))
 		}
 		p, runErr := goose.NewProvider(goose.DialectPostgres, pinned, nil,
 			goose.WithDisableGlobalRegistry(true), goose.WithGoMigrations(steps...),

@@ -29,7 +29,7 @@ not enter the dependency graph of go-atlas consumers — see the [ADR](../../../
 | `WithLogger`      | discard            | goose migration progress                                                    |
 | `WithTableName`   | `goose_db_version` | Version table                                                                       |
 | `WithLockID`      | goose's default    | Advisory lock key; every process migrating the database must use the same           |
-| `WithLockTimeout` | `30s`              | Deadline for checkout, identity check and lock acquisition |
+| `WithLockTimeout` | `30s`              | Deadline for checkout, identity check and advisory lock acquisition                 |
 | `WithMigrationLockTimeout` | session setting | `lock_timeout` set locally in every migration transaction, in whole milliseconds |
 | `WithCreateSchema` | off               | Run and Down create the schema of a qualified version table when it is missing          |
 
@@ -57,9 +57,10 @@ out-of-order application).
 
 Supply a direct pgx-backed pool. The runner verifies the session with `postgres.CheckDirect` (comparing the startup backend PID with the session’s
 reported PID) before taking the advisory lock; a pooler mismatch matches `ErrDirectConnectionRequired`. The lock budget covers checkout and
-acquisition. When the pool factory supplies the context, `postgres.migrationTimeout` (default `30s`) bounds both acquisition and migration work, while
-an earlier caller deadline takes precedence. `Down` succeeds when nothing is applied. `Status` reads the ledger in one ordered query and reports a zero
-time for a missing timestamp. Ledger names use one or two lowercase identifier components of at most 63 bytes each; invalid names match
+acquisition. Pass `WithLockTimeout(cfg.Postgres.MigrationTimeout)` to use the whole configured budget for acquiring the lock. The pool factory
+bounds the overall run with `postgres.migrationTimeout` (default `30s`) and honors an earlier caller deadline. If you call the runner directly,
+supply a bounded context. `Down` succeeds when nothing is applied. `Status` reads the ledger in one ordered query and reports a zero time for a
+missing timestamp. Ledger names use one or two lowercase identifier components of at most 63 bytes each; invalid names match
 `ErrInvalidTableName`.
 
 A step waiting for a table lock queues every later statement on that table behind it. `WithMigrationLockTimeout` makes such a step fail with

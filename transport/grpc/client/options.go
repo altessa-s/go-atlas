@@ -120,9 +120,13 @@ type options struct {
 	//		),
 	//		client.WithInsecure(),
 	//	)
-	retryOptions     *retryOptions     `optfn:"Retry=newRetryOptions" optgen:"enables=enableRetry"`
-	mutationTimeout  time.Duration     `optgen:"default=DefaultMutationTimeout"`
-	queryTimeout     time.Duration     `optgen:"default=DefaultQueryTimeout"`
+	retryOptions    *retryOptions `optfn:"Retry=newRetryOptions" optgen:"enables=enableRetry"`
+	mutationTimeout time.Duration `optgen:"default=DefaultMutationTimeout"`
+	queryTimeout    time.Duration `optgen:"default=DefaultQueryTimeout"`
+	// WithTimeoutCeiling makes [Client.ApplyQueryTimeout] and [Client.ApplyMutationTimeout]
+	// also shorten caller deadlines that exceed the configured timeout. By default, these
+	// helpers apply the timeout only when the caller has no deadline.
+	timeoutCeiling   bool              `opt:"TimeoutCeiling"`
 	extraDialOptions []grpc.DialOption `opt:"DialOptions" optgen:"append"`
 	errorConverter   ErrorConverter
 	// proxy resolves the proxy URL for outgoing connections. The auto-generated

@@ -193,6 +193,83 @@ func TestMigrations_LockTimeout(t *testing.T) {
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
 }
 
+func TestMigrations_StepLockTimeout(t *testing.T) { //nolint:paralleltest // t.Setenv
+	// Exercise the fixture's URI normalization whenever the configured endpoint uses a URI.
+	dsn := fixtureDSN(t)
+	if scheme, rest, ok := strings.Cut(dsn, "://"); ok && (scheme == "postgres" || scheme == "postgresql") {
+		t.Setenv(postgrestest.DefaultEnv, strings.ToUpper(scheme)+"://"+rest)
+	}
+	db := postgrestest.New(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, "CREATE TABLE mig_ddl (id int PRIMARY KEY)")
+	require.NoError(t, err)
+
+	fixtureConn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	var cfg *pgx.ConnConfig
+	rawErr := fixtureConn.Raw(func(raw any) error {
+		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config()
+		return nil
+	})
+	require.NoError(t, fixtureConn.Close())
+	require.NoError(t, rawErr)
+	cfg.RuntimeParams["lock_timeout"] = "30000"
+	pool := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	pool.SetMaxOpenConns(1)
+
+	const stepLockTimeout = 250 * time.Millisecond
+	alterTable := func(ctx context.Context, tx *sql.Tx, query string) error {
+		var timeout string
+		if err := tx.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&timeout); err != nil {
+			return err
+		}
+		if want := stepLockTimeout.String(); timeout != want {
+			return fmt.Errorf("lock_timeout = %q, want %q", timeout, want)
+		}
+		_, err := tx.ExecContext(ctx, query)
+		return err
+	}
+	var registry migrations.Registry
+	require.NoError(t, registry.Register(1, "add column", func(ctx context.Context, tx *sql.Tx) error {
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl ADD COLUMN extra int")
+	}, func(ctx context.Context, tx *sql.Tx) error {
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl DROP COLUMN extra")
+	}))
+	opts := []migrations.Option{
+		migrations.WithRegistry(&registry), migrations.WithTableName("mig_ddl_versions"),
+		migrations.WithMigrationLockTimeout(stepLockTimeout),
+	}
+	for _, step := range []struct {
+		name string
+		run  func(context.Context, *sql.DB, ...migrations.Option) error
+	}{{"up", migrations.Run}, {"down", migrations.Down}} {
+		t.Run(step.name, func(t *testing.T) { //nolint:paralleltest // down follows the committed up step
+			ctx := t.Context()
+			holder, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback() }()
+			_, err = holder.ExecContext(ctx, "LOCK TABLE mig_ddl IN ACCESS SHARE MODE")
+			require.NoError(t, err)
+
+			deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			err = step.run(deadline, pool, opts...)
+			require.ErrorContains(t, err, "SQLSTATE 55P03")
+			require.NoError(t, deadline.Err(), "PostgreSQL enforces the step timeout before the caller deadline")
+
+			require.NoError(t, holder.Rollback())
+			var lockTimeout string
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives rollback")
+
+			require.NoError(t, step.run(ctx, pool, opts...), "retry succeeds after the table lock is released")
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives commit")
+		})
+	}
+}
+
 // A schema-qualified version table needs its schema before goose creates it. WithCreateSchema creates it under the lock, once
 // for concurrent runs, and never from Status.
 func TestMigrations_CreateSchema(t *testing.T) {
