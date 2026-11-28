@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/xml"
 	"errors"
 	"io"
 	"log/slog"
@@ -305,25 +306,38 @@ func TestBuiltinReadinessFollowsTheReporter(t *testing.T) {
 	t.Parallel()
 
 	cfg := httpconfig.Default()
-	coord := obshealth.New()
+	coord := obshealth.New(obshealth.WithStatusCacheTTL(0))
 	t.Cleanup(coord.Close)
 	var status atomic.Int32
 	status.Store(int32(obshealth.StatusServing))
 	coord.RegisterService("db", obshealth.Func(func(context.Context) obshealth.ServingStatus {
 		return obshealth.ServingStatus(status.Load())
 	}))
-	handler := healthHandler(t, factory.New(&cfg).UseHealthReporter(coord).WithHealthDetails().WithInternalPrefix("/sys"))
-	checkHealthResponse(t, handler, "/sys/readyz", http.StatusOK, `{"data":{"status":"SERVING"}}`)
-	checkHealthResponse(t, handler, "/sys/healthz/details", http.StatusOK,
+	base := start(t, factory.New(&cfg).UseHealthReporter(coord).WithHealthDetails().WithInternalPrefix("/sys"))
+	check := func(path string, status int, want string) {
+		t.Helper()
+		resp, body := get(t, base+path, nil)
+		require.Equal(t, status, resp.StatusCode, "%s: %s", path, body)
+		require.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+		require.JSONEq(t, want, body, path)
+	}
+	check("/sys/readyz", http.StatusOK, `{"data":{"status":"SERVING"}}`)
+	check("/sys/healthz/details", http.StatusOK,
 		`{"data":{"status":"SERVING","services":{"db":{"status":"SERVING"}}}}`)
 
 	status.Store(int32(obshealth.StatusNotServing))
-	checkHealthResponse(t, handler, "/sys/healthz/details", http.StatusServiceUnavailable,
+	check("/sys/readyz", http.StatusServiceUnavailable, `{}`)
+	check("/sys/healthz/details", http.StatusServiceUnavailable,
 		`{"data":{"status":"NOT_SERVING","services":{"db":{"status":"NOT_SERVING"}}}}`)
+	check("/sys/healthz", http.StatusOK, `{"data":{"status":"ok"}}`)
 
-	coord.SetOverallStatus(obshealth.StatusNotServing)
-	checkHealthResponse(t, handler, "/sys/readyz", http.StatusServiceUnavailable, `{}`)
-	checkHealthResponse(t, handler, "/sys/healthz", http.StatusOK, `{"data":{"status":"ok"}}`)
+	resp, body := get(t, base+"/sys/healthz/details", map[string]string{"Accept": "application/xml"})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, body)
+	require.Contains(t, resp.Header.Get("Content-Type"), "application/xml")
+	var result writer.Response
+	require.NoError(t, xml.Unmarshal([]byte(body), &result))
+	require.NotNil(t, result.Error)
+	require.Equal(t, http.StatusText(http.StatusServiceUnavailable), result.Error.Message)
 }
 
 func TestBuiltinHealthDetailsRequireOptIn(t *testing.T) {
