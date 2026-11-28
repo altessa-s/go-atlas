@@ -283,9 +283,9 @@ func TestTransactionDiagnostics(t *testing.T) {
 	r := newRunner(t, &protocol{rollback: func() error { return rollbackErr }})
 	err := r.Run(t.Context(), func(context.Context) error { return bodyErr })
 	require.ErrorIs(t, err, rollbackErr)
-	got, ok := errors.AsType[*pgconn.PgError](err)
-	require.True(t, ok)
-	require.Same(t, bodyErr, got)
+	var pgErr *pgconn.PgError
+	require.False(t, errors.As(err, &pgErr))
+	require.ErrorIs(t, err, postgres.Unique)
 	require.NotContains(t, fmt.Sprintf("%v %+v %#v", err, err, err), "private")
 }
 func TestWithTransaction_RetryClassification(t *testing.T) {

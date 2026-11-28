@@ -24,6 +24,7 @@ It joins close errors or the cleanup deadline error with the startup error. Outs
 The builder resolves the primary and reserved pools' TLS material before opening any connection. A named pool inherits the primary TLS block or
 replaces it with its own. `UseTlsConfig(*tls.Config)` supplies a verified configuration for all pools and takes precedence over both blocks.
 An injected config with `InsecureSkipVerify` or a TLS block the builder cannot load returns an error matching `coreerrs.ErrInvalidArgument`.
+A server certificate verification failure matches `postgres.ErrTLSCertificateVerification` and `coreerrs.ErrUnavailable`.
 Without either source, pgx follows the DSN and environment. Its default `sslmode=prefer` allows unverified TLS and a plaintext retry.
 
 Prepare a reserved pool with `db, resolve, err := pools.Binding(ctx, "worker")`. After checking the error, pass `UseSQLPool(db, resolve)` to

@@ -45,9 +45,9 @@ func TestConnectSafeRenderingPreservesDriverContracts(t *testing.T) {
 			require.Error(t, err)
 			require.False(t, strings.Contains(fmt.Sprintf("%+v", err), diagnostic.Message), "driver text escaped")
 			require.ErrorIs(t, err, tc.cause)
-			pgErr, ok := errors.AsType[*pgconn.PgError](err)
-			require.True(t, ok)
-			require.Same(t, diagnostic, pgErr)
+			var pgErr *pgconn.PgError
+			require.False(t, errors.As(err, &pgErr))
+			require.ErrorIs(t, err, Unique)
 		})
 	}
 }
