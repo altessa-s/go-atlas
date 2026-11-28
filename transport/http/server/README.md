@@ -23,6 +23,10 @@ decouples the server from any specific routing library, so implementations can b
 Use `WithAddress` or `WithListener` to choose the listening endpoint, and `WithName` and `WithLogger` to configure lifecycle logs. `Handle` owns cleanup
 of the request helper, including when a handler panics.
 
+## Listen address
+
+The direct constructor binds to `127.0.0.1:0` by default and lets the OS choose a port. Use `WithAddress` to select a different bind address.
+
 ## Response write timeout
 
 The server defaults to a 15-second response write timeout. Pass `WithWriteTimeout(0)` to disable the timeout for long-lived responses such as SSE,

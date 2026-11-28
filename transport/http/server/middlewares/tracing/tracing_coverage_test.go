@@ -7,6 +7,7 @@ package tracing_test
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -129,7 +130,9 @@ func TestHandler_RecordsServerSpan(t *testing.T) {
 			tr := &fakeTracer{}
 			h := tracing.New(tr, tracing.WithRecordClientDetails(true)).Handler(statusHandler(tc.code))
 
-			req := httptest.NewRequest(http.MethodGet, "https://api.example.com/v1/users?token=secret", nil)
+			const pathControl, queryControl = "path-control", "query-control"
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+				"https://api.example.com/v1/"+pathControl+"?token="+queryControl, nil)
 			req.Pattern = "GET api.example.com/v1/{resource}"
 			req.Header.Set("User-Agent", "probe/1.0")
 			req.RemoteAddr = "198.51.100.4:5555"
@@ -148,7 +151,12 @@ func TestHandler_RecordsServerSpan(t *testing.T) {
 			require.Equal(t, tc.code, s.attrs[tracing.HTTPStatusCodeKey])
 			require.Equal(t, "https", s.attrs[tracing.HTTPSchemeKey])
 			require.Equal(t, "/v1/{resource}", s.attrs[tracing.HTTPRouteKey])
-			require.Equal(t, "https://api.example.com/v1/users", s.attrs[tracing.HTTPURLKey], "query string is never exported")
+			require.Equal(t, "https://api.example.com/v1/{resource}", s.attrs[tracing.HTTPURLKey])
+			require.Equal(t, "/v1/{resource}", s.attrs[tracing.HTTPTargetKey])
+			for _, value := range s.attrs {
+				require.NotContains(t, fmt.Sprint(value), pathControl)
+				require.NotContains(t, fmt.Sprint(value), queryControl)
+			}
 			require.Equal(t, "probe/1.0", s.attrs[tracing.HTTPUserAgentKey])
 			require.Equal(t, "198.51.100.4", s.attrs[tracing.NetPeerIPKey])
 		})

@@ -8,6 +8,10 @@ Package `httpconfig` defines the HTTP server schema, its middlewares, pprof, TLS
 [`go-nomos/loader`](https://github.com/altessa-s/go-nomos/tree/develop/loader) and consumed by the component factories, which map them to generated
 options; runtime packages never import them.
 
+## Listen address
+
+The server defaults to `127.0.0.1:9080`. Set `listenAddress: 0.0.0.0:9080` in deployments that need all IPv4 interfaces.
+
 ## Key types
 
 | Type                        | Description                                                                                                       |

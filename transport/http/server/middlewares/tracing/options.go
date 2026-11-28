@@ -36,7 +36,7 @@ type options struct {
 	spanNameFunc SpanNameFunc `optgen:"default=defaultSpanName"`
 	// logger sets the logger for debug messages.
 	logger *slog.Logger
-	// recordClientDetails exports client addresses, User-Agent, Host and URL path.
+	// recordClientDetails exports client addresses, User-Agent, Host and route-based URL attributes.
 	recordClientDetails bool `optval:"param"`
 	// recordRawErrors exports raw panic values and stack traces.
 	recordRawErrors bool `optval:"param"`
@@ -81,16 +81,16 @@ func requestAttributes(r *http.Request, recordClientDetails bool) []tracing.Attr
 		scheme = "https"
 	}
 
+	route := router.RouteTemplate(r)
 	attrs := []tracing.Attribute{
 		tracing.String(HTTPMethodKey, middlewares.BoundedMethod(r.Method)),
-		tracing.String(HTTPRouteKey, router.RouteTemplate(r)),
+		tracing.String(HTTPRouteKey, route),
 		tracing.String(HTTPSchemeKey, scheme),
 	}
 	if recordClientDetails {
-		// Omit the query even when recording the URL.
 		attrs = append(attrs,
-			tracing.String(HTTPURLKey, scheme+"://"+r.Host+r.URL.Path),
-			tracing.String(HTTPTargetKey, r.URL.Path),
+			tracing.String(HTTPURLKey, scheme+"://"+r.Host+route),
+			tracing.String(HTTPTargetKey, route),
 			tracing.String(HTTPHostKey, r.Host),
 			tracing.String(HTTPUserAgentKey, r.UserAgent()),
 		)
