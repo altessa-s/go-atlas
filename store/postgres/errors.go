@@ -147,7 +147,7 @@ func classifyCommon(err error, classify57014 func(*pgconn.PgError) ErrorKind) (E
 	if sqldialect.IsDBClosed(err) {
 		return PoolClosed, ""
 	}
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok || errors.Is(err, sqldialect.ErrConnectionSetup) {
 		return ConnectionBeforeSend, ""
 	}
 	e, ok := errors.AsType[*pgconn.PgError](err)
