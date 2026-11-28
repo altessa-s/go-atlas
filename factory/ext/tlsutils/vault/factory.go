@@ -7,6 +7,7 @@ package factory
 import (
 	"errors"
 	"path/filepath"
+	"time"
 
 	"github.com/altessa-s/go-atlas-core/collections/slices"
 
@@ -21,14 +22,21 @@ import (
 // a Vault client.
 var ErrClientRequired = errors.New("vault client is required")
 
+// defaultRenewBefore matches the go-tlsutils Vault provider's default.
+const defaultRenewBefore = 10 * time.Minute
+
 // Builder returns the provider builder of the vault type, ready for
 // tlsfactory.ProvidersBuilder.UseProvider. The provider issues certificates
 // from the PKI engine through client, configured by the vault section, and
 // caches them under the vault subdirectory of the cache directory.
-// [WithConfiguredNames] restricts it to the configured names and
-// [WithIssueOnBuild] obtains their certificates before Build returns; with
-// either option the builder returns a wrapper around the go-tlsutils provider.
-func Builder(client *vaultApi.Client, opts ...Option) tlsfactory.ProviderBuilder {
+func Builder(client *vaultApi.Client) tlsfactory.ProviderBuilder {
+	return BuilderWithOptions(client)
+}
+
+// BuilderWithOptions returns a Vault provider builder. [WithConfiguredNames]
+// enables common-name fallback and [WithIssueOnBuild] obtains the configured
+// certificates before Build returns. Either option wraps the go-tlsutils provider.
+func BuilderWithOptions(client *vaultApi.Client, opts ...Option) tlsfactory.ProviderBuilder {
 	settings := newOptions(opts...)
 
 	return func(cfg *tlsconfig.Provider, env tlsfactory.ProviderEnv) (tlsproviders.Provider, error) {
@@ -36,14 +44,22 @@ func Builder(client *vaultApi.Client, opts ...Option) tlsfactory.ProviderBuilder
 			return nil, ErrClientRequired
 		}
 
-		v := cfg.Vault
+		v := *cfg.Vault
+		if v.RenewBefore <= 0 {
+			v.RenewBefore = defaultRenewBefore
+		}
+		commonName, altNames := v.CommonName, v.SubjectAlternativeNames
+		if settings.configuredNames || settings.issueOnBuild {
+			commonName = normalizeName(commonName)
+			altNames = normalizeNames(altNames)
+		}
 		vaultOpts := []tlsvault.Option{
 			tlsvault.WithVc(client),
-			tlsvault.WithCommonName(v.CommonName),
+			tlsvault.WithCommonName(commonName),
 			tlsvault.WithRole(v.Role),
 			tlsvault.WithRenewBefore(v.RenewBefore),
 		}
-		vaultOpts = slices.AppendIf(vaultOpts, len(v.SubjectAlternativeNames) > 0, tlsvault.WithSubjectAlternativeNames(v.SubjectAlternativeNames...))
+		vaultOpts = slices.AppendIf(vaultOpts, len(altNames) > 0, tlsvault.WithSubjectAlternativeNames(altNames...))
 		vaultOpts = slices.AppendIf(vaultOpts, len(v.IPSubjectAlternativeNames) > 0, tlsvault.WithIPSubjectAlternativeNames(v.IPSubjectAlternativeNames...))
 		vaultOpts = slices.AppendIf(vaultOpts, env.Logger != nil, tlsvault.WithLogger(env.Logger))
 		vaultOpts = slices.AppendIfFunc(vaultOpts, env.CacheDir != "", func() []tlsvault.Option {
@@ -58,6 +74,6 @@ func Builder(client *vaultApi.Client, opts ...Option) tlsfactory.ProviderBuilder
 		if !settings.configuredNames && !settings.issueOnBuild {
 			return p, nil
 		}
-		return newConfiguredNames(p, v, settings.configuredNames, settings.issueOnBuild), nil
+		return newConfiguredNames(p, &v, settings.configuredNames, settings.issueOnBuild), nil
 	}
 }
