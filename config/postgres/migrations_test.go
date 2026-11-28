@@ -19,6 +19,8 @@ import (
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 	tlsconfig "github.com/altessa-s/go-atlas/config/tls"
+	validationconfig "github.com/altessa-s/go-nomos/validation"
+	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
 func TestMigrationsValidate(t *testing.T) {
@@ -26,17 +28,19 @@ func TestMigrationsValidate(t *testing.T) {
 	primary := Default()
 	primary.DSN = "host=pooler"
 	m := DefaultMigrations()
-	require.Equal(t, 5*time.Second, m.LockTimeout)
-	require.NoError(t, m.Validate(primary), "the DSN is optional")
+	require.Equal(t, 5*time.Second, m.EffectiveLockTimeout(primary))
+	require.NoError(t, m.ValidateWith(primary), "the DSN is optional")
 	m.DSN = "postgres://owner:hidden@db/app"
-	require.NoError(t, m.Validate(primary))
+	require.NoError(t, m.ValidateWith(primary))
 	m.LockTimeout = primary.MigrationTimeout
-	require.NoError(t, m.Validate(primary), "the whole migration budget")
+	require.NoError(t, m.ValidateWith(primary), "the whole migration budget")
 
 	for name, mutate := range map[string]func(*Migrations, *Config){
-		"zero":        func(m *Migrations, _ *Config) { m.LockTimeout = 0 },
-		"sub-ms":      func(m *Migrations, _ *Config) { m.LockTimeout = time.Microsecond },
-		"over budget": func(m *Migrations, c *Config) { m.LockTimeout = c.MigrationTimeout + time.Millisecond },
+		"negative":       func(m *Migrations, _ *Config) { m.LockTimeout = -time.Second },
+		"zero primary":   func(_ *Migrations, c *Config) { *c = Config{} },
+		"whitespace DSN": func(m *Migrations, _ *Config) { m.DSN = "   " },
+		"sub-ms":         func(m *Migrations, _ *Config) { m.LockTimeout = time.Microsecond },
+		"over budget":    func(m *Migrations, c *Config) { m.LockTimeout = c.MigrationTimeout + time.Millisecond },
 		"server range": func(m *Migrations, c *Config) {
 			c.MigrationTimeout = time.Hour * 1000
 			m.LockTimeout = math.MaxInt32*time.Millisecond + time.Millisecond
@@ -49,19 +53,24 @@ func TestMigrationsValidate(t *testing.T) {
 			bad, c := m, primary
 			bad.LockTimeout = time.Second
 			mutate(&bad, &c)
-			err := bad.Validate(c)
+			err := bad.ValidateWith(c)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "hidden")
 		})
 	}
-	err := Migrations{LockTimeout: time.Minute}.Validate(primary)
+	err := Migrations{LockTimeout: time.Minute}.ValidateWith(primary)
 	require.Contains(t, strings.ToLower(err.Error()), "locktimeout")
 
 	tlsPrimary := primary
 	tlsPrimary.TLS = &tlsconfig.Client{}
-	require.ErrorIs(t, Migrations{DSN: "host=db sslmode=disable", LockTimeout: time.Second}.Validate(tlsPrimary), coreerrs.ErrInvalidArgument,
+	require.ErrorIs(t, Migrations{DSN: "host=db sslmode=disable", LockTimeout: time.Second}.ValidateWith(tlsPrimary), coreerrs.ErrInvalidArgument,
 		"the session inherits the primary TLS block")
-	require.NoError(t, Migrations{DSN: "host=db sslmode=verify-full", LockTimeout: time.Second}.Validate(tlsPrimary))
+	require.NoError(t, Migrations{DSN: "host=db sslmode=verify-full", LockTimeout: time.Second}.ValidateWith(tlsPrimary))
+	err = Migrations{DSN: "postgres://owner:hidden@db/app?sslmode=disable", LockTimeout: time.Second}.ValidateWith(tlsPrimary)
+	require.ErrorIs(t, err, coreerrs.ErrInvalidArgument)
+	require.NotContains(t, err.Error(), "hidden")
+	tlsPrimary.TLS = &tlsconfig.Client{CACerts: []string{filepath.Join(t.TempDir(), "missing.pem")}}
+	require.ErrorIs(t, Migrations{DSN: "host=db", LockTimeout: time.Second}.ValidateWith(tlsPrimary), coreerrs.ErrInvalidArgument)
 }
 
 func TestMigrationSession(t *testing.T) {
@@ -93,24 +102,64 @@ func TestMigrationSession(t *testing.T) {
 	primary.MigrationTimeout = 1000 * time.Hour
 	capped := primary.MigrationSession(m)
 	require.Equal(t, math.MaxInt32*time.Millisecond, capped.StatementTimeout, "capped at the server range")
+	require.Equal(t, math.MaxInt32*time.Millisecond, capped.LockTimeout)
 	require.NoError(t, capped.Validate())
+
+	missing := primary.MigrationSession(Migrations{})
+	require.Empty(t, missing.DSN.Expose())
+	require.ErrorContains(t, missing.Validate(), "invalid PostgreSQL DSN")
+}
+
+func TestMigrationsNestedValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		migrations Migrations
+	}{
+		{"invalid DSN", Migrations{DSN: "opaque"}},
+		{"negative timeout", Migrations{LockTimeout: -time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := struct{ Migrations Migrations }{tc.migrations}
+			require.Error(t, validationconfig.ValidateStruct(&c, validation.Field(&c.Migrations)))
+		})
+	}
 }
 
 func TestLoadMigrations(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		yaml string
-		want time.Duration
-	}{{"migrations:\n  dsn: host=db\n", 5 * time.Second}, {"migrations:\n  lockTimeout: 250ms\n", 250 * time.Millisecond}, {"", 5 * time.Second}} {
-		path := filepath.Join(t.TempDir(), "config.yaml")
-		require.NoError(t, os.WriteFile(path, []byte("postgres:\n  dsn: host=localhost\n"+tc.yaml), 0o600))
-		var c struct {
-			Postgres   *Config    `yaml:"postgres"`
-			Migrations Migrations `yaml:"migrations"`
-		}
-		_, err := loader.New(nil, loader.WithPath(path), loader.WithSkipEnv()).Load(&c)
-		require.NoError(t, err)
-		require.Equal(t, tc.want, c.Migrations.LockTimeout)
-		require.NoError(t, c.Migrations.Validate(*c.Postgres))
+		name    string
+		yaml    string
+		dsn     string
+		want    time.Duration
+		invalid bool
+	}{
+		{name: "absent", want: 2 * time.Second},
+		{name: "DSN only", yaml: "migrations:\n  dsn: host=db\n", dsn: "host=db", want: 2 * time.Second},
+		{name: "explicit timeout", yaml: "migrations:\n  lockTimeout: 250ms\n", want: 250 * time.Millisecond},
+		{name: "over budget", yaml: "migrations:\n  lockTimeout: 5s\n", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("postgres:\n  dsn: host=localhost\n  migrationTimeout: 2s\n"+tc.yaml), 0o600))
+			var c struct {
+				Postgres   *Config    `yaml:"postgres"`
+				Migrations Migrations `yaml:"migrations"`
+			}
+			_, err := loader.New(nil, loader.WithPath(path), loader.WithSkipEnv()).Load(&c)
+			require.NoError(t, err)
+			require.NoError(t, c.Postgres.Validate())
+			require.Equal(t, tc.dsn, c.Migrations.DSN.Expose())
+			err = c.Migrations.ValidateWith(*c.Postgres)
+			if tc.invalid {
+				require.ErrorContains(t, err, "LockTimeout")
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.want, c.Migrations.EffectiveLockTimeout(*c.Postgres))
+			}
+		})
 	}
 }

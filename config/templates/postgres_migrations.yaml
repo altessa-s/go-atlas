@@ -7,7 +7,8 @@
 #  # Default value: not set
 #  dsn: host=localhost dbname=atlas
 #
-#  # <duration> Longest wait for each lock inside a migration. At most postgres.migrationTimeout,
-#  # which alone bounds the advisory lock wait between processes.
-#  # Default value: 5s
+#  # <duration> Longest wait for each lock inside a migration. At most postgres.migrationTimeout.
+#  # Pass the effective timeout to WithMigrationLockTimeout. Set the advisory lock budget separately
+#  # with WithLockTimeout and bound the overall run with UseMigrator or a caller deadline.
+#  # Default value: not set (uses the smaller of 5s and postgres.migrationTimeout)
 #  lockTimeout: "5s"

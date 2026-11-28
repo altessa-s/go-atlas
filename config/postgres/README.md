@@ -49,12 +49,40 @@ migrations:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | dsn | not set | Direct PostgreSQL URI or libpq keyword/value string; required only to migrate |
-| lockTimeout | 5s | Longest wait for each lock inside a migration, at most the primary `migrationTimeout` |
+| lockTimeout | Smaller of 5s and the primary `migrationTimeout` | Longest wait for each lock inside a migration. Zero selects the default. An explicit positive value must fit within `migrationTimeout` |
 
-`Migrations.Validate(primary)` checks the DSN when set, its compatibility with the inherited primary TLS block and the lock timeout.
-`primary.MigrationSession(m)` returns the settings for the migration session: the primary settings with `m.DSN`, direct pooling, one
-connection and no named pools, with statement and lock timeouts set to `migrationTimeout`. Pass `m.LockTimeout` to the migration runner
-(`migrations.WithMigrationLockTimeout`) to bound the lock waits of each migration.
+`Migrations.Validate()` checks the optional DSN and the range of an explicit lock timeout. Use `m.ValidateWith(primary)` to also check
+compatibility with the inherited TLS settings and the primary migration budget. `primary.MigrationSession(m)` derives a direct pool with one
+connection, no named pools, and statement and lock timeouts set to `migrationTimeout` up to PostgreSQL's limit.
+
+After registering migrations, use the migration session with the pool factory and the separate
+[PostgreSQL migrations module](../../store/postgres/migrations). Here `pgfactory` is `factory/store/postgres` and `migrations` is
+`store/postgres/migrations`.
+
+```go
+func migrate(ctx context.Context, primary postgresconfig.Config, m postgresconfig.Migrations) error {
+	if err := m.ValidateWith(primary); err != nil {
+		return err
+	}
+	session := primary.MigrationSession(m)
+	pools, err := pgfactory.New(&session).
+		UseMigrator(func(ctx context.Context, db *sql.DB) error {
+			return migrations.Run(ctx, db,
+				migrations.WithLockTimeout(primary.MigrationTimeout),
+				migrations.WithMigrationLockTimeout(m.EffectiveLockTimeout(primary)))
+		}).
+		Build(ctx)
+	if err != nil {
+		return err
+	}
+	return pools.Close()
+}
+```
+
+`UseMigrator` gives the run the primary migration budget, subject to any earlier caller deadline. `WithLockTimeout` sets the runner's checkout
+and advisory-lock budget, which otherwise defaults to 30 seconds. `WithMigrationLockTimeout` sets PostgreSQL's lock timeout within each
+migration transaction. If you build the pool first and call `migrations.Run` directly, pass the same options and a context bounded with
+`context.WithTimeout(ctx, primary.MigrationTimeout)`.
 
 Each named pool requires a positive open limit. Its idle limit defaults to the smaller of this limit and the primary idle limit. An explicit zero
 disables retained idle connections. The DSN, pooling mode, statement and lock timeouts inherit from the primary configuration unless overridden.
