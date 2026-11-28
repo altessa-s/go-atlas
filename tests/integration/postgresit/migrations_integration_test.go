@@ -214,42 +214,58 @@ func TestMigrations_CreateSchema(t *testing.T) {
 	require.Equal(t, 3, count(t, t.Context(), db, "mig_ledger.versions"), "version zero and both migrations")
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
 
-	// A role without CREATE on the database can run once the schema exists.
-	role := fmt.Sprintf("mig_runner_%d", time.Now().UnixNano())
-	for _, stmt := range []string{
-		`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + role + `'`,
-		`GRANT USAGE ON SCHEMA mig_ledger TO ` + role,
-		`GRANT SELECT, INSERT ON mig_ledger.versions TO ` + role,
-	} {
-		_, err = db.ExecContext(t.Context(), stmt)
+	t.Run("restricted role", func(t *testing.T) {
+		ctx := t.Context()
+		var canCreateRole bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT rolcreaterole OR rolsuper FROM pg_catalog.pg_roles
+			WHERE rolname = current_user`).Scan(&canCreateRole))
+		if !canCreateRole {
+			t.Skip("restricted-role check requires CREATEROLE or superuser")
+		}
+
+		// A role without CREATE on the database can run once the schema exists.
+		role := fmt.Sprintf("mig_runner_%d", time.Now().UnixNano())
+		_, err := db.ExecContext(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD '`+role+`'`)
 		require.NoError(t, err)
-	}
-	t.Cleanup(func() {
-		ctx := context.WithoutCancel(t.Context())
-		_, _ = db.ExecContext(ctx, `DROP OWNED BY `+role)
-		_, _ = db.ExecContext(ctx, `DROP ROLE `+role)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			for _, stmt := range []string{
+				`REVOKE SELECT, INSERT ON mig_ledger.versions FROM ` + role,
+				`REVOKE USAGE ON SCHEMA mig_ledger FROM ` + role,
+				`DROP ROLE ` + role,
+			} {
+				if _, err := db.ExecContext(ctx, stmt); err != nil {
+					t.Errorf("clean up restricted role: %v", err)
+				}
+			}
+		})
+		_, err = db.ExecContext(ctx, `GRANT USAGE ON SCHEMA mig_ledger TO `+role)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `GRANT SELECT, INSERT ON mig_ledger.versions TO `+role)
+		require.NoError(t, err)
+
+		cfg := migrationConnConfig(t, ctx, db)
+		cfg.User, cfg.Password = role, role
+		restricted := stdlib.OpenDB(*cfg)
+		defer func() { _ = restricted.Close() }()
+		var canCreate bool
+		require.NoError(t, restricted.QueryRowContext(ctx, `SELECT has_database_privilege(current_database(), 'CREATE')`).Scan(&canCreate))
+		require.False(t, canCreate)
+		require.NoError(t, migrations.Run(ctx, restricted, ledger, migrations.WithCreateSchema()))
 	})
-	conn, err := db.Conn(t.Context())
-	require.NoError(t, err)
-	var cfg *pgx.ConnConfig
-	require.NoError(t, conn.Raw(func(raw any) error {
-		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config().Copy()
-		return nil
-	}))
-	require.NoError(t, conn.Close())
-	cfg.User, cfg.Password = role, role
-	restricted := stdlib.OpenDB(*cfg)
-	defer func() { _ = restricted.Close() }()
-	var canCreate bool
-	require.NoError(t, restricted.QueryRowContext(t.Context(), `SELECT has_database_privilege(current_database(), 'CREATE')`).Scan(&canCreate))
-	require.False(t, canCreate)
-	require.NoError(t, migrations.Run(t.Context(), restricted, ledger, migrations.WithCreateSchema()))
 }
 
 // WithMigrationLockTimeout bounds each lock wait inside a migration, independently of the session's lock_timeout and of ctx.
 func TestMigrations_MigrationLockTimeout(t *testing.T) {
 	t.Parallel()
 	db := postgrestest.New(t)
+	cfg := migrationConnConfig(t, t.Context(), db)
+	cfg.RuntimeParams["lock_timeout"] = "0"
+	cfg.RuntimeParams["statement_timeout"] = "0"
+	runner := stdlib.OpenDB(*cfg)
+	defer func() { _ = runner.Close() }()
+	runner.SetMaxOpenConns(1)
 
 	blocker, err := db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
@@ -257,19 +273,24 @@ func TestMigrations_MigrationLockTimeout(t *testing.T) {
 	_, err = blocker.ExecContext(t.Context(), `CREATE TABLE mig_probe (id int)`)
 	require.NoError(t, err)
 
-	start := time.Now()
-	err = migrations.Run(t.Context(), db, migrations.WithMigrationLockTimeout(200*time.Millisecond))
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	timeout := migrations.WithMigrationLockTimeout(200 * time.Millisecond)
+	err = migrations.Run(ctx, runner, timeout)
 	require.ErrorContains(t, err, "SQLSTATE 55P03")
 	require.ErrorContains(t, err, "up version 2026112301")
-	require.Less(t, time.Since(start), 5*time.Second, "the migration waited past its lock timeout")
 	require.Equal(t, map[int64]bool{versionCreateProbe: false, versionSeedProbe: false}, applied(t, db))
 
 	require.NoError(t, blocker.Rollback())
-	require.NoError(t, migrations.Run(t.Context(), db, migrations.WithMigrationLockTimeout(200*time.Millisecond)))
+	var backendPID int
+	require.NoError(t, runner.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&backendPID))
+	require.NoError(t, migrations.Run(t.Context(), runner, timeout))
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
-	var timeout string
-	require.NoError(t, db.QueryRowContext(t.Context(), `SHOW lock_timeout`).Scan(&timeout))
-	require.NotEqual(t, "200ms", timeout, "the timeout does not outlive the migration transaction")
+	var pid int
+	var lockTimeout string
+	require.NoError(t, runner.QueryRowContext(t.Context(), `SELECT pg_backend_pid(), current_setting('lock_timeout')`).Scan(&pid, &lockTimeout))
+	require.Equal(t, backendPID, pid)
+	require.Equal(t, "0", lockTimeout, "the timeout does not outlive the migration transaction")
 }
 
 func schemaExists(t testing.TB, db *sql.DB, name string) bool {
@@ -278,6 +299,55 @@ func schemaExists(t testing.TB, db *sql.DB, name string) bool {
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_regnamespace($1::text) IS NOT NULL`, name).Scan(&exists))
 	return exists
 }
+
+func TestMigrations_ConcurrentSchemaCreation(t *testing.T) {
+	t.Parallel()
+	db := postgrestest.New(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	trace := &schemaCreationTrace{provisioner: db}
+	cfg := migrationConnConfig(t, ctx, db)
+	cfg.Tracer = trace
+	runner := stdlib.OpenDB(*cfg)
+	defer func() { _ = runner.Close() }()
+
+	err := migrations.Run(ctx, runner, migrations.WithTableName("mig_race.versions"), migrations.WithCreateSchema())
+	require.True(t, trace.created, "the provisioner must create the schema before the migration sends its DDL")
+	require.NoError(t, trace.err)
+	require.NoError(t, err)
+	require.Equal(t, 3, count(t, ctx, db, "mig_race.versions"))
+}
+
+func migrationConnConfig(t *testing.T, ctx context.Context, db *sql.DB) *pgx.ConnConfig {
+	t.Helper()
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var cfg *pgx.ConnConfig
+	require.NoError(t, conn.Raw(func(raw any) error {
+		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config().Copy()
+		return nil
+	}))
+	return cfg
+}
+
+type schemaCreationTrace struct {
+	provisioner *sql.DB
+	created     bool
+	err         error
+}
+
+func (s *schemaCreationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(d.SQL, "CREATE SCHEMA ") {
+		// The migration has checked the catalog. Commit the competing DDL before the migration sends its own.
+		s.created = true
+		_, s.err = s.provisioner.ExecContext(ctx, "CREATE SCHEMA mig_race")
+	}
+	return ctx
+}
+
+func (*schemaCreationTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // The trace records statements sent on this client, including an attempted lock that was later released.
 type migrationTrace struct{ queries []string }

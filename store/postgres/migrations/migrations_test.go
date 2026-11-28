@@ -312,7 +312,7 @@ func TestCreateSchema(t *testing.T) {
 	}{
 		{"ledger", false, nil},
 		{"app.ledger", true, []string{"pg_namespace"}},
-		{"app.ledger", false, []string{"pg_namespace", "CREATE SCHEMA app"}},
+		{"app.ledger", false, []string{"pg_namespace", `CREATE SCHEMA "app"`}},
 	} {
 		t.Run(fmt.Sprint(tc.table, tc.exists), func(t *testing.T) {
 			t.Parallel()
@@ -333,4 +333,54 @@ func TestCreateSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateSchemaErrors(t *testing.T) {
+	t.Parallel()
+	lookupErr := errors.New("catalog unavailable")
+	createErr := &pgconn.PgError{Code: "42501"}
+	duplicateSchema := &pgconn.PgError{Code: "42P06"}
+	uniqueViolation := &pgconn.PgError{Code: "23505"}
+	for _, tc := range []struct {
+		name          string
+		lookupErr     error
+		createErr     error
+		schemaCreated bool
+		wantErr       error
+		wantCalls     int
+	}{
+		{name: "initial lookup fails", lookupErr: lookupErr, wantErr: lookupErr, wantCalls: 1},
+		{name: "DDL denied", createErr: createErr, wantErr: createErr, wantCalls: 2},
+		{name: "competing DDL committed", createErr: duplicateSchema, schemaCreated: true, wantCalls: 3},
+		{name: "competing catalog insert committed", createErr: uniqueViolation, schemaCreated: true, wantCalls: 3},
+		{name: "schema still missing", createErr: uniqueViolation, wantErr: uniqueViolation, wantCalls: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			attemptedCreate := false
+			db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+				if strings.Contains(query, "pg_catalog.pg_namespace") {
+					return testhelpers.FakeSQLReply{
+						Columns: []string{"exists"}, Rows: [][]driver.Value{{attemptedCreate && tc.schemaCreated}}, Err: tc.lookupErr,
+					}
+				}
+				attemptedCreate = true
+				return testhelpers.FakeSQLReply{Err: tc.createErr}
+			})
+			require.ErrorIs(t, createSchema(t.Context(), db, "app.ledger"), tc.wantErr)
+			require.Len(t, fake.Calls(), tc.wantCalls)
+		})
+	}
+}
+
+func TestMigrationOptions(t *testing.T) {
+	t.Parallel()
+	defaults := newOptions(WithMigrationLockTimeout(0), WithMigrationLockTimeout(-time.Second))
+	require.Zero(t, defaults.migrationLockTimeout)
+	require.False(t, defaults.createSchema)
+
+	opts := newOptions(WithMigrationLockTimeout(time.Second), WithMigrationLockTimeout(0),
+		WithMigrationLockTimeout(-time.Second), WithCreateSchema())
+	require.Equal(t, time.Second, opts.migrationLockTimeout)
+	require.True(t, opts.createSchema)
 }

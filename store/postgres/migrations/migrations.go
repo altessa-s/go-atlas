@@ -252,13 +252,24 @@ func createSchema(ctx context.Context, db *sql.DB, table string) error {
 	if !qualified {
 		return nil
 	}
+	const lookup = "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = $1)"
 	var exists bool
-	err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM pg_catalog.pg_namespace WHERE nspname = $1)", schema).Scan(&exists)
+	err := db.QueryRowContext(ctx, lookup, schema).Scan(&exists)
 	if err != nil || exists {
 		return err
 	}
-	// #nosec G202 -- settings validates the table name against tableNamePattern and the reserved keywords.
-	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+schema)
+	// #nosec G202 -- Ident quotes the schema validated by settings.
+	_, err = db.ExecContext(ctx, "CREATE SCHEMA "+sqldialect.Postgres.Ident(schema))
+	switch sqldialect.SQLState(err) {
+	case "42P06", "23505": // duplicate schema or a concurrent insert into the namespace catalog
+		// A provisioner can create the schema without taking our advisory lock.
+		if lookupErr := db.QueryRowContext(ctx, lookup, schema).Scan(&exists); lookupErr != nil {
+			return errors.Join(err, lookupErr)
+		}
+		if exists {
+			return nil
+		}
+	}
 	return err
 }
 

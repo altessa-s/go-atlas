@@ -47,8 +47,9 @@ func WithLogger(v *slog.Logger) Option {
 	}
 }
 
-// WithMigrationLockTimeout sets lock_timeout inside every migration transaction, so a step waiting for a lock fails instead of
-// queueing the traffic of the locked table behind it. It is counted in whole milliseconds. By default the session setting applies.
+// WithMigrationLockTimeout limits each lock acquisition inside a migration transaction. Positive durations are truncated to whole
+// milliseconds and clamped to the range from 1 to 2,147,483,647 milliseconds. Nonpositive durations are ignored.
+// Without a positive option the session setting applies.
 func WithMigrationLockTimeout(v time.Duration) Option {
 	return func(o *options) {
 		if v <= 0 {
