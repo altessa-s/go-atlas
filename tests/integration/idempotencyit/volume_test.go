@@ -60,7 +60,7 @@ func TestVolume_SQLStorage(t *testing.T) {
 						return []any{keyArg, payload("seed"), expiresArg, int64(0)}
 					})
 			})
-			livebackend.Analyze(t, db, string(target.dialect), quotedTable)
+			livebackend.Analyze(t, db, string(target.dialect), table)
 			var key any = "k00000001"
 			if target.dialect == sqldb.DialectMySQL {
 				key = []byte("k00000001")
