@@ -404,13 +404,13 @@ func EKUValidator(ekus ...x509.ExtKeyUsage) CertValidator {
 }
 
 // StrictEKUValidator requires the leaf certificate to explicitly list every
-// given extended key usage. [x509.ExtKeyUsageAny] satisfies only itself.
-// A missing usage returns [ErrEKUMissing]. An empty requirement list is a no-op.
+// required extended key usage. A missing usage or a requirement of
+// [x509.ExtKeyUsageAny] returns [ErrEKUMissing]. An empty requirement list is a no-op.
 func StrictEKUValidator(ekus ...x509.ExtKeyUsage) CertValidator {
 	required := slices.Clone(ekus)
 	return func(_ context.Context, cert *x509.Certificate) error {
 		for _, want := range required {
-			if cert == nil || !slices.Contains(cert.ExtKeyUsage, want) {
+			if want == x509.ExtKeyUsageAny || cert == nil || !slices.Contains(cert.ExtKeyUsage, want) {
 				return ErrEKUMissing
 			}
 		}

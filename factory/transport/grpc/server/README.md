@@ -47,8 +47,9 @@ The same ordering covers early returns from access control, authentication, limi
 
 `UseAuth` supplies the bearer-token callback. For mutual TLS, supply the [mTLS callback](../../../../transport/grpc/interceptors/auth/mtls) with
 `UseConnectionAuth`. Choose one callback mode per builder. When the connection auth interceptor is enabled and registered, `Build` requires
-`tls.client.allowCertAuth: true` and TLS settings that require and verify client certificates. `interceptors.auth.enabled` controls whether the
-builder installs the interceptor in either mode.
+`tls.client.allowCertAuth: true` and TLS settings that require and verify client certificates. A `GetConfigForClient` callback can change the
+client verification policy during the handshake, so `Build` rejects it in this mode. `interceptors.auth.enabled` controls whether the builder
+installs the interceptor in either mode.
 
 `WithAuthInterceptor` exempts only explicitly configured `ignoreMethods` or `ignorePatterns`. `WithRealIPInterceptor` honors forwarding headers from
 configured `trustedPeers` or `trustedProxies`; `trustPrivatePeers: true` explicitly restores implicit private-peer trust.

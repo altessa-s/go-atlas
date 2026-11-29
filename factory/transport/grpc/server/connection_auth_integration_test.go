@@ -51,12 +51,15 @@ func TestBuildConnectionAuthHandshake(t *testing.T) {
 		code       codes.Code
 		wantChecks int32
 		weakenTLS  bool
+		dynamicTLS bool
+		buildErr   error
 	}{
 		{name: "connection", connection: true, code: codes.OK, wantChecks: 1},
 		{name: "token", code: codes.Unauthenticated},
 		{name: "ignore method", connection: true, methods: []string{covMethod}, code: codes.OK},
 		{name: "ignore pattern", connection: true, patterns: []string{`(?i)^/cov\.v1\.Echo/`}, code: codes.OK},
-		{name: "server option disables client verification", connection: true, weakenTLS: true},
+		{name: "server option disables client verification", connection: true, weakenTLS: true, buildErr: corefactory.ErrConfigRequired},
+		{name: "TLS callback disables client verification", connection: true, dynamicTLS: true, buildErr: corefactory.ErrUnsupported},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,7 +78,17 @@ func TestBuildConnectionAuthHandshake(t *testing.T) {
 				}},
 			}
 			providers := &tlsproviders.Providers{}
-			providers.Register(fakeTLSProvider{cfg: &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS13}})
+			tlsConfig := &tls.Config{Certificates: []tls.Certificate{serverCert}, MinVersion: tls.VersionTLS13}
+			if tc.dynamicTLS {
+				tlsConfig.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+					return &tls.Config{
+						Certificates: []tls.Certificate{serverCert},
+						MinVersion:   tls.VersionTLS13,
+						ClientAuth:   tls.NoClientCert,
+					}, nil
+				}
+			}
+			providers.Register(fakeTLSProvider{cfg: tlsConfig})
 			validate, err := grpcmtls.AuthFunc(coremtls.WithTrustDomains("example.org"))
 			require.NoError(t, err)
 			var checks atomic.Int32
@@ -98,8 +111,8 @@ func TestBuildConnectionAuthHandshake(t *testing.T) {
 				}))
 			}
 			srv, err := b.WithInterceptors().Build()
-			if tc.weakenTLS {
-				require.ErrorIs(t, err, corefactory.ErrConfigRequired)
+			if tc.buildErr != nil {
+				require.ErrorIs(t, err, tc.buildErr)
 				return
 			}
 			require.NoError(t, err)

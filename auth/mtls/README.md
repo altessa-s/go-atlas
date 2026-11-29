@@ -102,6 +102,7 @@ and names containing wildcards or non-ASCII bytes cannot match. The first match 
 
 `DNSNameValidator` uses wildcard-aware hostname verification. `SubjectValidator` matches a subset of the Subject DN. `StrictEKUValidator` requires
 explicit usages even when the TLS handshake accepts a client certificate with no EKU extension or with `anyExtendedKeyUsage`.
+A requirement of `x509.ExtKeyUsageAny` returns `ErrEKUMissing`.
 
 ```go
 validateName, identity, err := mtls.AllowedNames("web.example.org", "worker")

@@ -154,6 +154,8 @@ func TestStrictEKUValidator(t *testing.T) {
 		{name: "partially satisfied", usages: []x509.ExtKeyUsage{client, anyUsage}, required: []x509.ExtKeyUsage{client, server}, wantErr: mtls.ErrEKUMissing},
 		{name: "server only", usages: []x509.ExtKeyUsage{server}, required: []x509.ExtKeyUsage{client}, wantErr: mtls.ErrEKUMissing},
 		{name: "any only", usages: []x509.ExtKeyUsage{anyUsage}, required: []x509.ExtKeyUsage{client}, wantErr: mtls.ErrEKUMissing},
+		{name: "any required", usages: []x509.ExtKeyUsage{anyUsage}, required: []x509.ExtKeyUsage{anyUsage}, wantErr: mtls.ErrEKUMissing},
+		{name: "any among requirements", usages: []x509.ExtKeyUsage{client, anyUsage}, required: []x509.ExtKeyUsage{client, anyUsage}, wantErr: mtls.ErrEKUMissing},
 		{name: "missing extension", required: []x509.ExtKeyUsage{client}, wantErr: mtls.ErrEKUMissing},
 		{name: "no requirements"},
 	} {

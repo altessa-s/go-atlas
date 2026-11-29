@@ -56,8 +56,14 @@ func (b *ServerBuilder) Build() (*grpcserver.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg := srv.TLSConfig(); b.connectionAuthEnabled && (cfg == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert) {
-		return nil, corefactory.Errorf(corefactory.ErrConfigRequired, "connection authentication requires TLS client verification (tls.client.allowCertAuth)")
+	if b.connectionAuthEnabled {
+		cfg := srv.TLSConfig()
+		if cfg == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert {
+			return nil, corefactory.Errorf(corefactory.ErrConfigRequired, "connection authentication requires TLS client verification (tls.client.allowCertAuth)")
+		}
+		if cfg.GetConfigForClient != nil {
+			return nil, corefactory.Errorf(corefactory.ErrUnsupported, "connection authentication does not support TLS GetConfigForClient")
+		}
 	}
 
 	// Register interceptors (nil interceptors are filtered by RegisterInterceptors).
