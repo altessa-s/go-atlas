@@ -5,8 +5,10 @@
 package mongo
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,6 +16,13 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/altessa-s/go-aip/pagination/pagetoken"
+
+	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/errstatus"
+
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const validObjectID = "507f1f77bcf86cd799439011"
@@ -302,6 +311,25 @@ func TestCursorEncode_AcceptedByParseCursor(t *testing.T) {
 	}
 }
 
+func requireCursorTooLargeStatus(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrCursorTooLarge)
+
+	convert := errstatus.ServerUnaryInterceptor(errstatus.WithFinalizer(errstatus.DefaultFinalizerWithDomain("example.com")))
+	_, converted := convert(t.Context(), nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+		return nil, fmt.Errorf("list private collection: %w", err)
+	})
+	st := status.Convert(converted)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	require.Equal(t, "cursor token too large", st.Message())
+	details := st.Details()
+	require.Len(t, details, 1)
+	info, ok := details[0].(*errdetails.ErrorInfo)
+	require.True(t, ok, "got detail %T, want ErrorInfo", details[0])
+	require.Equal(t, "CURSOR_TOO_LARGE", info.GetReason())
+	require.Equal(t, "example.com", info.GetDomain())
+}
+
 func TestListCursor_OversizedBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -320,7 +348,7 @@ func TestListCursor_OversizedBoundary(t *testing.T) {
 			WithListCursorSort("name"),
 			WithListCursorLimit(1),
 		)
-		require.ErrorIs(t, err, ErrCursorTooLarge)
+		requireCursorTooLargeStatus(t, err)
 		require.Nil(t, res)
 	})
 
@@ -331,7 +359,7 @@ func TestListCursor_OversizedBoundary(t *testing.T) {
 			WithListCursorSort("name"),
 			WithListCursorLimit(1),
 		)
-		require.ErrorIs(t, err, ErrCursorTooLarge)
+		requireCursorTooLargeStatus(t, err)
 		require.ErrorIs(t, err, pagetoken.ErrPayloadTooLarge)
 		require.Nil(t, res)
 	})
@@ -344,7 +372,7 @@ func TestListCursor_OversizedBoundary(t *testing.T) {
 			WithListCursorSort("name"),
 			WithListCursorLimit(1),
 		)
-		require.ErrorIs(t, err, ErrCursorTooLarge)
+		requireCursorTooLargeStatus(t, err)
 		require.NotErrorIs(t, err, pagetoken.ErrPayloadTooLarge)
 		require.Nil(t, res)
 	})
@@ -361,7 +389,7 @@ func TestListCursor_OversizedBoundary(t *testing.T) {
 			lastErr = err
 		}
 		require.Equal(t, 1, yielded)
-		require.ErrorIs(t, lastErr, ErrCursorTooLarge)
+		requireCursorTooLargeStatus(t, lastErr)
 	})
 
 	t.Run("stateful storage succeeds on large sort value", func(t *testing.T) {
