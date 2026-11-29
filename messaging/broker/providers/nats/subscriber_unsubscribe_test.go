@@ -53,12 +53,15 @@ func (c *bufferedConsumeContext) Closed() <-chan struct{} {
 func TestStreamSubscriber_UnsubscribeWaitsForBufferedHandlers(t *testing.T) {
 	t.Parallel()
 
-	ss := &streamSubscriber{}
+	handlers := &handlerTracker{}
+	ss := &streamSubscriber{handlers: handlers}
 	var handled atomic.Bool
 	cc := newBufferedConsumeContext(func() {
-		// Mirrors the Consume callback's WaitGroup bracketing.
-		ss.handlersWg.Add(1)
-		defer ss.handlersWg.Done()
+		// Mirrors the Consume callback's tracker bracketing.
+		if !handlers.enter() {
+			return
+		}
+		defer handlers.leave()
 		handled.Store(true)
 	})
 	// Release the emulated callback goroutine even if Unsubscribe never waits.
