@@ -14,6 +14,11 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/altessa-s/go-aip/apierror"
+
+	"google.golang.org/genproto/googleapis/rpc/code"
+	"google.golang.org/grpc/status"
+
 	corehash "github.com/altessa-s/go-atlas-core/encoding/hash"
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 )
@@ -50,9 +55,20 @@ var ErrInvalidCursor = errors.New("invalid cursor")
 // [ListCursor], and [ListCursorSeq] when a stateless cursor token would exceed
 // [MaxCursorTokenLength] bytes or the signed payload exceeds the signer's
 // limit. When the signer returns pagetoken.ErrPayloadTooLarge, the error
-// matches both sentinels. Use [WithListCursorStorage] to paginate over large
+// matches both sentinels. It maps to gRPC FailedPrecondition with the
+// CURSOR_TOO_LARGE reason. Use [WithListCursorStorage] to paginate over large
 // sort values.
-var ErrCursorTooLarge = errors.New("cursor token too large")
+var ErrCursorTooLarge error = cursorTooLargeError{}
+
+type cursorTooLargeError struct{}
+
+func (cursorTooLargeError) Error() string { return "cursor token too large" }
+
+var cursorTooLargeStatus = status.FromProto(apierror.MustNew(
+	code.Code_FAILED_PRECONDITION, cursorTooLargeError{}.Error(), apierror.WithReason("CURSOR_TOO_LARGE"),
+).Proto())
+
+func (cursorTooLargeError) GRPCStatus() *status.Status { return cursorTooLargeStatus }
 
 // MaxCursorTokenLength bounds the encoded stateless cursor produced by
 // [Cursor.Encode] / [ListCursor] and accepted by [ParseCursor] / [ListCursor],
