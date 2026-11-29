@@ -14,12 +14,14 @@ github.com/altessa-s/go-aip v0.1.15 h1:EkPubZfnqtcV+iKEt452avIB8nESfBR+n7503c8tr
 github.com/altessa-s/go-aip v0.1.15/go.mod h1:JpIylld45Q49nVDgiVRub3xlgFEbN8ghwLPh5XEeeU0=
 github.com/altessa-s/go-aip/backend/mongo v0.1.9 h1:N8xECd2yqk4pT3cVBCt/qHO7SXgAZfU8HdkPfmk0X2k=
 github.com/altessa-s/go-aip/backend/mongo v0.1.9/go.mod h1:Y0VsrFYTxFIPqg9UBvM+I866mcSDe8ieUTNH23ZzLRA=
-github.com/altessa-s/go-atlas-core v0.4.0 h1:cbg4kGyXKOvrjfO5vjaO10AKS1Y+aVoLEJ7TOGVFRis=
-github.com/altessa-s/go-atlas-core v0.4.0/go.mod h1:lDhYlaxQK66YpjRyyZHJUzQsgQkhEhzBZ3SXSaXuHQM=
+github.com/altessa-s/go-atlas-core v0.5.0 h1:62qY3UBV/XzvWH0NGo3irAusUdk9L9NHgd0vc4uGLkQ=
+github.com/altessa-s/go-atlas-core v0.5.0/go.mod h1:fTed9AwAGyFzpnax72VrBez6dHsSJS/iLJKBiPGievw=
 github.com/altessa-s/go-atlas-net v0.4.0 h1:eZQnsSrmINltSx8U0BhKwizTjCitOgY3ch7fKlg9XnU=
 github.com/altessa-s/go-atlas-net v0.4.0/go.mod h1:wJqY0YfQWMmaX5/B6gSjFzxYFBtiRGuguGClHknF1zI=
 github.com/altessa-s/go-convert v0.1.1 h1:n/C8rK5++YQPL1t+cFzbJqe41E0sYHpxzJLlW0dKjJg=
 github.com/altessa-s/go-convert v0.1.1/go.mod h1:XWvKdsGQ9VRbRyiGPzaZY4/qhx/XHXCMe78JMUk7cts=
+github.com/altessa-s/go-horai v0.3.0 h1:IcORLSpys+3uMfrK2yGtwyCbEzwpBAZTYk5Z3cFpDjs=
+github.com/altessa-s/go-horai v0.3.0/go.mod h1:twU9MfMMRj/5VMKOl+t+nAzerLOeVlKepvRP1l/63jg=
 github.com/altessa-s/go-kryptos v0.1.5 h1:uiB2snEOcxqlsVZA/svNxvMWu5vhZ5chncOYgIO5PMk=
 github.com/altessa-s/go-kryptos v0.1.5/go.mod h1:ukKhoTu7HV2ssx7GcbX+HhNBFGlpPqWV1vpbreR8Zw4=
 github.com/altessa-s/go-mongox v0.1.2 h1:zwK/ud0GK4B9g5N1jO7xGZuBR5mhwSY3nnksqJ3g8Pc=
