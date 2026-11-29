@@ -379,6 +379,10 @@ permits unverified TLS and plaintext fallback.
 | Retry queue | `config/retryqueue`     | [`reliability/retryqueue/storages/sqldb`](../reliability/retryqueue/storages/sqldb)       | `table`, `resolvedRetention`, `purgeInterval`, `purgeBatchSize`           |
 | Scheduler   | `config/scheduler`      | go-horai `storage/sqldb`                                                                  | `tasksTable`, `historyTable`, `instancesTable` |
 
+The scheduler also keeps one status record per instance in `instancesTable` (or the equivalent of the other backends). `scheduler.heartbeatInterval`
+(default `5s`, between `1s` and `5m`) sets how often the record is rewritten, and the record expires after three intervals; a longer interval
+lowers write load but delays noticing a crashed instance.
+
 The SQL stores share one set of rules:
 
 - **Dialects.** `dialect: postgres` targets PostgreSQL 12+, `dialect: mysql` MySQL 8.0+ and MariaDB 10.6+. Table names are plain identifiers,

@@ -166,6 +166,7 @@ func (b *SchedulerBuilder) BuildWith(_ context.Context, stores Stores) (*schedul
 		scheduler.WithHistoryRetention(b.cfg.HistoryRetention),
 		scheduler.WithReservedHighPrioritySlots(b.cfg.Concurrency.ReservedHighPrioritySlots),
 		scheduler.WithStaleTaskTimeout(b.cfg.StaleTaskTimeout),
+		scheduler.WithHeartbeatInterval(b.cfg.HeartbeatInterval),
 		scheduler.WithInstanceID(b.cfg.InstanceID),
 		scheduler.WithMetrics(newMetrics(b.collector)),
 		scheduler.WithHistoryStore(history),
