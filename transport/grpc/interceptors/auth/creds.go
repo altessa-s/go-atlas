@@ -18,6 +18,8 @@ type Method string
 const (
 	// MethodToken represents token authentication.
 	MethodToken Method = "token"
+	// MethodCertificate represents authentication with a client certificate.
+	MethodCertificate Method = "certificate"
 )
 
 // Request represents an authentication request containing the base authentication
@@ -92,6 +94,11 @@ func (c *Base) IsAuthenticated() bool {
 // IsToken returns true if authentication was done using a token.
 func (c *Base) IsToken() bool {
 	return c != nil && c.AuthMethod == MethodToken
+}
+
+// IsCertificate returns true if authentication used a client certificate.
+func (c *Base) IsCertificate() bool {
+	return c != nil && c.AuthMethod == MethodCertificate
 }
 
 // UserAgent represents client identification information including the remote

@@ -200,7 +200,7 @@ func TestFactoryCachePartitionsReadMasks(t *testing.T) {
 func TestFactoryCacheRequiresIdentityWhenAuthIsRegistered(t *testing.T) {
 	t.Parallel()
 
-	for _, registration := range []string{"registered after cache", "excluded"} {
+	for _, registration := range []string{"registered after cache", "connection auth", "excluded"} {
 		t.Run(registration, func(t *testing.T) {
 			t.Parallel()
 			b := cacheTestBuilder()
@@ -208,9 +208,14 @@ func TestFactoryCacheRequiresIdentityWhenAuthIsRegistered(t *testing.T) {
 			b.cfg.Interceptors.Cache.PublicMethods = []string{cacheReadMethod}
 			ignored.IgnoreMethods = []string{cacheReadMethod}
 			b.cfg.Interceptors.Auth = &grpcconfig.AuthInterceptor{BaseInterceptor: ignored}
-			b.UseAuth(auth.AuthFunc(func(context.Context, auth.Request) (any, error) {
+			authFn := auth.AuthFunc(func(context.Context, auth.Request) (any, error) {
 				return principal.Principal{Subject: "alice"}, nil
-			}), nil)
+			})
+			if registration == "connection auth" {
+				b.UseConnectionAuth(authFn, nil)
+			} else {
+				b.UseAuth(authFn, nil)
+			}
 			wantCalls := 2
 			if registration == "excluded" {
 				b.WithInterceptors(auth.ID)

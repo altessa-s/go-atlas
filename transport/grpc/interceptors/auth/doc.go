@@ -2,8 +2,8 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-// Package auth provides gRPC interceptors for token-based authentication and
-// scope-based authorization.
+// Package auth provides gRPC interceptors for bearer-token or connection
+// authentication and scope-based authorization.
 //
 // Use [ServerInterceptor] with an [Auth] function to validate tokens on the
 // server side. For client-side token injection, use [NewPerRPCCredentials], whose
@@ -12,7 +12,15 @@
 // [ScopeEnforcer] from the verified
 // principal in [Credentials].
 //
-// Bearer tokens are extracted from the "authorization" gRPC metadata header.
+// # Server authentication modes
+//
+// By default the interceptor extracts a bearer token from the "authorization"
+// gRPC metadata header before calling [Auth]. Use [WithConnectionAuth] with
+// an mTLS listener that requires and verifies client certificates. In this mode
+// the interceptor ignores the authorization header and calls [Auth] with
+// [MethodCertificate] and a nil payload. Both modes authenticate once per RPC,
+// at stream start for streaming calls.
+//
 // After successful authentication, [Credentials] are injected into the context
 // — whether or not a [ClientAuth] is configured — and can be retrieved with
 // [CredentialsFromContext]. When the authenticated data is a
