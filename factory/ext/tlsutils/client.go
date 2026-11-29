@@ -8,6 +8,8 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"os"
+	"strings"
 
 	"github.com/altessa-s/go-tlsutils"
 
@@ -48,6 +50,7 @@ func CreateClientConfig(cfg *tlsconfig.Client, logger *slog.Logger) (*tls.Config
 
 	tlsConfig := tlsutils.DefaultClientTLSConfig(cfg.ServerName)
 	if cfg.SkipVerify {
+		allowInsecureTLS := strings.EqualFold(os.Getenv(tlsconfig.EnvAllowInsecureTLS), "true")
 		if logger == nil {
 			logger = slog.New(slog.DiscardHandler)
 		}
@@ -56,16 +59,24 @@ func CreateClientConfig(cfg *tlsconfig.Client, logger *slog.Logger) (*tls.Config
 			return nil, coreerrs.Wrap(ErrInsecureSkipVerifyRejected,
 				"refusing to build TLS client config for server "+cfg.ServerName)
 		case tlsconfig.SkipVerifyModeWarn:
+			if !allowInsecureTLS {
+				break
+			}
 			logger.Warn("TLS certificate verification is disabled — connections are susceptible to man-in-the-middle attacks",
 				slog.String("server_name", cfg.ServerName))
+			// #nosec G402 -- SkipVerify requires explicit warn or disabled mode and EnvAllowInsecureTLS. The default is enforce.
 			tlsConfig.InsecureSkipVerify = true
 		case tlsconfig.SkipVerifyModeDisabled:
+			if !allowInsecureTLS {
+				break
+			}
 			// Explicit operator/test opt-out. Still log it: an operator who
 			// disables verification should see runtime evidence of it, matching
 			// the Warn mode above. Use only in tests with localhost fixtures.
 			logger.Warn("TLS certificate verification disabled via TLSSkipVerifyModeDisabled (explicit opt-out) — "+
 				"connections are susceptible to man-in-the-middle attacks",
 				slog.String("server_name", cfg.ServerName))
+			// #nosec G402 -- SkipVerify requires explicit warn or disabled mode and EnvAllowInsecureTLS. The default is enforce.
 			tlsConfig.InsecureSkipVerify = true
 		default:
 			// Empty or unrecognized mode — fail safe with the Enforce

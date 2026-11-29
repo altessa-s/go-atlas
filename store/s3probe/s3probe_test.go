@@ -96,13 +96,13 @@ func TestHeadBucketSignsPathStyleRequest(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	req := request(srv.URL+"/", true)
+	req := request(srv.URL+"/gateway/", true)
 	_, err := s3probe.New(allowLoopback(t)).HeadBucket(t.Context(), req)
 	require.NoError(t, err)
 
 	require.NotNil(t, got)
 	assert.Equal(t, http.MethodHead, got.Method)
-	assert.Equal(t, "/reports", got.URL.Path)
+	assert.Equal(t, "/gateway/reports", got.URL.Path)
 
 	auth := got.Header.Get("Authorization")
 	assert.True(t, strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=AKIATEST/"), auth)
@@ -253,6 +253,12 @@ func TestHeadBucketInvalidRequest(t *testing.T) {
 		"credentials":           func(r *s3probe.Request) { r.Endpoint = "http://u:p@host" },
 		"no bucket":             func(r *s3probe.Request) { r.Bucket = "" },
 		"bucket with path":      func(r *s3probe.Request) { r.Bucket = "a/b" },
+		"bucket is dot":         func(r *s3probe.Request) { r.Bucket = "." },
+		"bucket is dot-dot":     func(r *s3probe.Request) { r.Bucket = ".." },
+		"bucket with backslash": func(r *s3probe.Request) { r.Bucket = "a\\b" },
+		"bucket with escaped traversal": func(r *s3probe.Request) {
+			r.Bucket = "%2e%2e%2fother"
+		},
 		"no access key":         func(r *s3probe.Request) { r.AccessKey = "" },
 		"no secret key":         func(r *s3probe.Request) { r.SecretKey = "" },
 		"access key with CR/LF": func(r *s3probe.Request) { r.AccessKey = "key\r\nInvalid" },
@@ -263,14 +269,16 @@ func TestHeadBucketInvalidRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			req := request("http://127.0.0.1:1", true)
+			srv, hits := statusServer(t, http.StatusOK)
+			req := request(srv.URL+"/gateway/", true)
 			mutate(&req)
 
-			_, err := s3probe.New(nil).HeadBucket(t.Context(), req)
+			_, err := s3probe.New(allowLoopback(t)).HeadBucket(t.Context(), req)
 
 			require.ErrorIs(t, err, s3probe.ErrInvalidRequest)
 			assert.NotErrorIs(t, err, s3probe.ErrUnreachable)
 			assert.NotContains(t, err.Error(), "secret-value")
+			assert.Zero(t, hits.Load())
 		})
 	}
 }
