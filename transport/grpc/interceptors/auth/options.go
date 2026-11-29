@@ -66,4 +66,6 @@ type options struct {
 	ignoreMethods  []string
 	ignorePatterns []*regexp.Regexp
 	clientAuth     ClientAuth
+	// WithConnectionAuth authenticates from the connection without extracting a bearer token.
+	connectionAuth bool
 }

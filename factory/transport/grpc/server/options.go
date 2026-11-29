@@ -22,6 +22,7 @@ import (
 
 	originalCache "github.com/altessa-s/go-atlas/cache"
 	sharedlimiter "github.com/altessa-s/go-atlas/coord/limiters"
+	corefactory "github.com/altessa-s/go-atlas/factory/core"
 	idempotencydata "github.com/altessa-s/go-atlas/reliability/idempotency"
 	bufhelpers "github.com/altessa-s/go-atlas/transport/grpc/interceptors/protovalidator/buf"
 	grpcserver "github.com/altessa-s/go-atlas/transport/grpc/server"
@@ -123,9 +124,24 @@ func (b *ServerBuilder) UseCacher(v originalCache.Cacher) *ServerBuilder {
 	return b
 }
 
-// UseAuth sets the authentication function and optional client auth handler
-// used by the auth interceptor.
+// UseAuth sets the bearer-token authentication function and optional client auth handler.
 func (b *ServerBuilder) UseAuth(authFn auth.Auth, clientAuth auth.ClientAuth) *ServerBuilder {
+	return b.useAuth(auth.MethodToken, authFn, clientAuth)
+}
+
+// UseConnectionAuth sets the connection authentication function and optional client auth handler.
+// An enabled connection auth interceptor requires tls.client.allowCertAuth. UseAuth and
+// UseConnectionAuth are mutually exclusive.
+func (b *ServerBuilder) UseConnectionAuth(authFn auth.Auth, clientAuth auth.ClientAuth) *ServerBuilder {
+	return b.useAuth(auth.MethodCertificate, authFn, clientAuth)
+}
+
+func (b *ServerBuilder) useAuth(method auth.Method, authFn auth.Auth, clientAuth auth.ClientAuth) *ServerBuilder {
+	if b.authMethod != "" && b.authMethod != method {
+		b.errs = append(b.errs, corefactory.Errorf(corefactory.ErrUnsupported, "UseAuth and UseConnectionAuth are mutually exclusive"))
+		return b
+	}
+	b.authMethod = method
 	b.authFn = authFn
 	b.clientAuth = clientAuth
 	return b

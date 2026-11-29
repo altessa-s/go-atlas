@@ -54,7 +54,7 @@ func ServerInterceptor(opt ...Option) interceptors.ServerInterceptor {
 	opts := newOptions(opt...)
 
 	// Set default token extractor if not configured
-	if opts.tokenExtractor == nil {
+	if !opts.connectionAuth && opts.tokenExtractor == nil {
 		opts.tokenExtractor = ExtractBearerToken()
 	}
 
@@ -121,40 +121,39 @@ func (i *interceptor) auth(ctx context.Context, callMeta *sharedmetadata.CallMet
 		return ctx, nil
 	}
 
-	i.LogDebug(ctx, "authenticating with token", method)
-
-	return i.authenticateWithToken(ctx, callMeta)
-}
-
-func (i *interceptor) authenticateWithToken(ctx context.Context, callMeta *sharedmetadata.CallMetadata) (context.Context, error) {
-	method := sharedmetadata.MethodFromContext(ctx)
-
-	token, err := i.opts.tokenExtractor.ExtractToken(ctx)
-	if err != nil {
-		return ctx, i.callbackError(ctx, method, "token extraction failed", err, nil)
-	} else if token == "" {
-		return ctx, status.Error(codes.Unauthenticated, "Missing or invalid Bearer token")
+	authMethod := MethodCertificate
+	var payload any
+	if i.opts.connectionAuth {
+		i.LogDebug(ctx, "authenticating with client certificate", method)
+	} else {
+		i.LogDebug(ctx, "authenticating with token", method)
+		token, err := i.opts.tokenExtractor.ExtractToken(ctx)
+		if err != nil {
+			return ctx, i.callbackError(ctx, method, "token extraction failed", err, nil)
+		}
+		if token == "" {
+			return ctx, status.Error(codes.Unauthenticated, "Missing or invalid Bearer token")
+		}
+		authMethod = MethodToken
+		payload = &TokenCredentials{Token: redacted.RedactedString(token)}
 	}
 
 	credsReq := Request{
-		AuthMethod:      MethodToken,
+		AuthMethod:      authMethod,
 		AuthenticatedAt: time.Now(),
 		UserAgent:       UserAgentFromCallMeta(callMeta),
 		ServiceName:     callMeta.ServiceName,
 		MethodName:      callMeta.MethodName,
 		FullyMethodName: callMeta.FullyMethodName,
-		Payload:         &TokenCredentials{Token: redacted.RedactedString(token)},
+		Payload:         payload,
 	}
 
-	var data any
-
-	if i.opts.authFn != nil {
-		data, err = i.opts.authFn.Auth(ctx, credsReq)
-	} else {
+	if i.opts.authFn == nil {
 		i.LogWarn(ctx, "no authentication function configured", method, nil)
 		return ctx, status.Error(codes.Unauthenticated, "Unauthenticated")
 	}
 
+	data, err := i.opts.authFn.Auth(ctx, credsReq)
 	if err != nil {
 		return ctx, i.callbackError(ctx, method, "authentication failed", err, statusUnauthenticated)
 	}
