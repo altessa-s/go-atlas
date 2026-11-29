@@ -12,13 +12,13 @@ require (
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/altessa-s/go-aip v0.1.15
-	github.com/altessa-s/go-atlas-core v0.4.0
+	github.com/altessa-s/go-atlas-core v0.5.0
 	github.com/altessa-s/go-atlas-net v0.4.0
 	github.com/altessa-s/go-convert v0.1.1
-	github.com/altessa-s/go-horai v0.2.0
-	github.com/altessa-s/go-horai/storage/clickhouse v0.2.0
-	github.com/altessa-s/go-horai/storage/mongo v0.2.0
-	github.com/altessa-s/go-horai/storage/redis v0.2.0
+	github.com/altessa-s/go-horai v0.3.0
+	github.com/altessa-s/go-horai/storage/clickhouse v0.3.0
+	github.com/altessa-s/go-horai/storage/mongo v0.3.0
+	github.com/altessa-s/go-horai/storage/redis v0.3.0
 	github.com/altessa-s/go-kryptos v0.1.5
 	github.com/altessa-s/go-kryptos/providers/gcp v0.1.5
 	github.com/altessa-s/go-kryptos/providers/lockbox v0.1.5
@@ -201,7 +201,7 @@ require (
 	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
@@ -211,11 +211,3 @@ require (
 )
 
 tool github.com/altessa-s/go-optgen/cmd/optgen
-
-replace github.com/altessa-s/go-horai => ../go-horai
-
-replace github.com/altessa-s/go-horai/storage/clickhouse => ../go-horai/storage/clickhouse
-
-replace github.com/altessa-s/go-horai/storage/mongo => ../go-horai/storage/mongo
-
-replace github.com/altessa-s/go-horai/storage/redis => ../go-horai/storage/redis

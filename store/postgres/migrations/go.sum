@@ -1,7 +1,9 @@
 github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ=
 github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
-github.com/altessa-s/go-atlas-core v0.4.0 h1:cbg4kGyXKOvrjfO5vjaO10AKS1Y+aVoLEJ7TOGVFRis=
-github.com/altessa-s/go-atlas-core v0.4.0/go.mod h1:lDhYlaxQK66YpjRyyZHJUzQsgQkhEhzBZ3SXSaXuHQM=
+github.com/altessa-s/go-atlas-core v0.5.0 h1:62qY3UBV/XzvWH0NGo3irAusUdk9L9NHgd0vc4uGLkQ=
+github.com/altessa-s/go-atlas-core v0.5.0/go.mod h1:fTed9AwAGyFzpnax72VrBez6dHsSJS/iLJKBiPGievw=
+github.com/altessa-s/go-horai v0.3.0 h1:IcORLSpys+3uMfrK2yGtwyCbEzwpBAZTYk5Z3cFpDjs=
+github.com/altessa-s/go-horai v0.3.0/go.mod h1:twU9MfMMRj/5VMKOl+t+nAzerLOeVlKepvRP1l/63jg=
 github.com/altessa-s/go-optgen v0.4.0 h1:evR48aSZms4+SR563SDsxrW6Av5FAS+bvMmwZIM4OVs=
 github.com/altessa-s/go-optgen v0.4.0/go.mod h1:xcBN5YVRSFDaQfDdVcNZV8Ac75TN1IlBWbfcvIWMdgE=
 github.com/altessa-s/go-slogx v0.2.1 h1:jnxWtnssrDVoXq400VNEVOEoXqZzlQAOehNzuuSZcvQ=
@@ -74,8 +76,8 @@ go.uber.org/multierr v1.11.0/go.mod h1:20+QtiLqy0Nd6FdQB9TLXag12DsQkrbs3htMFfDN8
 go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
 go.yaml.in/yaml/v3 v3.0.6 h1:zcDfvjXEqTQmpjniUBLc91xYJMB2c4QOFxEF/LCEckM=
 go.yaml.in/yaml/v3 v3.0.6/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
-golang.org/x/mod v0.42.0 h1:ICeL3t2L30ljSPHHxDnR4fqVcBt/zR2zJAb9juavmQg=
-golang.org/x/mod v0.42.0/go.mod h1:u5fzIrRInkL8MaO1cbRkUHT64v303YIT5KEqpNr7jRs=
+golang.org/x/mod v0.43.0 h1:MFuq5J6s35W9D3IjkwyWc9vHh0nENOrt5K8Iof4ofmg=
+golang.org/x/mod v0.43.0/go.mod h1:4ec1JnuyBz5+FIVhg86UsA39YG8BpnrZdJYSNHmGzHY=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
 golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=

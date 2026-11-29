@@ -13,7 +13,7 @@ require (
 	github.com/altessa-s/go-aip v0.1.15
 	github.com/altessa-s/go-aip/backend/mongo v0.1.9
 	github.com/altessa-s/go-atlas v0.0.0
-	github.com/altessa-s/go-atlas-core v0.4.0
+	github.com/altessa-s/go-atlas-core v0.5.0
 	github.com/altessa-s/go-atlas/store/postgres/migrations v0.0.0
 	github.com/altessa-s/go-mongox v0.1.2
 	github.com/go-sql-driver/mysql v1.11.0
@@ -33,7 +33,7 @@ require (
 	github.com/adrg/postcode v0.1.0 // indirect
 	github.com/altessa-s/go-atlas-net v0.4.0 // indirect
 	github.com/altessa-s/go-convert v0.1.1 // indirect
-	github.com/altessa-s/go-horai v0.2.0 // indirect
+	github.com/altessa-s/go-horai v0.3.0 // indirect
 	github.com/altessa-s/go-kryptos v0.1.5 // indirect
 	github.com/altessa-s/go-nomos v0.2.5 // indirect
 	github.com/altessa-s/go-slogx v0.2.1 // indirect
@@ -76,11 +76,3 @@ require (
 	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/altessa-s/go-horai => ../../../go-horai
-
-replace github.com/altessa-s/go-horai/storage/clickhouse => ../../../go-horai/storage/clickhouse
-
-replace github.com/altessa-s/go-horai/storage/mongo => ../../../go-horai/storage/mongo
-
-replace github.com/altessa-s/go-horai/storage/redis => ../../../go-horai/storage/redis
