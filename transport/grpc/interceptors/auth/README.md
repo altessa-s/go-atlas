@@ -4,12 +4,19 @@
 import "github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth"
 ```
 
-Package `auth` provides gRPC interceptors for token-based authentication and scope-based authorization. ServerInterceptor validates tokens via a
-pluggable `Auth` function, `NewPerRPCCredentials` attaches tokens to outgoing calls over TLS only. `ScopeClientAuth` enforces the method→scope policy
-held in an [`auth/scope.Registry`](../../../../auth/scope/README.md) through an `auth/scope.Enforcer`.
+Package `auth` provides gRPC interceptors for bearer-token or connection authentication and scope-based authorization. `NewPerRPCCredentials`
+attaches tokens to outgoing calls over TLS only. `ScopeClientAuth` enforces the method→scope policy held in an
+[`auth/scope.Registry`](../../../../auth/scope/README.md) through an `auth/scope.Enforcer`.
 
 Callback failures retain their gRPC code and support sentinel matching with `errors.Is`. Logs and observers receive a fixed classification. The client
 receives the code name, with callback messages and status details discarded.
+
+## Server authentication modes
+
+By default, `ServerInterceptor` extracts a bearer token from gRPC metadata before calling `Auth`. For mutual TLS, configure the listener to require
+and verify client certificates, then use `WithConnectionAuth()` with the [mTLS adapter](./mtls). In this mode the interceptor ignores the
+`authorization` header and sends the callback a `MethodCertificate` request with a nil payload. Both modes authenticate once per RPC, at stream
+start for streaming calls, and run the optional `ClientAuth` check after authentication.
 
 ## Key types
 
@@ -25,7 +32,7 @@ receives the code name, with callback messages and status details discarded.
 | `ErrPrincipalTypeMismatch` | Wrapped when `Credentials.Data` is not the enforcer's principal type   |
 | `Credentials`     | Authenticated credentials with headers and custom data                       |
 | `CredentialsFromContext` | Reads the `Credentials` the server interceptor stores after authentication |
-| `Request`         | Authentication request with method, token, and metadata                      |
+| `Request`         | Authentication request with method, metadata, and an optional token payload   |
 | `ExtractBearerToken` / `ExtractTokenFromHeader` | Built-in `TokenExtractor` constructors                  |
 | `StaticTokenProvider` | `TokenProvider` returning a fixed token for `NewPerRPCCredentials`           |
 
@@ -41,6 +48,7 @@ After a successful authentication the server interceptor stores `Credentials` in
 | `WithAuthFn`         | --                 | Authentication function (required)                |
 | `WithClientAuth`     | nil                | Additional client-level auth check                |
 | `WithTokenExtractor` | Bearer token       | Custom token extraction logic                     |
+| `WithConnectionAuth` | off                | Authenticate from the client connection          |
 | `WithIgnoreMethods`  | --                 | Exact full method names to skip authentication    |
 | `WithIgnorePatterns` | --                 | Regex patterns for methods to skip                |
 | `WithLogger`         | discard            | Structured logger                                 |

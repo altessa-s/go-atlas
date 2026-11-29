@@ -60,6 +60,8 @@ the certificate's SPIFFE ID (its Subject DN when it has none); `subjectOf` names
 | `AuthorityKeyIDValidator(keyIDs…)` | Pin issuing CA key IDs. An empty list is a no-op. |
 | `DNSNameValidator(names…)` | Pin DNS SANs with wildcard-aware `VerifyHostname`. An empty list is a no-op. |
 | `EKUValidator(ekus…)`                   | Require the cert to assert every given extended key usage (`ExtKeyUsageAny` satisfies all); empty = none.                                      |
+| `AllowedNames(names…)`                  | Build a name validator and a matching principal identity function. |
+| `StrictEKUValidator(ekus…)`             | Require the leaf to list every given extended key usage explicitly. |
 
 Subject, issuer, authority-key-ID, and DNS pin constructors return `(CertValidator, error)`. Handle configuration errors before adding the validator
 with `WithValidator`. Empty entries and whitespace-only common names are invalid.
@@ -91,6 +93,30 @@ result, and returns a `CertValidator` (`revocation.New(caCerts).Validator()`, fa
 `RevocationList`. Its default client refuses a responder on a loopback or private address; see the subpackage README before pointing it at an
 internal responder.
 
+## Classic PKI
+
+Use a TLS trust pool dedicated to these clients, and configure the listener to require and verify client certificates. `AllowedNames` uses the
+DNS SAN first and falls back to the Subject Common Name only if the certificate has no DNS SAN, following the DNS name precedence described in
+[RFC 6125 §6.4.4](https://www.rfc-editor.org/rfc/rfc6125#section-6.4.4). IP, URI, and email SANs are ignored. Matching folds only ASCII letter case,
+and names containing wildcards or non-ASCII bytes cannot match. The first match in allowlist order becomes the lowercased principal subject.
+
+`DNSNameValidator` uses wildcard-aware hostname verification. `SubjectValidator` matches a subset of the Subject DN. `StrictEKUValidator` requires
+explicit usages even when the TLS handshake accepts a client certificate with no EKU extension or with `anyExtendedKeyUsage`.
+A requirement of `x509.ExtKeyUsageAny` returns `ErrEKUMissing`.
+
+```go
+validateName, identity, err := mtls.AllowedNames("web.example.org", "worker")
+if err != nil {
+    return err
+}
+auth, err := mtls.NewAuthenticator(
+    mtls.WithInsecureAnyTrustDomain(),
+    mtls.WithValidator(mtls.StrictEKUValidator(x509.ExtKeyUsageClientAuth)),
+    mtls.WithValidator(validateName, mtls.ExpiryValidator(nil, 0)),
+    mtls.WithIdentity(identity),
+)
+```
+
 ## Usage
 
 ```go
@@ -106,8 +132,8 @@ principal, err := auth.Authenticate(ctx, verifiedCert)
 ```
 
 Errors: `ErrNoTrustDomainPolicy`, `ErrNoCertificate`, `ErrCertExpired`, `ErrUntrustedDomain`, `ErrRevoked`, `ErrSubjectMismatch`, `ErrIssuerMismatch`,
-`ErrUnsupportedDNAttribute`, `ErrUntrustedCA`, `ErrDNSNameMismatch`, `ErrEKUMissing` (match with `errors.Is`); SPIFFE parse errors propagate from
-[`auth/spiffe`](../spiffe).
+`ErrUnsupportedDNAttribute`, `ErrUntrustedCA`, `ErrDNSNameMismatch`, `ErrNameNotAllowed`, and `ErrEKUMissing` match with `errors.Is`. SPIFFE parse
+errors propagate from [`auth/spiffe`](../spiffe).
 
 ## See also
 

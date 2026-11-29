@@ -186,6 +186,8 @@ func reasonOf(err error) string {
 		return "untrusted_ca"
 	case errors.Is(err, ErrDNSNameMismatch):
 		return "dns_mismatch"
+	case errors.Is(err, ErrNameNotAllowed):
+		return "name_not_allowed"
 	case errors.Is(err, ErrEKUMissing):
 		return "eku_missing"
 	case errors.Is(err, spiffe.ErrNoSVID):
