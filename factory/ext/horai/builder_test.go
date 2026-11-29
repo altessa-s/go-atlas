@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -74,13 +73,7 @@ func TestBuildSQLStorage(t *testing.T) {
 		s, err := factory.New(cfg).UseSQLDB(fakeDB).Build(t.Context())
 		require.NoError(t, err)
 		require.NotNil(t, s)
-		var ddl int
-		for _, c := range fake.Calls() {
-			if strings.HasPrefix(c.Query, "CREATE TABLE IF NOT EXISTS") {
-				ddl++
-			}
-		}
-		require.Equal(t, 3, ddl, "the tasks, history and instances tables are created")
+		require.Equal(t, []string{`"scheduler_history"`, `"scheduler_instances"`, `"scheduler_tasks"`}, createdTables(t, fake))
 	})
 
 	t.Run("ensure_schema_failure", func(t *testing.T) {

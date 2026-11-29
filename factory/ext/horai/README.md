@@ -63,18 +63,38 @@ Register a custom backend name with `UseStorage`. Before standalone validation o
 
 | Method | Description |
 |--------|-------------|
-| `Build(ctx)` | Assembles and returns the scheduler over the stores of `BuildStorage`; `ctx` bounds the schema/index creation |
-| `BuildStorage(ctx)` | Builds the task store and the history store (`Storage`) without a scheduler; same types, tables and schema provisioning as `Build` |
-| `BuildController(ctx)` | Builds the stores and a `control.Controller` over the task store without a scheduler; returns the `Storage` too |
+| `Build(ctx)` | `BuildStores` + `BuildWith`: assembles and returns the scheduler; `ctx` bounds the schema/index creation |
+| `BuildStores(ctx)` | Builds the task store and the history store (`Stores`) without a scheduler; same types, tables and schema provisioning as `Build`; no stores are returned on error |
+| `BuildWith(ctx, stores)` | Assembles the scheduler over given `Stores`; always passes `scheduler.WithHistoryStore(stores.History)` |
+| `BuildController(ctx)` | Builds the stores and a `control.Controller` for a separate API process; fails with `ErrUnsupported` for memory storage |
 
-`Storage` has two fields: `Tasks` (`horai.Store`) and `History` (`horai.HistoryStore`). `History` is the `historyStorage` store and is nil when that
-section is absent; the scheduler then records executions to `Tasks`, so a reader of history uses `Tasks` in that case. A history store that implements
-`horai.LatestHistoryReader` serves the latest entry of many tasks in one call.
+`NewController(stores, logger)` is a package function: it builds a `control.Controller` over `stores.Tasks`, which must implement `horai.ControlStore`
+(otherwise an error matching `corefactory.ErrUnsupported` that names the store type).
 
-## API role without a scheduler
+`Stores` has two fields: `Tasks` (`horai.Store`) and `History` (`horai.HistoryStore`). `History` is never nil: it is the `historyStorage` store, or
+`Tasks` itself when that section is absent (`horai.Store` embeds `horai.HistoryStore`). A history store that implements `horai.LatestHistoryReader`
+serves the latest entry of many tasks in one call.
+
+## One process, both roles
+
+The memory storage lives inside one process, so a process that runs the scheduler and manages tasks builds the stores once and shares them:
+
+```go
+b := factory.New(cfg.Scheduler).UseLogger(logger)
+
+stores, err := b.BuildStores(ctx)
+if err != nil {
+    return err
+}
+
+sched, err := b.BuildWith(ctx, stores)
+controller, err := factory.NewController(stores, logger)
+```
+
+## API role in a separate process
 
 An API process manages tasks and reads status through a `control.Controller`; a worker process runs the scheduler. Both are built from the same
-`cfg.Scheduler`, so they agree on tables and history backend.
+`cfg.Scheduler`, so they agree on the three SQL tables (`tasksTable`, `historyTable`, `instancesTable`) and the history backend.
 
 ```go
 // API role
@@ -98,8 +118,8 @@ if reader, ok := stores.History.(horai.LatestHistoryReader); ok {
 sched, err := factory.New(cfg.Scheduler).UseSQLDB(db).UseHistoryStorage(/* same registrations */).Build(ctx)
 ```
 
-`BuildController` requires the task store to implement `horai.ControlStore` (the `memory` and `sqldb` storages do); otherwise it fails with an error
-matching `corefactory.ErrUnsupported` that names the storage type. A nil configuration and errors accumulated by fluent methods behave as in `Build`.
+`BuildController` fails with an error matching `corefactory.ErrUnsupported` for the memory storage (it works only within one process) and for a task
+store without `horai.ControlStore`. A nil configuration and errors accumulated by fluent methods behave as in `Build`.
 
 `storage.sqldb.ensureSchema` may be set in both roles: go-horai's `EnsureSchema` is idempotent and safe to run concurrently (on PostgreSQL the DDL
 runs in one transaction under advisory locks on the table names; MySQL probes and rechecks after a failed statement).

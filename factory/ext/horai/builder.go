@@ -66,64 +66,94 @@ func New(cfg *schedulerconfig.Config) *SchedulerBuilder {
 	}
 }
 
-// Storage holds the stores a scheduler role and a control role share: the task
-// store and the history store the scheduler records executions to.
-type Storage struct {
+// Stores holds the task store and the history store of one scheduler
+// configuration. A process that runs the scheduler and manages tasks passes the
+// same Stores to [SchedulerBuilder.BuildWith] and [NewController], so both see
+// one set of stores.
+type Stores struct {
 	// Tasks is the task store selected by the storage section.
 	Tasks horai.Store
 
-	// History is the store of the historyStorage section. It is nil when the
-	// section is absent: the scheduler then records executions to Tasks, and
-	// readers of history use Tasks as well.
+	// History is the store the scheduler records executions to and history
+	// readers query. It is the store of the historyStorage section, or Tasks
+	// when that section is absent. It is never nil in Stores returned by
+	// [SchedulerBuilder.BuildStores].
 	History horai.HistoryStore
 }
 
-// BuildStorage creates the task store and the history store from the
-// configuration without creating a scheduler. It applies the same storage
-// types, registered functions, table names and schema provisioning as
-// [SchedulerBuilder.Build], so an API process and a worker built from the same
-// configuration agree on tables and history backend. Errors from fluent
-// methods are accumulated and reported here via [errors.Join]. The caller owns
-// the underlying clients and connections.
+// BuildStores creates the task store and the history store from the
+// configuration without creating a scheduler. It applies the storage types,
+// registered functions, table names and schema provisioning that
+// [SchedulerBuilder.Build] uses, so processes built from the same configuration
+// agree on tables and history backend. Errors from fluent methods are
+// accumulated and reported here via [errors.Join]. No stores are returned on
+// error. The caller owns the underlying clients and connections.
 //
-// When the SQL storage has ensureSchema set, BuildStorage creates the schema.
-// That is safe to run from several processes at once: go-horai serializes the
-// PostgreSQL DDL under advisory locks on the table names and tolerates
-// concurrent creation on MySQL.
-func (b *SchedulerBuilder) BuildStorage(ctx context.Context) (Storage, error) {
+// When the SQL storage has ensureSchema set, BuildStores creates the schema.
+// That is safe to run from several processes at once: go-horai's EnsureSchema
+// is idempotent and safe to run concurrently.
+func (b *SchedulerBuilder) BuildStores(ctx context.Context) (Stores, error) {
 	if err := corefactory.JoinErrors(b.errs); err != nil {
-		return Storage{}, err
+		return Stores{}, err
 	}
 
 	if b.cfg == nil {
-		return Storage{}, corefactory.ErrConfigRequired
+		return Stores{}, corefactory.ErrConfigRequired
 	}
 
 	tasks, err := b.createStorageFromConfig(ctx)
 	if err != nil {
-		return Storage{}, err
+		return Stores{}, err
 	}
 
-	var history horai.HistoryStore
+	var history horai.HistoryStore = tasks
 	if b.cfg.HistoryStorage != nil {
 		if history, err = b.createHistoryStorageFromConfig(ctx); err != nil {
-			return Storage{}, err
+			return Stores{}, err
 		}
 	}
 
-	return Storage{Tasks: tasks, History: history}, nil
+	return Stores{Tasks: tasks, History: history}, nil
 }
 
-// Build assembles the scheduler over the stores of [SchedulerBuilder.BuildStorage].
+// Build assembles the scheduler over the stores of [SchedulerBuilder.BuildStores].
 // Errors from fluent methods are accumulated and reported here via
 // [errors.Join]. The caller starts and stops it.
+//
+// A process that also manages tasks through a controller builds the stores once
+// with BuildStores and passes them to [SchedulerBuilder.BuildWith] and
+// [NewController].
 func (b *SchedulerBuilder) Build(ctx context.Context) (*scheduler.Scheduler, error) {
-	stores, err := b.BuildStorage(ctx)
+	stores, err := b.BuildStores(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	storage, history := stores.Tasks, stores.History
+	return b.BuildWith(ctx, stores)
+}
+
+// BuildWith assembles the scheduler over the given stores, which must come from
+// [SchedulerBuilder.BuildStores] of the same configuration. The scheduler
+// records executions to stores.History. Errors from fluent methods are
+// accumulated and reported here via [errors.Join]. The caller starts and stops
+// the scheduler.
+func (b *SchedulerBuilder) BuildWith(_ context.Context, stores Stores) (*scheduler.Scheduler, error) {
+	if err := corefactory.JoinErrors(b.errs); err != nil {
+		return nil, err
+	}
+
+	if b.cfg == nil {
+		return nil, corefactory.ErrConfigRequired
+	}
+
+	if err := b.RequireDependency(stores.Tasks, "task store"); err != nil {
+		return nil, err
+	}
+
+	history := stores.History
+	if nilcheck.IsNil(history) {
+		history = stores.Tasks
+	}
 
 	concurrencyOpts, err := b.concurrencyOptions()
 	if err != nil {
@@ -138,13 +168,13 @@ func (b *SchedulerBuilder) Build(ctx context.Context) (*scheduler.Scheduler, err
 		scheduler.WithStaleTaskTimeout(b.cfg.StaleTaskTimeout),
 		scheduler.WithInstanceID(b.cfg.InstanceID),
 		scheduler.WithMetrics(newMetrics(b.collector)),
+		scheduler.WithHistoryStore(history),
 	}
 	opts = slices.AppendIf(opts, nilcheck.IsNotNil(b.leaderElector), scheduler.WithLeaderElector(b.leaderElector))
 	opts = slices.AppendIf(opts, b.readinessProbe != nil, scheduler.WithReadiness(horai.ReadinessFunc(b.readinessProbe)))
-	opts = slices.AppendIf(opts, history != nil, scheduler.WithHistoryStore(history))
 	opts = append(opts, concurrencyOpts...)
 
-	s, err := scheduler.New(storage, opts...)
+	s, err := scheduler.New(stores.Tasks, opts...)
 	if err != nil {
 		return nil, b.WrapError(err, "create scheduler")
 	}
@@ -215,6 +245,7 @@ func (b *SchedulerBuilder) createSQLStorage(ctx context.Context) (*sqlstorage.St
 	storage, err := sqlstorage.New(b.sqlDB, sqlstorage.Dialect(b.cfg.Storage.SQL.Dialect),
 		sqlstorage.WithTasksTable(b.cfg.Storage.SQL.TasksTable),
 		sqlstorage.WithHistoryTable(b.cfg.Storage.SQL.HistoryTable),
+		sqlstorage.WithInstancesTable(b.cfg.Storage.SQL.InstancesTable),
 	)
 	if err != nil || !b.cfg.Storage.SQL.EnsureSchema {
 		return storage, err

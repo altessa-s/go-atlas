@@ -22,7 +22,21 @@ import (
 	schedulerconfig "github.com/altessa-s/go-atlas/config/scheduler"
 	corefactory "github.com/altessa-s/go-atlas/factory/core"
 	horai "github.com/altessa-s/go-horai"
+	schedtask "github.com/altessa-s/go-horai/task"
 )
+
+// controlBuilder builds a control-capable store that is not the in-process memory one.
+func controlBuilder(context.Context, *schedulerconfig.Config) (horai.Store, error) {
+	store, err := memory.New()
+	if err != nil {
+		return nil, err
+	}
+
+	return wrappedStore{store}, nil
+}
+
+// wrappedStore forwards every port of the store it wraps, control ports included.
+type wrappedStore struct{ *memory.Store }
 
 // narrowStore exposes the task persistence contract only, hiding the control
 // ports of the store it wraps.
@@ -37,8 +51,22 @@ func narrowBuilder(context.Context, *schedulerconfig.Config) (horai.Store, error
 	return narrowStore{store}, nil
 }
 
-func memoryHistoryBuilder(context.Context, *schedulerconfig.Config) (horai.HistoryStore, error) {
-	return memory.New()
+// historyBuilder returns a history storage builder and the store it last built.
+func historyBuilder() (factory.HistoryStorageBuilder, func() horai.HistoryStore) {
+	var built horai.HistoryStore
+
+	build := func(context.Context, *schedulerconfig.Config) (horai.HistoryStore, error) {
+		store, err := memory.New()
+		if err != nil {
+			return nil, err
+		}
+
+		built = store
+
+		return store, nil
+	}
+
+	return build, func() horai.HistoryStore { return built }
 }
 
 // newDB opens a handle that never connects: building a store performs no I/O.
@@ -51,11 +79,12 @@ func newDB(t *testing.T) *sql.DB {
 	return db
 }
 
-func ensureSchemaConfig(tasks, history string) *schedulerconfig.Config {
+func ensureSchemaConfig(tasks, history, instances string) *schedulerconfig.Config {
 	cfg := sqlConfig(schedulerconfig.SQLDialectPostgres)
 	cfg.Storage.SQL.EnsureSchema = true
 	cfg.Storage.SQL.TasksTable = tasks
 	cfg.Storage.SQL.HistoryTable = history
+	cfg.Storage.SQL.InstancesTable = instances
 
 	return cfg
 }
@@ -81,32 +110,32 @@ func createdTables(t *testing.T, fake *testhelpers.FakeSQL) []string {
 	return tables
 }
 
-func TestBuildStorage(t *testing.T) {
+func TestBuildStores(t *testing.T) {
 	t.Parallel()
 
 	t.Run("memory_without_history", func(t *testing.T) {
 		t.Parallel()
 
-		stores, err := factory.New(new(schedulerconfig.Default())).BuildStorage(t.Context())
+		stores, err := factory.New(new(schedulerconfig.Default())).BuildStores(t.Context())
 		require.NoError(t, err)
 		require.IsType(t, &memory.Store{}, stores.Tasks)
-		require.Nil(t, stores.History)
+		require.Same(t, stores.Tasks, stores.History)
 	})
 
 	t.Run("sql_tasks", func(t *testing.T) {
 		t.Parallel()
 
 		db := newDB(t)
-		stores, err := factory.New(sqlConfig(schedulerconfig.SQLDialectMySQL)).UseSQLDB(db).BuildStorage(t.Context())
+		stores, err := factory.New(sqlConfig(schedulerconfig.SQLDialectMySQL)).UseSQLDB(db).BuildStores(t.Context())
 		require.NoError(t, err)
 		require.IsType(t, &sqldb.Store{}, stores.Tasks)
-		require.Nil(t, stores.History)
+		require.Same(t, stores.Tasks, stores.History)
 	})
 
 	t.Run("sql_requires_db", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := factory.New(sqlConfig(schedulerconfig.SQLDialectPostgres)).BuildStorage(t.Context())
+		_, err := factory.New(sqlConfig(schedulerconfig.SQLDialectPostgres)).BuildStores(t.Context())
 		require.ErrorIs(t, err, corefactory.ErrDependencyRequired)
 	})
 
@@ -116,7 +145,7 @@ func TestBuildStorage(t *testing.T) {
 		cfg := schedulerconfig.Default()
 		cfg.Storage = &schedulerconfig.StorageConfig{Type: schedulerconfig.StorageTypeRedis}
 
-		stores, err := factory.New(&cfg).UseStorage(schedulerconfig.StorageTypeRedis, narrowBuilder).BuildStorage(t.Context())
+		stores, err := factory.New(&cfg).UseStorage(schedulerconfig.StorageTypeRedis, narrowBuilder).BuildStores(t.Context())
 		require.NoError(t, err)
 		require.IsType(t, narrowStore{}, stores.Tasks)
 	})
@@ -127,7 +156,7 @@ func TestBuildStorage(t *testing.T) {
 		cfg := schedulerconfig.Default()
 		cfg.Storage = &schedulerconfig.StorageConfig{Type: schedulerconfig.StorageTypeRedis}
 
-		_, err := factory.New(&cfg).BuildStorage(t.Context())
+		_, err := factory.New(&cfg).BuildStores(t.Context())
 		require.ErrorIs(t, err, corefactory.ErrNotRegistered)
 	})
 
@@ -135,10 +164,13 @@ func TestBuildStorage(t *testing.T) {
 		t.Parallel()
 
 		clickhouse := schedulerconfig.HistoryStorageTypeClickHouse
-		stores, err := factory.New(historyConfig(clickhouse)).UseHistoryStorage(clickhouse, memoryHistoryBuilder).BuildStorage(t.Context())
+		build, built := historyBuilder()
+
+		stores, err := factory.New(historyConfig(clickhouse)).UseHistoryStorage(clickhouse, build).BuildStores(t.Context())
 		require.NoError(t, err)
 		require.NotNil(t, stores.Tasks)
-		require.IsType(t, &memory.Store{}, stores.History)
+		require.NotNil(t, built())
+		require.Same(t, built(), stores.History)
 		require.NotSame(t, stores.Tasks, stores.History)
 	})
 
@@ -148,21 +180,22 @@ func TestBuildStorage(t *testing.T) {
 		clickhouse := schedulerconfig.HistoryStorageTypeClickHouse
 		failing := func(context.Context, *schedulerconfig.Config) (horai.HistoryStore, error) { return nil, errHistory }
 
-		_, err := factory.New(historyConfig(clickhouse)).UseHistoryStorage(clickhouse, failing).BuildStorage(t.Context())
+		stores, err := factory.New(historyConfig(clickhouse)).UseHistoryStorage(clickhouse, failing).BuildStores(t.Context())
 		require.ErrorIs(t, err, errHistory)
+		require.Equal(t, factory.Stores{}, stores)
 	})
 
 	t.Run("accumulated_errors", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := factory.New(new(schedulerconfig.Default())).UseStorage(schedulerconfig.StorageTypeRedis, nil).BuildStorage(t.Context())
+		_, err := factory.New(new(schedulerconfig.Default())).UseStorage(schedulerconfig.StorageTypeRedis, nil).BuildStores(t.Context())
 		require.Error(t, err)
 	})
 
 	t.Run("nil_config", func(t *testing.T) {
 		t.Parallel()
 
-		_, err := factory.New(nil).BuildStorage(t.Context())
+		_, err := factory.New(nil).BuildStores(t.Context())
 		require.ErrorIs(t, err, corefactory.ErrConfigRequired)
 	})
 
@@ -172,43 +205,136 @@ func TestBuildStorage(t *testing.T) {
 		cfg := sqlConfig(schedulerconfig.SQLDialectMySQL)
 		cfg.Storage.SQL.EnsureSchema = true
 
-		_, err := factory.New(cfg).UseSQLDB(newDB(t)).BuildStorage(t.Context())
+		_, err := factory.New(cfg).UseSQLDB(newDB(t)).BuildStores(t.Context())
 		require.ErrorIs(t, err, errNotConnected)
 	})
 }
 
-// A scheduler role and a control role built from the same configuration must
-// provision and address the same tables.
-func TestBuildAndBuildStorageShareTables(t *testing.T) {
+// All three tables follow the configuration, and Build and BuildStores
+// provision the same set.
+func TestSQLTablesFollowConfig(t *testing.T) {
 	t.Parallel()
 
-	cfg := ensureSchemaConfig("ops.jobs", "ops.job_runs")
+	cfg := ensureSchemaConfig("ops.jobs", "ops.job_runs", "ops.job_instances")
+	want := []string{`"ops"."job_instances"`, `"ops"."job_runs"`, `"ops"."jobs"`}
 
-	schedulerDB, schedulerFake := testhelpers.NewFakeSQL(t, nil)
-	_, err := factory.New(cfg).UseSQLDB(schedulerDB).Build(t.Context())
+	buildDB, buildFake := testhelpers.NewFakeSQL(t, nil)
+	_, err := factory.New(cfg).UseSQLDB(buildDB).Build(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, want, createdTables(t, buildFake))
+
+	storesDB, storesFake := testhelpers.NewFakeSQL(t, nil)
+	_, err = factory.New(cfg).UseSQLDB(storesDB).BuildStores(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, want, createdTables(t, storesFake))
+}
+
+// One process running both roles builds the stores once: a task paused through
+// the controller is visible to the scheduler.
+func TestSharedMemoryStores(t *testing.T) {
+	t.Parallel()
+
+	builder := factory.New(new(schedulerconfig.Default()))
+
+	stores, err := builder.BuildStores(t.Context())
 	require.NoError(t, err)
 
-	storageDB, storageFake := testhelpers.NewFakeSQL(t, nil)
-	_, err = factory.New(cfg).UseSQLDB(storageDB).BuildStorage(t.Context())
+	sched, err := builder.BuildWith(t.Context(), stores)
 	require.NoError(t, err)
 
-	fromBuild := createdTables(t, schedulerFake)
-	require.Contains(t, fromBuild, `"ops"."jobs"`)
-	require.Contains(t, fromBuild, `"ops"."job_runs"`)
-	require.Equal(t, fromBuild, createdTables(t, storageFake))
+	controller, err := factory.NewController(stores, nil)
+	require.NoError(t, err)
+
+	err = sched.Register(t.Context(), schedtask.Config{
+		ID:       "report",
+		Schedule: "@every 1h",
+		Func:     func(context.Context) error { return nil },
+	})
+	require.NoError(t, err)
+
+	state, err := sched.Task(t.Context(), "report")
+	require.NoError(t, err)
+
+	paused, err := controller.Pause(t.Context(), "report", max(state.ConfigRevision, 1))
+	require.NoError(t, err)
+	require.Equal(t, horai.TaskStatusPaused, paused.Status)
+
+	state, err = sched.Task(t.Context(), "report")
+	require.NoError(t, err)
+	require.Equal(t, horai.TaskStatusPaused, state.Status)
+}
+
+func TestBuildWith(t *testing.T) {
+	t.Parallel()
+
+	t.Run("requires_task_store", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := factory.New(new(schedulerconfig.Default())).BuildWith(t.Context(), factory.Stores{})
+		require.ErrorIs(t, err, corefactory.ErrDependencyRequired)
+	})
+
+	t.Run("nil_config", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := factory.New(nil).BuildWith(t.Context(), factory.Stores{})
+		require.ErrorIs(t, err, corefactory.ErrConfigRequired)
+	})
+
+	t.Run("accumulated_errors", func(t *testing.T) {
+		t.Parallel()
+
+		builder := factory.New(new(schedulerconfig.Default())).UseStorage(schedulerconfig.StorageTypeRedis, nil)
+
+		_, err := builder.BuildWith(t.Context(), factory.Stores{})
+		require.Error(t, err)
+	})
+
+	t.Run("history_defaults_to_tasks", func(t *testing.T) {
+		t.Parallel()
+
+		tasks, err := memory.New()
+		require.NoError(t, err)
+
+		sched, err := factory.New(new(schedulerconfig.Default())).BuildWith(t.Context(), factory.Stores{Tasks: tasks})
+		require.NoError(t, err)
+		require.NotNil(t, sched)
+	})
+}
+
+func TestNewController(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unsupported_store", func(t *testing.T) {
+		t.Parallel()
+
+		store, err := memory.New()
+		require.NoError(t, err)
+
+		controller, err := factory.NewController(factory.Stores{Tasks: narrowStore{store}}, nil)
+		require.ErrorIs(t, err, corefactory.ErrUnsupported)
+		require.ErrorContains(t, err, "narrowStore")
+		require.Nil(t, controller)
+	})
+
+	t.Run("nil_task_store", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := factory.NewController(factory.Stores{}, nil)
+		require.ErrorIs(t, err, corefactory.ErrUnsupported)
+	})
 }
 
 func TestBuildController(t *testing.T) {
 	t.Parallel()
 
-	t.Run("memory", func(t *testing.T) {
+	t.Run("memory_is_unsupported", func(t *testing.T) {
 		t.Parallel()
 
 		controller, stores, err := factory.New(new(schedulerconfig.Default())).BuildController(t.Context())
-		require.NoError(t, err)
-		require.NotNil(t, controller)
-		require.NotNil(t, stores.Tasks)
-		require.Nil(t, stores.History)
+		require.ErrorIs(t, err, corefactory.ErrUnsupported)
+		require.Nil(t, controller)
+		require.Equal(t, factory.Stores{}, stores)
 	})
 
 	t.Run("sql", func(t *testing.T) {
@@ -218,19 +344,25 @@ func TestBuildController(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, controller)
 		require.IsType(t, &sqldb.Store{}, stores.Tasks)
+		require.Same(t, stores.Tasks, stores.History)
 	})
 
 	t.Run("returns_history_store", func(t *testing.T) {
 		t.Parallel()
 
 		clickhouse := schedulerconfig.HistoryStorageTypeClickHouse
+		build, built := historyBuilder()
 
-		controller, stores, err := factory.New(historyConfig(clickhouse)).
-			UseHistoryStorage(clickhouse, memoryHistoryBuilder).
+		cfg := historyConfig(clickhouse)
+		cfg.Storage = &schedulerconfig.StorageConfig{Type: schedulerconfig.StorageTypeRedis}
+
+		controller, stores, err := factory.New(cfg).
+			UseStorage(schedulerconfig.StorageTypeRedis, controlBuilder).
+			UseHistoryStorage(clickhouse, build).
 			BuildController(t.Context())
 		require.NoError(t, err)
 		require.NotNil(t, controller)
-		require.IsType(t, &memory.Store{}, stores.History)
+		require.Same(t, built(), stores.History)
 	})
 
 	t.Run("unsupported_store", func(t *testing.T) {
@@ -243,7 +375,7 @@ func TestBuildController(t *testing.T) {
 		require.ErrorIs(t, err, corefactory.ErrUnsupported)
 		require.ErrorContains(t, err, "narrowStore")
 		require.Nil(t, controller)
-		require.Equal(t, factory.Storage{}, stores)
+		require.Equal(t, factory.Stores{}, stores)
 	})
 
 	t.Run("storage_error_propagates", func(t *testing.T) {
