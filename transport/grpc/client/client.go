@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/altessa-s/go-atlas-core/runtime/panics"
 	"github.com/altessa-s/go-atlas-core/time/timeformat"
 	"github.com/altessa-s/go-atlas-core/types/nilcheck"
 	"github.com/altessa-s/go-atlas/transport/grpc/client/dnsresolver"
@@ -217,18 +218,19 @@ func (c *Client) QueryTimeout() time.Duration {
 }
 
 // ApplyMutationTimeout applies the mutation timeout to a context without a deadline, and with [WithTimeoutCeiling]
-// also to one whose deadline lies further away.
+// also to one whose deadline lies further away. It panics if ctx is nil.
 func (c *Client) ApplyMutationTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return c.applyTimeout(ctx, c.options.mutationTimeout)
 }
 
 // ApplyQueryTimeout applies the query timeout to a context without a deadline, and with [WithTimeoutCeiling] also
-// to one whose deadline lies further away.
+// to one whose deadline lies further away. It panics if ctx is nil.
 func (c *Client) ApplyQueryTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return c.applyTimeout(ctx, c.options.queryTimeout)
 }
 
 func (c *Client) applyTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	panics.MustNonNil(ctx, "context must not be nil")
 	if c.options.timeoutCeiling {
 		return corecontext.WithMaxTimeout(ctx, timeout)
 	}

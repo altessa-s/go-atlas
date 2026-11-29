@@ -365,3 +365,29 @@ func TestClient_TimeoutCeiling(t *testing.T) {
 		}
 	})
 }
+
+func TestClient_ApplyTimeoutRequiresContext(t *testing.T) {
+	t.Parallel()
+	b := startBackend(t)
+	for _, mode := range []struct {
+		name string
+		opts []client.Option
+	}{
+		{name: "default"},
+		{name: "ceiling", opts: []client.Option{client.WithTimeoutCeiling()}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			c := newClient(t, b, mode.opts...)
+			for _, apply := range []func(context.Context) (context.Context, context.CancelFunc){
+				c.ApplyQueryTimeout,
+				c.ApplyMutationTimeout,
+			} {
+				require.PanicsWithValue(t, "context must not be nil", func() {
+					_, cancel := apply(nil) //nolint:staticcheck // Exercise the nil context contract.
+					cancel()
+				})
+			}
+		})
+	}
+}
