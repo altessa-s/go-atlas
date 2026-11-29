@@ -586,10 +586,13 @@ func (b *ServerBuilder) WithAuthInterceptor() *ServerBuilder {
 	}
 
 	configOpts = slices.AppendIf(configOpts, b.clientAuth != nil, auth.WithClientAuth(b.clientAuth))
+	connectionAuth := b.authMethod == auth.MethodCertificate
+	configOpts = slices.AppendIf(configOpts, connectionAuth, auth.WithConnectionAuth())
 	configOpts = slices.AppendIf(configOpts, len(c.IgnorePatterns) > 0,
 		auth.WithIgnorePatterns(factoryconv.CompilePatterns(c.IgnorePatterns)...))
 
 	b.interceptors = append(b.interceptors, auth.ServerInterceptor(configOpts...))
+	b.connectionAuthEnabled = b.connectionAuthEnabled || connectionAuth
 	return b
 }
 

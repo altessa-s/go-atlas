@@ -34,9 +34,13 @@
 //	}
 //	interceptor := grpcauth.ServerInterceptor(
 //	    grpcauth.WithAuthFn(authFn),
+//	    grpcauth.WithConnectionAuth(),
 //	    grpcauth.WithClientAuth(grpcauth.ScopeClientAuth(enf)),
 //	)
 //
-// The TLS configuration that requires and verifies client certificates is set up
-// separately — see [github.com/altessa-s/go-tlsutils].
+// Without grpcauth.WithConnectionAuth, the server interceptor requires a bearer
+// token before calling authFn. Configure TLS separately to require and verify
+// client certificates using [github.com/altessa-s/go-tlsutils]. The
+// [github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth/mtls]
+// middleware already authenticates from the connection.
 package mtls

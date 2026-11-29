@@ -5,6 +5,7 @@
 package factory
 
 import (
+	"crypto/tls"
 	"log/slog"
 
 	grpcconfig "github.com/altessa-s/go-atlas/config/grpc"
@@ -41,6 +42,9 @@ func (b *ServerBuilder) Build() (*grpcserver.Server, error) {
 	if b.cfg == nil {
 		return nil, corefactory.ErrConfigRequired
 	}
+	if cfg := b.cfg.TLS; b.connectionAuthEnabled && (cfg == nil || cfg.Client == nil || !cfg.Client.AllowCertAuth) {
+		return nil, corefactory.Errorf(corefactory.ErrConfigRequired, "connection authentication requires tls.client.allowCertAuth: true")
+	}
 
 	// Check dependencies at build time, before registering the resolved chain.
 	chain, err := b.resolveInterceptors()
@@ -51,6 +55,9 @@ func (b *ServerBuilder) Build() (*grpcserver.Server, error) {
 	srv, err := b.newServer(&b.Base)
 	if err != nil {
 		return nil, err
+	}
+	if cfg := srv.TLSConfig(); b.connectionAuthEnabled && (cfg == nil || cfg.ClientAuth != tls.RequireAndVerifyClientCert) {
+		return nil, corefactory.Errorf(corefactory.ErrConfigRequired, "connection authentication requires TLS client verification (tls.client.allowCertAuth)")
 	}
 
 	// Register interceptors (nil interceptors are filtered by RegisterInterceptors).

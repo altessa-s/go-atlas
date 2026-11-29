@@ -26,6 +26,14 @@ func WithClientAuth(v ClientAuth) Option {
 	}
 }
 
+// WithConnectionAuth authenticates from the connection without extracting a bearer token.
+func WithConnectionAuth() Option {
+	return func(o *options) {
+		value := true
+		o.connectionAuth = value
+	}
+}
+
 // WithIgnoreMethods sets the ignoreMethods option.
 //
 // ignoreMethods and ignorePatterns have no defaults: authentication

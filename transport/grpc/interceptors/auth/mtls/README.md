@@ -36,6 +36,7 @@ if err != nil {
 }
 interceptor := grpcauth.ServerInterceptor(
     grpcauth.WithAuthFn(authFn),
+    grpcauth.WithConnectionAuth(),
     grpcauth.WithClientAuth(grpcauth.ScopeClientAuth(enf)),         // authorize on the principal
 )
 ```
@@ -44,11 +45,12 @@ The options must make the trust decision — `coremtls.WithTrustDomains(domains�
 (`WithValidator`) never count as one: without the decision `AuthFunc` returns an error wrapping `coremtls.ErrNoTrustDomainPolicy` (match with
 `errors.Is`), so the service fails at startup instead of answering `Unauthenticated` at runtime.
 
-The TLS configuration that requires and verifies client certificates is set up separately — see
+The server interceptor requires a bearer token before calling `authFn` when `WithConnectionAuth()` is omitted. Configure TLS separately to require
+and verify client certificates. See
 [`go-tlsutils`](https://github.com/altessa-s/go-tlsutils/tree/develop).
 
 ## See also
 
 - [`auth/mtls`](../../../../../auth/mtls) — the policy core (identity, validators, audit).
 - [`auth/spiffe`](../../../../../auth/spiffe) — SPIFFE ID parsing.
-- [`transport/http/server/middlewares/auth/mtls`](../../../../../transport/http/server/middlewares/auth/mtls) — the HTTP counterpart.
+- The HTTP counterpart already authenticates from the connection. [`transport/http/server/middlewares/auth/mtls`](../../../../http/server/middlewares/auth/mtls)

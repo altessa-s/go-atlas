@@ -45,6 +45,11 @@ The same ordering covers early returns from access control, authentication, limi
 
 ## Methods
 
+`UseAuth` supplies the bearer-token callback. For mutual TLS, supply the [mTLS callback](../../../../transport/grpc/interceptors/auth/mtls) with
+`UseConnectionAuth`. Choose one callback mode per builder. When the connection auth interceptor is enabled and registered, `Build` requires
+`tls.client.allowCertAuth: true` and TLS settings that require and verify client certificates. `interceptors.auth.enabled` controls whether the
+builder installs the interceptor in either mode.
+
 `WithAuthInterceptor` exempts only explicitly configured `ignoreMethods` or `ignorePatterns`. `WithRealIPInterceptor` honors forwarding headers from
 configured `trustedPeers` or `trustedProxies`; `trustPrivatePeers: true` explicitly restores implicit private-peer trust.
 
@@ -74,7 +79,8 @@ safe when the client IP source is trustworthy (`realIP` with `trustedPeers` or `
 | `UseLimiter` | Sets the rate limiter used by the limiter interceptor |
 | `UseIdempotency` | Sets the idempotency keeper used by the idempotency interceptor |
 | `UseCacher` | Sets the cacher used by the cache interceptor |
-| `UseAuth(authFn, clientAuth)` | Sets the authentication function and optional client auth handler |
+| `UseAuth(authFn, clientAuth)` | Sets the bearer-token authentication function and optional client auth handler |
+| `UseConnectionAuth(authFn, clientAuth)` | Sets the connection authentication function and optional client auth handler |
 | `UseHealthChecker` | Sets the health checker used by the health interceptor |
 | `UseGeoResolver` | Sets the geo resolver used by the geoacl interceptor |
 | `UseReasonCode` / `UseReasonCodeResolver` | Supplies service-defined reason codes for buf validation field violations |

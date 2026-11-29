@@ -36,6 +36,8 @@ type interceptorCollection struct {
 	cacher                 originalCache.Cacher
 	authFn                 auth.Auth
 	clientAuth             auth.ClientAuth
+	authMethod             auth.Method
+	connectionAuthEnabled  bool
 	healthChecker          health.Health
 	geoResolver            geoacl.GeoResolver
 	reasonCode             bufhelpers.ReasonCoder
