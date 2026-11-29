@@ -46,28 +46,6 @@ func whoamiHandler(_ any, ctx context.Context, dec func(any) error, interceptor 
 	return interceptor(ctx, new(emptypb.Empty), &grpc.UnaryServerInfo{FullMethod: "/e2e.Echo/Whoami"}, h)
 }
 
-var echoDesc = grpc.ServiceDesc{
-	ServiceName: "e2e.Echo",
-	HandlerType: (*any)(nil),
-	Methods:     []grpc.MethodDesc{{MethodName: "Whoami", Handler: whoamiHandler}},
-	Streams: []grpc.StreamDesc{{
-		StreamName:    "Watch",
-		ServerStreams: true,
-		Handler: func(_ any, stream grpc.ServerStream) error {
-			if err := stream.RecvMsg(new(emptypb.Empty)); err != nil {
-				return err
-			}
-			p, _ := principal.FromContext(stream.Context())
-			for range 2 {
-				if err := stream.SendMsg(wrapperspb.String(p.Subject)); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-	}},
-}
-
 // TestAuthFuncRealHandshake drives AuthFunc over a genuine mutual-TLS gRPC
 // handshake: a real server requires and verifies the client certificate, so the
 // peer's VerifiedChains are populated by the gRPC TLS transport itself (not
@@ -96,6 +74,29 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 	)
 	authInterceptor := authgrpc.ServerInterceptor(authgrpc.WithAuthFn(authFn), authgrpc.WithConnectionAuth())
 
+	var watchCalls atomic.Int32
+	echoDesc := grpc.ServiceDesc{
+		ServiceName: "e2e.Echo",
+		HandlerType: (*any)(nil),
+		Methods:     []grpc.MethodDesc{{MethodName: "Whoami", Handler: whoamiHandler}},
+		Streams: []grpc.StreamDesc{{
+			StreamName:    "Watch",
+			ServerStreams: true,
+			Handler: func(_ any, stream grpc.ServerStream) error {
+				watchCalls.Add(1)
+				if err := stream.RecvMsg(new(emptypb.Empty)); err != nil {
+					return err
+				}
+				p, _ := principal.FromContext(stream.Context())
+				for range 2 {
+					if err := stream.SendMsg(wrapperspb.String(p.Subject)); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		}},
+	}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(&tls.Config{
 			Certificates: []tls.Certificate{serverCert},
@@ -131,14 +132,23 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 			var reply wrapperspb.StringValue
 			err = conn.Invoke(t.Context(), "/e2e.Echo/Whoami", &emptypb.Empty{}, &reply)
 			require.Equal(t, tc.code, status.Code(err))
-			if tc.code != codes.OK {
-				return
+			if tc.code == codes.OK {
+				require.Equal(t, spiffeID, reply.GetValue())
 			}
-			require.Equal(t, spiffeID, reply.GetValue())
 
 			stream, err := conn.NewStream(t.Context(), &echoDesc.Streams[0], "/e2e.Echo/Watch")
 			require.NoError(t, err)
-			require.NoError(t, stream.SendMsg(&emptypb.Empty{}))
+			err = stream.SendMsg(&emptypb.Empty{})
+			if tc.code != codes.OK {
+				// The server can reject the stream before SendMsg completes.
+				if err != nil {
+					require.ErrorIs(t, err, io.EOF)
+				}
+				require.NoError(t, stream.CloseSend())
+				require.Equal(t, tc.code, status.Code(stream.RecvMsg(&reply)))
+				return
+			}
+			require.NoError(t, err)
 			require.NoError(t, stream.CloseSend())
 			for range 2 {
 				require.NoError(t, stream.RecvMsg(&reply))
@@ -147,5 +157,8 @@ func TestAuthFuncRealHandshake(t *testing.T) {
 			require.ErrorIs(t, stream.RecvMsg(&reply), io.EOF)
 		})
 	}
-	t.Cleanup(func() { require.Equal(t, int32(3), checks.Load()) })
+	t.Cleanup(func() {
+		require.Equal(t, int32(4), checks.Load())
+		require.Equal(t, int32(1), watchCalls.Load(), "only the accepted client reached Watch")
+	})
 }
