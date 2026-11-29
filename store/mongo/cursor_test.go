@@ -7,10 +7,13 @@ package mongo
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/altessa-s/go-aip/pagination/pagetoken"
 )
 
 const validObjectID = "507f1f77bcf86cd799439011"
@@ -180,5 +183,206 @@ func TestCursorJSONRoundTrip(t *testing.T) {
 		t.Parallel()
 		var decoded Cursor
 		require.Error(t, json.Unmarshal([]byte(`123`), &decoded))
+	})
+}
+
+func TestCursorEncode_TokenLengthBoundary(t *testing.T) {
+	t.Parallel()
+
+	// Base JSON for {"c":"<24 hex>","sv":""} with non-empty SortValue is 39 + len(SortValue) bytes.
+	// MaxCursorTokenLength (16384) base64 bytes hold exactly 12288 raw JSON bytes.
+	const maxRawJSON = MaxCursorTokenLength / 4 * 3
+	base := MustNewCursor(validObjectID)
+	base.SortValue = "x"
+	type cursorAlias Cursor
+	sampleJSON, err := json.Marshal((*cursorAlias)(base))
+	require.NoError(t, err)
+	exactSortValueLen := maxRawJSON - (len(sampleJSON) - 1)
+
+	t.Run("largest accepted token equals MaxCursorTokenLength", func(t *testing.T) {
+		t.Parallel()
+		c := MustNewCursor(validObjectID)
+		c.SortValue = strings.Repeat("a", exactSortValueLen)
+
+		rawJSON, marshalErr := json.Marshal((*cursorAlias)(c))
+		require.NoError(t, marshalErr)
+		require.Equal(t, maxRawJSON, len(rawJSON))
+
+		encoded, encodeErr := c.Encode()
+		require.NoError(t, encodeErr)
+		require.Len(t, encoded, MaxCursorTokenLength)
+		require.Equal(t, encoded, c.String())
+
+		jsonBytes, jsonErr := json.Marshal(c)
+		require.NoError(t, jsonErr)
+		var quoted string
+		require.NoError(t, json.Unmarshal(jsonBytes, &quoted))
+		require.Equal(t, encoded, quoted)
+
+		decoded, parseErr := ParseCursor(encoded)
+		require.NoError(t, parseErr)
+		require.Equal(t, c, decoded)
+	})
+
+	t.Run("one byte over raw JSON limit exceeds MaxCursorTokenLength", func(t *testing.T) {
+		t.Parallel()
+		c := MustNewCursor(validObjectID)
+		c.SortValue = strings.Repeat("a", exactSortValueLen+1)
+
+		encoded, encodeErr := c.Encode()
+		require.ErrorIs(t, encodeErr, ErrCursorTooLarge)
+		require.Empty(t, encoded)
+		require.Empty(t, c.String())
+
+		_, jsonErr := json.Marshal(c)
+		require.ErrorIs(t, jsonErr, ErrCursorTooLarge)
+
+		rawJSON, marshalErr := json.Marshal((*cursorAlias)(c))
+		require.NoError(t, marshalErr)
+		rawToken := base64.URLEncoding.EncodeToString(rawJSON)
+		require.Greater(t, len(rawToken), MaxCursorTokenLength)
+		_, parseErr := ParseCursor(rawToken)
+		require.ErrorIs(t, parseErr, ErrInvalidCursor)
+	})
+
+	t.Run("decode rejects exactly MaxCursorTokenLength plus one", func(t *testing.T) {
+		t.Parallel()
+		oversized := strings.Repeat("A", MaxCursorTokenLength+1)
+		_, parseErr := ParseCursor(oversized)
+		require.ErrorIs(t, parseErr, ErrInvalidCursor)
+	})
+
+	t.Run("nil and invalid CursorId fail Encode and String stays empty", func(t *testing.T) {
+		t.Parallel()
+		var nilCursor *Cursor
+		_, encodeErr := nilCursor.Encode()
+		require.ErrorIs(t, encodeErr, ErrInvalidCursor)
+		require.Empty(t, nilCursor.String())
+
+		for _, id := range []string{"", "not-an-object-id"} {
+			bad := &Cursor{CursorId: id}
+			_, badErr := bad.Encode()
+			require.ErrorIs(t, badErr, ErrInvalidCursor)
+			require.Empty(t, bad.String())
+			_, jsonErr := json.Marshal(bad)
+			require.ErrorIs(t, jsonErr, ErrInvalidCursor)
+		}
+	})
+}
+
+func TestCursorEncode_AcceptedByParseCursor(t *testing.T) {
+	t.Parallel()
+
+	cases := []*Cursor{
+		nil,
+		{CursorId: ""},
+		{CursorId: "bad"},
+		MustNewCursor(validObjectID),
+		{CursorId: validObjectID, Sort: "\x00", CursorIdField: "a\x1fb", Checksum: "cs", SortValue: "\x86"},
+		{CursorId: validObjectID, SortValue: strings.Repeat("\x00", 2046)}, // ~16380+ after \u0000 and base64
+		{CursorId: validObjectID, SortValue: strings.Repeat("\x00", 2050)}, // over MaxCursorTokenLength
+		{CursorId: validObjectID, SortValue: strings.Repeat("x", 12249)},   // exact boundary
+		{CursorId: validObjectID, SortValue: strings.Repeat("x", 12250)},   // over boundary
+	}
+
+	for _, c := range cases {
+		encoded, err := c.Encode()
+		if err == nil {
+			require.LessOrEqual(t, len(encoded), MaxCursorTokenLength)
+			decoded, parseErr := ParseCursor(encoded)
+			require.NoError(t, parseErr, "encoded token must be accepted by ParseCursor")
+			require.Equal(t, c.CursorId, decoded.CursorId)
+		}
+		if s := c.String(); s != "" {
+			require.LessOrEqual(t, len(s), MaxCursorTokenLength)
+			decoded, parseErr := ParseCursor(s)
+			require.NoError(t, parseErr, "String() token must be accepted by ParseCursor")
+			require.Equal(t, c.CursorId, decoded.CursorId)
+		}
+	}
+}
+
+func TestListCursor_OversizedBoundary(t *testing.T) {
+	t.Parallel()
+
+	first, second := bson.NewObjectID(), bson.NewObjectID()
+	// The signed payload fits the enlarged signer limit, while its final
+	// envelope exceeds the Mongo token limit.
+	longName := strings.Repeat("a", 10000)
+	batch := bson.A{bson.M{"items": bson.A{
+		bson.M{"cursor_id": first, "name": longName},
+		bson.M{"cursor_id": second, "name": "z"},
+	}}}
+
+	t.Run("unsigned stateless returns ErrCursorTooLarge", func(t *testing.T) {
+		t.Parallel()
+		res, err := ListCursor[bson.M](t.Context(), mockReadCollection(t, nil, batch),
+			WithListCursorSort("name"),
+			WithListCursorLimit(1),
+		)
+		require.ErrorIs(t, err, ErrCursorTooLarge)
+		require.Nil(t, res)
+	})
+
+	t.Run("signed stateless default codec returns ErrCursorTooLarge", func(t *testing.T) {
+		t.Parallel()
+		res, err := ListCursor[bson.M](t.Context(), mockReadCollection(t, nil, batch),
+			WithListCursorSigner(newCursorSigner(t, 1)),
+			WithListCursorSort("name"),
+			WithListCursorLimit(1),
+		)
+		require.ErrorIs(t, err, ErrCursorTooLarge)
+		require.ErrorIs(t, err, pagetoken.ErrPayloadTooLarge)
+		require.Nil(t, res)
+	})
+
+	t.Run("signed stateless large payload codec returns ErrCursorTooLarge", func(t *testing.T) {
+		t.Parallel()
+		signer := newCursorSigner(t, 1, pagetoken.WithMaxPayloadLength(MaxCursorTokenLength))
+		res, err := ListCursor[bson.M](t.Context(), mockReadCollection(t, nil, batch),
+			WithListCursorSigner(signer),
+			WithListCursorSort("name"),
+			WithListCursorLimit(1),
+		)
+		require.ErrorIs(t, err, ErrCursorTooLarge)
+		require.NotErrorIs(t, err, pagetoken.ErrPayloadTooLarge)
+		require.Nil(t, res)
+	})
+
+	t.Run("ListCursorSeq yields ErrCursorTooLarge and stops", func(t *testing.T) {
+		t.Parallel()
+		var yielded int
+		var lastErr error
+		for _, err := range ListCursorSeq[bson.M](t.Context(), mockReadCollection(t, nil, batch),
+			WithListCursorSort("name"),
+			WithListCursorLimit(1),
+		) {
+			yielded++
+			lastErr = err
+		}
+		require.Equal(t, 1, yielded)
+		require.ErrorIs(t, lastErr, ErrCursorTooLarge)
+	})
+
+	t.Run("stateful storage succeeds on large sort value", func(t *testing.T) {
+		t.Parallel()
+		storage := newFakeCursorStorage()
+		coll := mockReadCollection(t, nil, batch, bson.A{bson.M{"items": bson.A{
+			bson.M{"cursor_id": second, "name": "z"},
+		}}})
+		opts := []ListCursorOption{
+			WithListCursorStorage(storage),
+			WithListCursorSort("name"),
+			WithListCursorLimit(1),
+		}
+		res, err := ListCursor[bson.M](t.Context(), coll, opts...)
+		require.NoError(t, err)
+		require.NotNil(t, res.NextCursor)
+		require.True(t, isULID(*res.NextCursor))
+
+		next, err := ListCursor[bson.M](t.Context(), coll, append(opts, WithListCursorCursor(res.NextCursor))...)
+		require.NoError(t, err)
+		require.Len(t, next.Items, 1)
+		require.Nil(t, next.NextCursor)
 	})
 }

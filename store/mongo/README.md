@@ -211,8 +211,7 @@ or an unsigned base64 token — fails with `ErrInvalidCursor`; the signer's own 
 token from a malformed one. A direct `*Cursor` fails with `ErrInvalidCursorFormat`. Unsigned tokens issued before the signer was configured are not
 accepted for any window: their holders restart pagination.
 
-The payload is bounded by the codec (`pagetoken.MaxPayloadLength`, 1024 bytes): a page ending on a long string sort value fails to issue its token;
-raise the bound with `pagetoken.WithMaxPayloadLength` or use stateful mode. Signed tokens are readable unless the codec encrypts
+The payload is bounded by the codec (`pagetoken.MaxPayloadLength`, 1024 bytes) and the final token by `MaxCursorTokenLength` (16 KiB): a page ending on a long string sort value fails to issue its token with `ErrCursorTooLarge` (wrapping `pagetoken.ErrPayloadTooLarge` when the codec's payload limit triggers first); raise the codec bound with `pagetoken.WithMaxPayloadLength` (up to `MaxCursorTokenLength`) or use stateful mode. Signed tokens are readable unless the codec encrypts
 (`pagetoken.WithEncryption`). `ListCursor` is configured per call, so there is no config block for the signer: pass the codec the service already builds
 for its other page tokens.
 
@@ -225,7 +224,7 @@ null — else `ErrInvalidCursor`. The tie-breaker equality is rendered as `{fiel
 start a page at another position within the same filter; use stateful mode or `WithListCursorSigner` where that is not acceptable.
 The cursor is base64 JSON, not encrypted: it shows the client the cursor ID and sort value of the last item of the page. Use stateful mode, or a signer
 that encrypts (`pagetoken.WithEncryption`), when the sort field is hidden from the client by a projection.
-`ParseCursor` rejects a token longer than `MaxCursorTokenLength` (16 KiB) before decoding it, and `ErrCursorChecksumMismatch` never spells the sort or
+`MaxCursorTokenLength` (16 KiB) bounds both encoding and decoding of stateless cursors (unsigned and signed alike): `Cursor.Encode`, `Cursor.MarshalJSON`, and `ListCursor` fail with `ErrCursorTooLarge` instead of emitting a token longer than 16 KiB, and `ParseCursor` / `ListCursor` reject any presented token longer than `MaxCursorTokenLength` with `ErrInvalidCursor` before decoding it. `ErrCursorChecksumMismatch` never spells the sort or
 cursor-ID field the server expects.
 The continuation uses the last item's raw BSON sort value. A missing sort key and BSON null share a segment, ordered by the configured cursor ID.
 Keep the populated sort values within one BSON comparison type. An unsupported boundary such as an array, embedded document, or non-ObjectID

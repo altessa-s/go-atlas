@@ -46,10 +46,20 @@ func init() {
 // an invalid cursor ID.
 var ErrInvalidCursor = errors.New("invalid cursor")
 
-// MaxCursorTokenLength bounds the encoded cursor [ParseCursor] accepts, so a
-// client cannot make the server decode an arbitrarily large token. A cursor
-// whose sort value is a string of several kilobytes encodes longer and cannot
-// be resumed; use stateful mode (WithListCursorStorage) for such a sort.
+// ErrCursorTooLarge is returned by [Cursor.Encode], [Cursor.MarshalJSON],
+// [ListCursor], and [ListCursorSeq] when a stateless cursor token would exceed
+// [MaxCursorTokenLength] bytes or the signed payload exceeds the signer's
+// limit. When the signer returns pagetoken.ErrPayloadTooLarge, the error
+// matches both sentinels. Use [WithListCursorStorage] to paginate over large
+// sort values.
+var ErrCursorTooLarge = errors.New("cursor token too large")
+
+// MaxCursorTokenLength bounds the encoded stateless cursor produced by
+// [Cursor.Encode] / [ListCursor] and accepted by [ParseCursor] / [ListCursor],
+// so a client cannot make the server decode an arbitrarily large token and the
+// server never emits a token it would reject on the next page. A cursor whose
+// sort value is a string of several kilobytes encodes longer and cannot be
+// resumed statelessly; use stateful mode (WithListCursorStorage) for such a sort.
 const MaxCursorTokenLength = 16 << 10
 
 // ErrCursorChecksumMismatch is returned by [Cursor.ValidateChecksum] when the
@@ -171,23 +181,45 @@ func MustNewCursor(cursorId string) *Cursor {
 	return cursor
 }
 
-// String encodes the cursor to base64 string for API transmission.
-// Returns an empty string if the cursor is nil.
+// Encode encodes the cursor to a base64url string for API transmission.
+//
+// Returns:
+//   - [ErrInvalidCursor] if the cursor is nil or has an invalid CursorId
+//   - [ErrCursorTooLarge] if the encoded token exceeds [MaxCursorTokenLength] bytes
+//
+// Example:
+//
+//	cursor := mongotools.MustNewCursor("507f1f77bcf86cd799439011")
+//	encoded, err := cursor.Encode()
+func (c *Cursor) Encode() (string, error) {
+	return (unsignedCursorCodec{}).encode(c)
+}
+
+// String encodes the cursor to a base64url string for API transmission.
+// Returns an empty string if the cursor is nil, invalid, or exceeds
+// [MaxCursorTokenLength] bytes; use [Cursor.Encode] when errors must be handled.
 //
 // The encoding process:
-//  1. Marshal cursor to JSON
-//  2. Base64 encode the JSON string
+//  1. Validate the cursor and marshal it to JSON
+//  2. Base64url encode the JSON string
+//  3. Enforce [MaxCursorTokenLength]
 //
 // Example:
 //
 //	cursor := mongotools.MustNewCursor("507f1f77bcf86cd799439011")
 //	encoded := cursor.String()
 func (c *Cursor) String() string {
-	return (unsignedCursorCodec{}).encode(c)
+	encoded, err := c.Encode()
+	if err != nil {
+		return ""
+	}
+	return encoded
 }
 
 // MarshalJSON implements json.Marshaler interface.
-// Encodes cursor as a base64 string in JSON.
+// Encodes cursor as a base64 string in JSON, returning "null" for a nil receiver.
+// Fails with [ErrInvalidCursor] or [ErrCursorTooLarge] if the cursor cannot be
+// encoded within [MaxCursorTokenLength].
 //
 // This allows the cursor to be transparently serialized as a simple string
 // in JSON responses while maintaining its internal structure.
@@ -200,7 +232,11 @@ func (c *Cursor) MarshalJSON() ([]byte, error) {
 	if c == nil {
 		return []byte("null"), nil
 	}
-	return json.Marshal(c.String())
+	encoded, err := c.Encode()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(encoded)
 }
 
 // UnmarshalJSON implements json.Unmarshaler interface.
