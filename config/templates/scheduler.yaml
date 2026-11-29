@@ -172,6 +172,10 @@
 #      # Default value: scheduler_history
 #      historyTable: scheduler_history
 #
+#      # <string> Table name for scheduler instance status, optionally schema-qualified.
+#      # Default value: scheduler_instances
+#      instancesTable: scheduler_instances
+#
 #      # <bool> Create the tables and indexes (and upgrade a tasks table from
 #      # an earlier release) while building the scheduler, through the
 #      # storage's idempotent EnsureSchema. Leave false when migrations own

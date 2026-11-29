@@ -99,6 +99,7 @@ func TestSchedulerStorageSQLConfig(t *testing.T) {
 		require.Equal(t, schedulerconfig.SQLDialectMySQL, cfg.Scheduler.Storage.SQL.Dialect)
 		require.Equal(t, "scheduler_tasks", cfg.Scheduler.Storage.SQL.TasksTable)
 		require.Equal(t, "scheduler_history", cfg.Scheduler.Storage.SQL.HistoryTable)
+		require.Equal(t, "scheduler_instances", cfg.Scheduler.Storage.SQL.InstancesTable)
 		require.NoError(t, cfg.Scheduler.Storage.Validate())
 	})
 
@@ -115,6 +116,10 @@ func TestSchedulerStorageSQLConfig(t *testing.T) {
 		noTable := valid
 		noTable.TasksTable = ""
 		require.Error(t, (&schedulerconfig.StorageConfig{Type: schedulerconfig.StorageTypeSQL, SQL: &noTable}).Validate())
+
+		noInstances := valid
+		noInstances.InstancesTable = ""
+		require.Error(t, (&schedulerconfig.StorageConfig{Type: schedulerconfig.StorageTypeSQL, SQL: &noInstances}).Validate())
 	})
 }
 
