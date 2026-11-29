@@ -217,19 +217,13 @@ Both always write `Response{Status: "ok"}` with HTTP 200 regardless of any state
 `writer.NewDefault()` builder). They exist for the simplest deployments where the only signal that matters is "the process is up and the listener
 is accepting".
 
-> **Default wiring caveat.** `factory/transport/http/server` registers
-> `K8sHealtz` at `/internal/healthz` and `K8sReadyz` at `/internal/readyz`
-> as built-in handlers (on by default; disable them with
-> `WithoutBuiltinHandlers()`), and also mounts `/internal/pprof` (opt-in
-> via `WithPprof()`) and `/internal/metrics` (when `UseMetricsHandler` is
-> supplied) on custom routers as well as the default router. The built-in
-> health stubs will **not** flip to `NOT_SERVING` on SIGTERM, on a checker
-> failure, or on `coord.Close()` — they don't know the coordinator exists.
-> To get readiness that reflects state, register `httphealth.Readyz(coord)`
-> yourself (e.g. via `srv.Handle("/readyz", httphealth.Readyz(coord))`);
-> from then on `coord.Close()` (or an explicit
-> `coord.SetOverallStatus(StatusNotServing)`) flips the probe to 503
-> immediately — see [Lifecycle](#lifecycle-and-shutdown).
+`factory/transport/http/server` serves static liveness at `/internal/healthz` and static readiness at `/internal/readyz` by default.
+Call `UseHealthReporter(coord)` on the builder to make readiness reflect the coordinator's overall status. Calling `coord.Close()`
+or `coord.SetOverallStatus(health.StatusNotServing)` then switches readiness to 503 immediately. Liveness stays static.
+
+Add `WithHealthDetails()` to mount `/internal/healthz/details` on the application listener. The endpoint runs live checks and returns the
+registered services and their statuses. `WithInternalPrefix()` changes the prefix for all built-in routes, and `WithoutBuiltinHandlers()`
+disables them. The same options apply to the default router and custom routers.
 
 ### Coordinator-backed — `Healthz`, `Readyz`, `Detailed`
 
@@ -237,7 +231,7 @@ is accepting".
 |-------------------|-------------------------------------------------------------------------------------|
 | `Healthz(coord)`  | `CheckStatus(ctx, service)` (`?service=` query); 200 if `SERVING`, 503 otherwise    |
 | `Readyz(coord)`   | `CheckStatus(ctx, "")`; 200 only when **overall** is `SERVING`                      |
-| `Detailed(coord)` | `ListStatuses(ctx)`; JSON map of every service; 503 if any service is not `SERVING` |
+| `Detailed(coord)` | `ListStatuses(ctx)` for a JSON map of every service. Returns 503 if any service is not `SERVING`. When the list is empty, uses the overall status |
 
 Every handler writes through the server's `writer.ReadWriter`, so the payload is passed to the writer's response `Builder`. The shapes below are
 the handler payloads; with the default `writer.NewDefault()` builder they arrive wrapped in its envelope as `{"data": …}`.
@@ -399,9 +393,8 @@ If you want to flip readiness *without* shutting the coordinator down yet — fo
 before tearing down dependencies — call `coord.SetOverallStatus(health.StatusNotServing)` and `coord.BroadcastStatus(health.StatusNotServing)`
 directly; the coordinator stays usable, and you can clear the override later with `SetOverallStatus(health.StatusUnknown)`.
 
-> If you rely on the default `K8sReadyz` stub, step 1 has no effect
-> on `/readyz`. Switch to `httphealth.Readyz(coord)` to make the change
-> observable.
+For readiness to reflect shutdown, wire the coordinator with `UseHealthReporter(coord)` on the factory builder or mount
+`httphealth.Readyz(coord)` when registering routes directly.
 
 ---
 

@@ -101,8 +101,8 @@ func Readyz(coord HealthReporter) func(rw writer.ReadWriter) {
 }
 
 // Detailed returns a handler that lists all registered services and their
-// health statuses. It returns HTTP 200 when all services are healthy,
-// HTTP 503 if any service is unhealthy.
+// health statuses. It returns HTTP 503 if any service is unhealthy.
+// When no services are listed, it uses the reporter's overall status.
 //
 // Example:
 //
@@ -118,6 +118,10 @@ func Detailed(coord HealthReporter) func(rw writer.ReadWriter) {
 		}
 
 		overall := obsmhealth.StatusServing
+		if len(statuses) == 0 {
+			overall = coord.CheckStatus(ctx, "")
+		}
+
 		services := make(map[string]ServiceStatus, len(statuses))
 		for name, s := range statuses {
 			services[name] = ServiceStatus{Status: s.String()}
@@ -132,7 +136,8 @@ func Detailed(coord HealthReporter) func(rw writer.ReadWriter) {
 		}
 
 		if overall != obsmhealth.StatusServing {
-			rw.ResponseWriter().WriteHeader(http.StatusServiceUnavailable)
+			_ = writer.WriteStatus(rw, resp, http.StatusServiceUnavailable) //nolint:errcheck // Best effort
+			return
 		}
 
 		_ = rw.Write(resp) //nolint:errcheck // Best effort

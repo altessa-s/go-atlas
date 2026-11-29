@@ -47,7 +47,7 @@ func PeerCertificate(ctx context.Context) (*x509.Certificate, error) {
 		return nil, ErrNoTLS
 	}
 	chains := tlsInfo.State.VerifiedChains
-	if len(chains) == 0 || len(chains[0]) == 0 {
+	if len(chains) == 0 || len(chains[0]) == 0 || chains[0][0] == nil {
 		return nil, ErrNoVerifiedCert
 	}
 	return chains[0][0], nil
@@ -91,4 +91,21 @@ func AuthFunc(opts ...coremtls.Option) (auth.AuthFunc, error) {
 		}
 		return principal, nil
 	}, nil
+}
+
+// PeerCredential is the token extractor of a server that authenticates calls by their client certificate alone. The
+// auth interceptor wants a credential before it runs the auth function; PeerCredential supplies the serial number of
+// the verified peer certificate to satisfy that requirement. Serial numbers are unique only within an issuing CA.
+// Pair PeerCredential with [AuthFunc], which authenticates the peer from the certificate on the connection.
+// A missing verified client certificate or serial number yields codes.Unauthenticated before the auth function runs.
+//
+//	grpcauth.ServerInterceptor(grpcauth.WithTokenExtractor(mtls.PeerCredential()), grpcauth.WithAuthFn(authFn))
+func PeerCredential() auth.TokenExtractor {
+	return auth.TokenExtractorFunc(func(ctx context.Context) (string, error) {
+		cert, err := PeerCertificate(ctx)
+		if err != nil || cert.SerialNumber == nil {
+			return "", status.Error(codes.Unauthenticated, "unauthenticated")
+		}
+		return cert.SerialNumber.String(), nil
+	})
 }

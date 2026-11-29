@@ -38,7 +38,8 @@ var (
 
 	// HealthPathPattern matches the health, readiness, and liveness probe
 	// paths at the root or directly under [DefaultInternalPrefix]
-	// (/healthz, /internal/readyz).
+	// (/healthz, /internal/readyz). It deliberately excludes /healthz/details
+	// so that route goes through the normal middleware.
 	HealthPathPattern = healthPathPattern(DefaultInternalPrefix)
 
 	// MetricsPathPattern matches the Prometheus /metrics endpoint, with or

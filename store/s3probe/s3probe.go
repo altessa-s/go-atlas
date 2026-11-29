@@ -142,8 +142,10 @@ func bucketURL(req Request) (string, error) {
 	switch {
 	case req.AccessKey == "" || req.SecretKey == "":
 		return "", fmt.Errorf("%w: access keys are required", ErrInvalidRequest)
-	case req.Bucket == "" || strings.ContainsAny(req.Bucket, "/?#"):
+	case req.Bucket == "":
 		return "", fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
+	case req.Bucket == "." || req.Bucket == ".." || strings.ContainsAny(req.Bucket, `/\%?#`):
+		return "", fmt.Errorf("%w: bucket name must be a single path segment", ErrInvalidRequest)
 	}
 
 	u, err := url.Parse(req.Endpoint)
@@ -153,5 +155,5 @@ func bucketURL(req Request) (string, error) {
 
 	u.RawQuery, u.Fragment = "", ""
 
-	return u.JoinPath(req.Bucket).String(), nil
+	return u.JoinPath(url.PathEscape(req.Bucket)).String(), nil
 }
