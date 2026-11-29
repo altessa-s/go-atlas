@@ -18,7 +18,7 @@ sched, err := factory.New(cfg.Scheduler).
 ```
 
 The builder maps every `schedulerconfig.Config` field to a scheduler option, including `instanceID` → `scheduler.WithInstanceID` (empty keeps the
-per-process random ID).
+per-process random ID) and `heartbeatInterval` → `scheduler.WithHeartbeatInterval` (default 5s; the instance record expires after three intervals).
 
 Register a custom backend name with `UseStorage`. Before standalone validation or config loading, call
 `cfg.Storage.SetRegisteredTypes(b.RegisteredStorageTypes())`.
