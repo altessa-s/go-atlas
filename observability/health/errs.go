@@ -41,6 +41,11 @@ var (
 	// status is anything but [StatusServing].
 	ErrNotServing = errors.New("health: not serving")
 
+	// ErrCheckModeConflict is returned by [Coordinator.RegisterHealthChecks]
+	// when both [WithCheckInterval] and [WithScheduler] are configured: the
+	// periodic check is driven either by the internal loop or by a scheduler.
+	ErrCheckModeConflict = errors.New("health: check interval and scheduler are mutually exclusive")
+
 	// ErrSchedulerManaged is returned by [Coordinator.RunHealthCheckCycle] when
 	// the cycle is managed by a scheduler via [Coordinator.RegisterHealthCheckSchedulerFunc].
 	// Direct calls are not allowed in this mode.

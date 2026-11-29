@@ -147,6 +147,14 @@ type Metrics interface {
 //	    return err
 //	}
 //
+// Or let the coordinator drive the cycle itself, without a scheduler:
+//
+//	coordinator := health.New(health.WithCheckInterval(5 * time.Second))
+//	if err := coordinator.RegisterHealthChecks(ctx); err != nil {
+//	    return err
+//	}
+//	defer coordinator.Close()
+//
 // Or register the health check callback directly with go-horai:
 //
 //	sched.Register(ctx, schedtask.Config{
@@ -193,6 +201,7 @@ func New(opts ...Option) *Coordinator {
 	c.checks = checkScheduler{
 		scheduler:     o.scheduler,
 		checkSchedule: o.checkSchedule,
+		checkInterval: o.checkInterval,
 		logger:        o.logger,
 		metrics:       newHealthMetrics(o.meter),
 		statuses:      &c.statuses,
@@ -213,6 +222,7 @@ func New(opts ...Option) *Coordinator {
 func (c *Coordinator) Close() {
 	c.closeOnce.Do(func() {
 		c.checks.closed.Store(true)
+		c.checks.stopInterval()
 		c.SetOverallStatus(StatusNotServing)
 		c.watchers.close()
 	})

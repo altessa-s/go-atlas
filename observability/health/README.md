@@ -34,6 +34,7 @@ identity-checked removal callback using `BindRemoval`. Implement `ScopedReporter
 - Sharded watcher channels for low lock contention
 - Concurrent health check limiting
 - Scheduler integration via `WithScheduler` / `WithCheckSchedule`
+- Built-in check loop via `WithCheckInterval`
 
 Each registration has its own identity. Removing a service during a check excludes it from overall health; replacing it makes that check report
 not serving until the replacement is checked on a later call. `ListStatuses` omits removed services and reports `StatusNotServing` for replaced
@@ -63,6 +64,25 @@ Repeated successful registration is a no-op. The factory performs this registrat
 
 ```go
 coordinator := health.New(health.WithScheduler(sched), health.WithCheckSchedule("@every 5s"))
+defer coordinator.Close()
+if err := coordinator.RegisterHealthChecks(ctx); err != nil {
+    return err
+}
+```
+
+## Built-in check loop
+
+Services without a scheduler can let the coordinator drive the cycle: `WithCheckInterval(d)` makes `RegisterHealthChecks(ctx)` start one managed
+goroutine that runs `RunHealthCheckCycle` at once and then every `d`, so watchers receive status changes without a caller-owned loop. The goroutine
+survives a failed cycle, keeps the values of the registration context but not its cancellation, and stops, with in-flight work canceled, when
+`Close` is called. Repeated registration is a no-op; registration after `Close` returns `ErrCoordinatorShutdown`. A non-positive interval is ignored.
+
+The interval and `WithScheduler` are mutually exclusive: `RegisterHealthChecks` returns `ErrCheckModeConflict` when both are set. Manual
+`RunHealthCheckCycle` calls stay allowed beside the loop and never overlap a running cycle. Taking the callback with
+`RegisterHealthCheckSchedulerFunc` while the loop runs hands the cycle to the scheduler: the loop logs a warning and exits.
+
+```go
+coordinator := health.New(health.WithCheckInterval(5 * time.Second))
 defer coordinator.Close()
 if err := coordinator.RegisterHealthChecks(ctx); err != nil {
     return err

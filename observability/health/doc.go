@@ -36,6 +36,8 @@
 //   - Reactive Subscriptions: [Coordinator.Subscribe] delivers [ServingStatus] changes.
 //   - Scheduler Integration: [WithScheduler] and [WithCheckSchedule] configure polling;
 //     [Coordinator.RegisterHealthChecks] installs it and reports registration errors.
+//   - Built-in Interval: [WithCheckInterval] makes the coordinator run the check cycle on its own
+//     ticker, stopped by [Coordinator.Close]; it excludes [WithScheduler] ([ErrCheckModeConflict]).
 //   - Concurrency Safe: all methods on [Coordinator] are safe for concurrent use.
 //
 // # Usage

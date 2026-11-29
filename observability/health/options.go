@@ -60,5 +60,9 @@ type options struct {
 	scheduler     schedtask.Registrar `optgen:"notnil"`
 	checkSchedule string
 
+	// checkInterval runs the check cycle on an internal ticker; mutually
+	// exclusive with scheduler.
+	checkInterval time.Duration `optval:"positive"`
+
 	meter metrics.Meter `optgen:"notnil"`
 }
