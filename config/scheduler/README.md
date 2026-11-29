@@ -31,7 +31,7 @@ validation.Field(&c.Schedule, validation.Required, schedulerconfig.ScheduleRule)
 | `StorageMongoConfig`      | Contains MongoDB-specific settings for the scheduler storage.                           |
 | `StorageRedisConfig`      | Contains Redis-specific settings for the scheduler storage.                             |
 | `StorageMemoryConfig`     | Contains in-memory storage settings for the scheduler.                                  |
-| `StorageSQLConfig`        | Contains SQL-specific settings for the scheduler storage (go-horai/storage/sqldb).      |
+| `StorageSQLConfig`        | Contains SQL-specific settings for the scheduler storage: dialect, tasks, history and instances tables. |
 | `StorageConfig`           | Configures the scheduler storage backend.                                               |
 | `HistoryStorageType`      | Defines the backend of a history storage kept apart from the task state.                |
 | `HistoryClickHouseConfig` | Contains ClickHouse settings for the history storage (go-horai/storage/clickhouse).     |
