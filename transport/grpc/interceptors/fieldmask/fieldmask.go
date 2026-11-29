@@ -7,6 +7,7 @@ package fieldmask
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 
 	"github.com/altessa-s/go-aip/fieldmask/extract"
@@ -57,6 +58,8 @@ type interceptor struct {
 	builtinRead extract.ReadFunc
 	// updates applies the update_mask of Update requests.
 	updates *updatemask.Normalizer
+	// resources caches the resource descriptor of each read method for WithResourceReadMask.
+	resources sync.Map
 }
 
 // builtinReadExtractor invokes the cached reflection-based read extractor.
@@ -127,7 +130,7 @@ func (i *interceptor) DrivenInterceptor(ctx context.Context) (driver.Driver, con
 func ServerInterceptor(opt ...Option) interceptors.ServerInterceptor {
 	opts := newOptions(opt...)
 
-	_, builtinRead := newBuiltinExtractors(extractOptions(opts), opts.metadataReadMaskHeader)
+	_, builtinRead := newBuiltinExtractors(extractOptions(opts), opts)
 
 	ic := &interceptor{
 		BaseInterceptor: interceptors.NewBaseInterceptorWithFilter(
@@ -383,6 +386,11 @@ func (ri *requestInterceptor) captureReadMask(ctx context.Context, req proto.Mes
 		if err != nil {
 			return ri.rejectReadMask(ctx)
 		}
+		if ri.opts.resourceReadMask {
+			if err := validateResourcePaths(ri.readResource(ri.meta.FullyMethodName), mask.GetPaths()); err != nil {
+				return ri.rejectReadMask(ctx)
+			}
+		}
 		snap.mask, _ = proto.Clone(mask).(*fieldmaskpb.FieldMask)
 		snap.parsed = parsed
 	} else {
@@ -426,7 +434,13 @@ func (ri *requestInterceptor) filterResponse(ctx context.Context, resp proto.Mes
 	}
 	// A path the response schema does not hold is the client's error
 	// (AIP-161); the response is not sent half-filtered.
-	if filterErr := msk.Filter(resp); filterErr != nil {
+	var filterErr error
+	if ri.opts.resourceReadMask {
+		filterErr = ri.filterResources(resp, msk, rawMask.GetPaths())
+	} else {
+		filterErr = msk.Filter(resp)
+	}
+	if filterErr != nil {
 		return ri.rejectReadMask(ctx)
 	}
 
@@ -440,7 +454,7 @@ func (ri *requestInterceptor) filterResponse(ctx context.Context, resp proto.Mes
 const invalidFieldMaskReason = "INVALID_FIELD_MASK"
 
 var invalidReadMaskStatus = func() *status.Status {
-	st := status.New(codes.InvalidArgument, "Invalid read field mask")
+	st := status.New(codes.InvalidArgument, invalidReadMaskMessage)
 	detailed, err := st.WithDetails(&errdetails.ErrorInfo{Reason: invalidFieldMaskReason})
 	if err != nil {
 		return st
@@ -449,9 +463,16 @@ var invalidReadMaskStatus = func() *status.Status {
 }()
 
 func (ri *requestInterceptor) rejectReadMask(ctx context.Context) error {
+	if st := ri.opts.readMaskErrorStatus; st != nil && st.Code() != codes.OK {
+		ri.LogDebug(ctx, "fieldmask read_mask rejected", ri.meta.Method())
+		return st.Err()
+	}
 	ri.LogDebug(ctx, "fieldmask read_mask rejected", ri.meta.Method(),
 		slog.String("grpc.error_reason", invalidFieldMaskReason),
 	)
+	if ri.opts.resourceReadMask {
+		return ri.resourceMaskError()
+	}
 	return invalidReadMaskStatus.Err()
 }
 

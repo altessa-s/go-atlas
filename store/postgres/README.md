@@ -155,8 +155,10 @@ Go error type and validated SQLSTATE. The returned error supports `SQLState() st
 | Query or context cancellation     | `Canceled`                               |                         |
 | Server statement timeout          | `StatementTimeout`, `Timeout`             |                         |
 | Client context deadline           | `Timeout`                                |                         |
-| Connection failure                | `ConnectionBeforeSend`, `ConnectionLost`  | `ErrUnavailable`       |
-| Network timeout                   | `Timeout` and the connection failure kind | `ErrUnavailable`      |
+| Connection failure                | `ConnectionBeforeSend`, `ConnectionLost`  | `ErrUnavailable`        |
+| Lock acquisition failure          | `LockTimeout`                             |                         |
+| Closed connection pool            | `PoolClosed`                              |                         |
+| Network timeout                   | `Timeout` and the connection failure kind | `ErrUnavailable`        |
 
 Diagnostics also preserve existing matches to core error classes, `context.Canceled`, `context.DeadlineExceeded`, `sql.ErrNoRows`,
 `sql.ErrConnDone`, `sql.ErrTxDone`, and `driver.ErrBadConn`. A server statement timeout matches `Timeout` without implying a client deadline.
@@ -168,6 +170,12 @@ whole-transaction replay. An ambiguous connection failure can represent a commit
 SQLSTATE 57014. `ClassifyContext(ctx, err)` classifies this code as `Timeout` for a deadline, `Canceled` for cancellation, and `StatementTimeout` for
 an active or nil context. `Classify(err)` uses English server messages for 57014 and returns `Unknown` for unrecognized text. A diagnostic with
 unrecognized 57014 text matches `Canceled` for callers checking the SQLSTATE class.
+
+A lock acquisition failure under `lock_timeout` or `NOWAIT` (SQLSTATE 55P03) is `LockTimeout`. An explicit transaction enters a failed state.
+Inside `WithSavepoint`, a successful rollback to the savepoint lets the outer transaction continue.
+`RetryableTransaction()` returns false for `LockTimeout`, so automatic transaction retries skip it. Startup failures reported as a pgx
+connection error are `ConnectionBeforeSend`. For example, PostgreSQL can refuse a new session with SQLSTATE 53300 (`too_many_connections`).
+A statement on a closed `*sql.DB` is `PoolClosed`.
 
 ## Migrations
 

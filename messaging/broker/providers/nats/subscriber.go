@@ -35,25 +35,63 @@ const EphemeralInactiveThreshold = 5 * time.Minute
 // Subscribe while it waited for the previous consumer to drain.
 var ErrSubscribeSuperseded = errors.New("subscribe superseded by a later lifecycle transition")
 
+// handlerTracker synchronizes in-flight Consume callbacks with Unsubscribe.
+// mu guards stopped and every wg.Add(1), establishing a happens-before edge
+// from all Add calls to wg.Wait even when the NATS connection closes and
+// ConsumeContext.Closed reports closed while a callback is still running.
+type handlerTracker struct {
+	mu      sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
+}
+
+// enter registers an in-flight callback. It returns false once wait has stopped
+// the tracker so late callbacks on a closed connection do not run after
+// Unsubscribe returns.
+func (t *handlerTracker) enter() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return false
+	}
+	t.wg.Add(1)
+	return true
+}
+
+// leave marks a registered callback as finished.
+func (t *handlerTracker) leave() {
+	t.wg.Done()
+}
+
+// wait prevents further callbacks from entering and blocks until every
+// registered callback has returned.
+func (t *handlerTracker) wait() {
+	t.mu.Lock()
+	t.stopped = true
+	t.mu.Unlock()
+	t.wg.Wait()
+}
+
 // streamSubscriber implements broker.Subscriber for NATS JetStream.
 type streamSubscriber struct {
+	// Immutable after construction (set only by newStreamSubscriber and SubscriberWith* factories).
 	consumerConfig *jetstream.ConsumerConfig
 	consumerName   string
 	js             jetstream.JetStream
 	opts           []jetstream.PullConsumeOpt
-	handlersWg     sync.WaitGroup
 	provider       *NATS
 	metrics        *subscriberMetrics
 	drainTimeout   time.Duration // grace for buffered handlers on Unsubscribe; <= 0 = none
 
 	// mu guards the lifecycle fields below, which Subscribe writes and
-	// Unsubscribe/Closed read from potentially different goroutines.
+	// Unsubscribe/Closed/ActiveConsumerName read from potentially different goroutines.
+	mu               sync.Mutex
 	generation       uint64
 	draining         chan struct{}
-	mu               sync.Mutex
 	consumeContext   jetstream.ConsumeContext // Manages the lifecycle of the NATS Consume operation.
 	activeConsumer   string                   // Server-side name of the consumer being consumed.
 	handlerCtxCancel context.CancelFunc
+	handlers         *handlerTracker
 }
 
 func newStreamSubscriber(natsProvider *NATS, opt []jetstream.PullConsumeOpt) *streamSubscriber {
@@ -152,13 +190,13 @@ func (ss *streamSubscriber) beginTransition() bool {
 			return false
 		}
 	}
-	previous, cancel := ss.consumeContext, ss.handlerCtxCancel
-	ss.consumeContext, ss.handlerCtxCancel, ss.activeConsumer = nil, nil, ""
+	previous, cancel, handlers := ss.consumeContext, ss.handlerCtxCancel, ss.handlers
+	ss.consumeContext, ss.handlerCtxCancel, ss.activeConsumer, ss.handlers = nil, nil, "", nil
 	if previous != nil {
 		done := make(chan struct{})
 		ss.draining = done
 		ss.mu.Unlock()
-		ss.stopConsume(previous, cancel)
+		ss.stopConsume(previous, cancel, handlers)
 		ss.mu.Lock()
 		ss.draining = nil
 		close(done)
@@ -170,7 +208,7 @@ func (ss *streamSubscriber) beginTransition() bool {
 
 // stopConsume drains consumeContext and returns once it has closed and every
 // handler has returned.
-func (ss *streamSubscriber) stopConsume(consumeContext jetstream.ConsumeContext, cancel context.CancelFunc) {
+func (ss *streamSubscriber) stopConsume(consumeContext jetstream.ConsumeContext, cancel context.CancelFunc, handlers *handlerTracker) {
 	// Drain unsubscribes from the stream and cancels subscription.
 	// All messages that are already in the buffer will be processed in callback function.
 	consumeContext.Drain() // Drain ensures graceful shutdown.
@@ -192,12 +230,14 @@ func (ss *streamSubscriber) stopConsume(consumeContext jetstream.ConsumeContext,
 	if cancel != nil {
 		cancel()
 	}
-	// Buffered callbacks join handlersWg only when they start, so first wait
+	// Buffered callbacks enter the tracker only when they start, so first wait
 	// for the consume context to close (after the last callback returned); the
-	// WaitGroup still covers a callback in flight when the connection closes
-	// and Closed() reports closed immediately.
+	// tracker still covers a callback in flight when the connection closes and
+	// Closed() reports closed immediately.
 	<-consumeContext.Closed()
-	ss.handlersWg.Wait()
+	if handlers != nil {
+		handlers.wait()
+	}
 }
 
 // Subscribe creates a JetStream consumer and starts consuming messages for the handler's topic.
@@ -257,7 +297,15 @@ func (ss *streamSubscriber) Subscribe(ctx context.Context, handler broker.Subscr
 	failures := ss.metrics.processingErrors.WithLabels(subjectLabels)
 	onFail := failures.Inc
 
+	// All bindings captured by the Consume callback are immutable locals for this
+	// subscription; no streamSubscriber fields are read or written from the callback.
+	handlers := &handlerTracker{}
 	consumeContext, err := consumer.Consume(func(jsMsg jetstream.Msg) {
+		if !handlers.enter() {
+			return
+		}
+		defer handlers.leave()
+
 		metaData := messageMetadata(jsMsg.Headers())
 
 		// Prepare message options, including the Acker and AckTimeout.
@@ -266,9 +314,6 @@ func (ss *streamSubscriber) Subscribe(ctx context.Context, handler broker.Subscr
 		msgOpts = append(msgOpts, msg.WithAcker(acker))
 		msgOpts = slices.AppendIf(msgOpts, ackWait > 0, msg.WithAckTimeout(ackWait))
 
-		// Inline defers instead of IIFE to avoid closure allocation per message.
-		ss.handlersWg.Add(1)
-		defer ss.handlersWg.Done()
 		// A panicking handler counts as a processing failure; markFailed
 		// dedupes it against a Nak/Term issued before the panic.
 		defer panics.Handle(handlerCtx, func(context.Context, any) { acker.markFailed() })
@@ -282,7 +327,7 @@ func (ss *streamSubscriber) Subscribe(ctx context.Context, handler broker.Subscr
 		return coreerrs.Wrapf(err, "failed to start consuming from consumer on stream '%s'", streamName)
 	}
 
-	ss.consumeContext, ss.handlerCtxCancel = consumeContext, handlerCtxCancel
+	ss.consumeContext, ss.handlerCtxCancel, ss.handlers = consumeContext, handlerCtxCancel, handlers
 	ss.activeConsumer = consumer.CachedInfo().Name
 
 	return nil

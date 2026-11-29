@@ -14,6 +14,7 @@ package's options; this adapter adds the `grpc` transport label and maps failure
 |---------------------------|--------------------------------------------------------------------------------------------------|
 | `AuthFunc(opts…)`         | `(auth.AuthFunc, error)`; `opts` are `auth/mtls` options. Errors with `coremtls.ErrNoTrustDomainPolicy` without a trust decision. Unauthenticated peer / rejected cert → `Unauthenticated`; required-audit failure → `Internal`. |
 | `PeerCertificate(ctx)`    | Verified leaf client certificate from the context (verified chain, not unverified peer certs).    |
+| `PeerCredential()`        | `auth.TokenExtractor` for certificate-only authentication: the verified peer certificate stands in for the bearer token the auth interceptor asks for; a call without one → `Unauthenticated`. |
 
 Errors from `PeerCertificate`: `ErrNoPeer`, `ErrNoTLS`, `ErrNoVerifiedCert` (`errors.Is`).
 
@@ -45,8 +46,9 @@ The options must make the trust decision — `coremtls.WithTrustDomains(domains�
 (`WithValidator`) never count as one: without the decision `AuthFunc` returns an error wrapping `coremtls.ErrNoTrustDomainPolicy` (match with
 `errors.Is`), so the service fails at startup instead of answering `Unauthenticated` at runtime.
 
-The server interceptor requires a bearer token before calling `authFn` when `WithConnectionAuth()` is omitted. Configure TLS separately to require
-and verify client certificates. See
+`WithConnectionAuth()` authenticates with `MethodCertificate` and skips token extraction. To use the certificate serial number as the credential in
+token mode, set `WithTokenExtractor(mtls.PeerCredential())` and omit `WithConnectionAuth()`. The default token extractor requires a bearer token.
+Configure TLS to require and verify client certificates for either certificate-based setup. See
 [`go-tlsutils`](https://github.com/altessa-s/go-tlsutils/tree/develop).
 
 ## See also

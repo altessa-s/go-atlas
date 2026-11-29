@@ -26,10 +26,12 @@ func TestApplySpanStartOptions(t *testing.T) {
 		WithSpanKind(SpanKindServer),
 		WithAttributes(String("key", "val")),
 		WithStartTimestamp(now),
+		WithSampledParent(),
 	)
 	require.Equal(t, SpanKindServer, cfg.Kind())
 	require.Len(t, cfg.Attributes(), 1)
 	require.True(t, cfg.Timestamp().Equal(now))
+	require.True(t, cfg.SampledParent())
 }
 
 func TestApplySpanEndOptions(t *testing.T) {
@@ -72,6 +74,7 @@ func TestApplyOptions_ZeroValues(t *testing.T) {
 	require.True(t, start.Timestamp().IsZero())
 	require.Nil(t, start.Attributes())
 	require.Nil(t, start.Links())
+	require.False(t, start.SampledParent())
 
 	require.True(t, ApplySpanEndOptions().Timestamp().IsZero())
 

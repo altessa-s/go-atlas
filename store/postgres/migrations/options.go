@@ -38,4 +38,11 @@ type options struct {
 	lockID int64 `optgen:"default=DefaultLockID"`
 	// WithLockTimeout bounds connection checkout, identity verification and advisory lock acquisition.
 	lockTimeout time.Duration `optval:"positive" optgen:"default=DefaultLockTimeout"`
+	// WithMigrationLockTimeout limits each lock acquisition inside a migration transaction. Positive durations are truncated to whole
+	// milliseconds and clamped to the range from 1 to 2,147,483,647 milliseconds. Nonpositive durations are ignored.
+	// Without a positive option the session setting applies.
+	migrationLockTimeout time.Duration `optval:"positive"`
+	// WithCreateSchema creates the schema of a schema-qualified version table, under the advisory lock, when it does not exist.
+	// Run and Down need it before goose can create the table; Status never creates it.
+	createSchema bool
 }

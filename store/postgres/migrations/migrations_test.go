@@ -9,9 +9,11 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -112,6 +114,39 @@ func TestCheckoutDeadline(t *testing.T) { //nolint:paralleltest // replaces the 
 	require.NoError(t, ctx.Err(), "lock budget expires before caller context")
 }
 
+type checkoutDeadline struct {
+	driver.Connector
+	at time.Time
+}
+
+func (c *checkoutDeadline) Connect(ctx context.Context) (driver.Conn, error) {
+	c.at, _ = ctx.Deadline()
+	return nil, context.Canceled
+}
+
+func TestMigrationBudgetAtCheckout(t *testing.T) {
+	t.Parallel()
+	const migrationBudget = 2 * time.Minute
+	for _, callerBudget := range []time.Duration{migrationBudget, time.Minute} {
+		t.Run(callerBudget.String(), func(t *testing.T) {
+			t.Parallel()
+			var registry Registry
+			require.NoError(t, registry.Register(1, "probe", noop, nil))
+			connector := new(checkoutDeadline)
+			db := sql.OpenDB(connector)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+
+			caller, cancelCaller := context.WithTimeout(t.Context(), callerBudget)
+			defer cancelCaller()
+			ctx, cancel := context.WithTimeout(caller, migrationBudget)
+			defer cancel()
+			want, _ := caller.Deadline()
+			require.ErrorIs(t, Run(ctx, db, WithRegistry(&registry), WithLockTimeout(migrationBudget)), context.Canceled)
+			require.Equal(t, want, connector.at)
+		})
+	}
+}
+
 func TestLedgerSnapshot(t *testing.T) {
 	t.Parallel()
 	db, fake := testhelpers.NewFakeSQL(t, func(string, []any) testhelpers.FakeSQLReply {
@@ -199,12 +234,17 @@ func TestOptionFieldDocumentation(t *testing.T) {
 
 func TestStepPanicReleasesTransaction(t *testing.T) {
 	t.Parallel()
-	db, fake := testhelpers.NewFakeSQL(t, nil)
-	tx, err := db.BeginTx(t.Context(), nil)
-	require.NoError(t, err)
-	step := transactionalStep(func(context.Context, *sql.Tx) error { panic("step panic") })
-	require.PanicsWithValue(t, "step panic", func() { _ = step.RunTx(t.Context(), tx) })
-	require.Equal(t, 1, fake.Rollbacks())
+	for _, timeout := range []time.Duration{0, time.Second} {
+		t.Run(timeout.String(), func(t *testing.T) {
+			t.Parallel()
+			db, fake := testhelpers.NewFakeSQL(t, nil)
+			tx, err := db.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			step := transactionalStep(func(context.Context, *sql.Tx) error { panic("step panic") }, timeout)
+			require.PanicsWithValue(t, "step panic", func() { _ = step.RunTx(t.Context(), tx) })
+			require.Equal(t, 1, fake.Rollbacks())
+		})
+	}
 }
 
 type blockedLock struct{ driver.Conn }
@@ -255,4 +295,130 @@ func TestInjectedRegistryOperations(t *testing.T) {
 			require.NoError(t, tc.call(ctx, db, WithRegistry(new(Registry))))
 		})
 	}
+}
+
+func TestStepLockTimeout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		timeout time.Duration
+		want    []any
+	}{
+		{0, nil}, {-time.Second, nil}, {5 * time.Second, []any{"5000ms"}}, {time.Microsecond, []any{"1ms"}},
+		{time.Duration(math.MaxInt64), []any{"2147483647ms"}},
+	} {
+		t.Run(tc.timeout.String(), func(t *testing.T) {
+			t.Parallel()
+			db, fake := testhelpers.NewFakeSQL(t, nil)
+			tx, err := db.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			var ran bool
+			step := transactionalStep(func(ctx context.Context, tx *sql.Tx) error {
+				ran = true
+				_, err := tx.ExecContext(ctx, "CREATE TABLE items (id int)")
+				return err
+			}, tc.timeout)
+			require.NoError(t, step.RunTx(t.Context(), tx))
+			require.True(t, ran)
+			calls := fake.Calls()
+			if tc.want == nil {
+				require.Len(t, calls, 1)
+				return
+			}
+			require.Len(t, calls, 2)
+			require.Contains(t, calls[0].Query, "set_config('lock_timeout', $1, true)")
+			require.Equal(t, tc.want, calls[0].Args)
+			require.True(t, calls[0].InTx, "the timeout is local to the migration transaction")
+			require.Equal(t, "CREATE TABLE items (id int)", calls[1].Query)
+		})
+	}
+
+	db, _ := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+		return testhelpers.FakeSQLReply{Err: errors.New("refused")}
+	})
+	tx, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	step := transactionalStep(func(context.Context, *sql.Tx) error { t.Fatal("step ran without its lock timeout"); return nil }, time.Second)
+	require.ErrorContains(t, step.RunTx(t.Context(), tx), "refused")
+}
+
+func TestCreateSchema(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		table  string
+		exists bool
+		want   []string
+	}{
+		{"ledger", false, nil},
+		{"app.ledger", true, []string{"pg_namespace"}},
+		{"app.ledger", false, []string{"pg_namespace", `CREATE SCHEMA "app"`}},
+	} {
+		t.Run(fmt.Sprint(tc.table, tc.exists), func(t *testing.T) {
+			t.Parallel()
+			db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+				if strings.Contains(query, "pg_namespace") {
+					return testhelpers.FakeSQLReply{Columns: []string{"exists"}, Rows: [][]driver.Value{{tc.exists}}}
+				}
+				return testhelpers.FakeSQLReply{}
+			})
+			require.NoError(t, createSchema(t.Context(), db, tc.table))
+			calls := fake.Calls()
+			require.Len(t, calls, len(tc.want))
+			for i, want := range tc.want {
+				require.Contains(t, calls[i].Query, want)
+			}
+			if len(calls) > 0 {
+				require.Equal(t, []any{"app"}, calls[0].Args)
+			}
+		})
+	}
+}
+
+func TestCreateSchemaErrors(t *testing.T) {
+	t.Parallel()
+	lookupErr := errors.New("catalog unavailable")
+	createErr := &pgconn.PgError{Code: "42501"}
+	duplicateSchema := &pgconn.PgError{Code: "42P06"}
+	uniqueViolation := &pgconn.PgError{Code: "23505"}
+	for _, tc := range []struct {
+		name          string
+		lookupErr     error
+		createErr     error
+		schemaCreated bool
+		wantErr       error
+		wantCalls     int
+	}{
+		{name: "initial lookup fails", lookupErr: lookupErr, wantErr: lookupErr, wantCalls: 1},
+		{name: "DDL denied", createErr: createErr, wantErr: createErr, wantCalls: 2},
+		{name: "competing DDL committed", createErr: duplicateSchema, schemaCreated: true, wantCalls: 3},
+		{name: "competing catalog insert committed", createErr: uniqueViolation, schemaCreated: true, wantCalls: 3},
+		{name: "schema still missing", createErr: uniqueViolation, wantErr: uniqueViolation, wantCalls: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			attemptedCreate := false
+			db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+				if strings.Contains(query, "pg_catalog.pg_namespace") {
+					return testhelpers.FakeSQLReply{
+						Columns: []string{"exists"}, Rows: [][]driver.Value{{attemptedCreate && tc.schemaCreated}}, Err: tc.lookupErr,
+					}
+				}
+				attemptedCreate = true
+				return testhelpers.FakeSQLReply{Err: tc.createErr}
+			})
+			require.ErrorIs(t, createSchema(t.Context(), db, "app.ledger"), tc.wantErr)
+			require.Len(t, fake.Calls(), tc.wantCalls)
+		})
+	}
+}
+
+func TestMigrationOptions(t *testing.T) {
+	t.Parallel()
+	defaults := newOptions(WithMigrationLockTimeout(0), WithMigrationLockTimeout(-time.Second))
+	require.Zero(t, defaults.migrationLockTimeout)
+	require.False(t, defaults.createSchema)
+
+	opts := newOptions(WithMigrationLockTimeout(time.Second), WithMigrationLockTimeout(0),
+		WithMigrationLockTimeout(-time.Second), WithCreateSchema())
+	require.Equal(t, time.Second, opts.migrationLockTimeout)
+	require.True(t, opts.createSchema)
 }

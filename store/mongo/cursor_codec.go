@@ -54,7 +54,7 @@ func (codec unsignedCursorCodec) issue(_ context.Context, o *listCursorOptions, 
 	if err != nil {
 		return "", err
 	}
-	return codec.encode(c), nil
+	return codec.encode(c)
 }
 
 func (signedCursorCodec) issue(_ context.Context, o *listCursorOptions, id string, sortValue any, collection string) (string, error) {
@@ -211,9 +211,31 @@ func storeCursor(
 	return key, nil
 }
 
-func (unsignedCursorCodec) encode(c *Cursor) string {
+// checkCursorTokenLength enforces [MaxCursorTokenLength] using the exact byte
+// length of the wire token so encoders and decoders share one bound.
+func checkCursorTokenLength(token string, sentinel error) error {
+	if len(token) > MaxCursorTokenLength {
+		return coreerrs.Wrapf(sentinel, "token longer than %d bytes", MaxCursorTokenLength)
+	}
+	return nil
+}
+
+func validateCursorID(id string) error {
+	if id == "" {
+		return coreerrs.Wrap(ErrInvalidCursor, "cursor_id is required")
+	}
+	if !isValidCursorId(id) {
+		return coreerrs.Wrap(ErrInvalidCursor, "invalid cursor: cursor_id must be a MongoDB ObjectID (24 hex characters)")
+	}
+	return nil
+}
+
+func (unsignedCursorCodec) encode(c *Cursor) (string, error) {
 	if c == nil {
-		return ""
+		return "", coreerrs.Wrap(ErrInvalidCursor, "nil cursor")
+	}
+	if err := validateCursorID(c.CursorId); err != nil {
+		return "", err
 	}
 
 	// JSON encode using anonymous struct to avoid infinite recursion
@@ -221,20 +243,22 @@ func (unsignedCursorCodec) encode(c *Cursor) string {
 	type cursorAlias Cursor
 	jsonBytes, err := json.Marshal((*cursorAlias)(c))
 	if err != nil {
-		// Defensive: should never happen with a simple struct, but don't crash the process.
-		return ""
+		return "", coreerrs.WrapOperation(err, "marshal cursor")
 	}
 
-	// Base64 encode
-	return base64.URLEncoding.EncodeToString(jsonBytes)
+	encoded := base64.URLEncoding.EncodeToString(jsonBytes)
+	if err := checkCursorTokenLength(encoded, ErrCursorTooLarge); err != nil {
+		return "", err
+	}
+	return encoded, nil
 }
 
 func (unsignedCursorCodec) decode(encoded string) (*Cursor, error) {
 	if encoded == "" {
 		return nil, coreerrs.Wrap(ErrInvalidCursor, "empty string")
 	}
-	if len(encoded) > MaxCursorTokenLength {
-		return nil, coreerrs.Wrapf(ErrInvalidCursor, "token longer than %d bytes", MaxCursorTokenLength)
+	if err := checkCursorTokenLength(encoded, ErrInvalidCursor); err != nil {
+		return nil, err
 	}
 
 	// Base64 decode
@@ -250,14 +274,8 @@ func (unsignedCursorCodec) decode(encoded string) (*Cursor, error) {
 		return nil, coreerrs.Wrapf(ErrInvalidCursor, "%v", err)
 	}
 
-	// Validation
-	if c.CursorId == "" {
-		return nil, coreerrs.Wrap(ErrInvalidCursor, "cursor_id is required")
-	}
-
-	// Validate cursor ID format
-	if !isValidCursorId(c.CursorId) {
-		return nil, coreerrs.Wrap(ErrInvalidCursor, "invalid cursor: cursor_id must be a MongoDB ObjectID (24 hex characters)")
+	if err = validateCursorID(c.CursorId); err != nil {
+		return nil, err
 	}
 
 	return (*Cursor)(&c), nil
