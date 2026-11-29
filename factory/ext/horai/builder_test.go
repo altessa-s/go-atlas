@@ -80,7 +80,7 @@ func TestBuildSQLStorage(t *testing.T) {
 				ddl++
 			}
 		}
-		require.Equal(t, 2, ddl, "both tables are created")
+		require.Equal(t, 3, ddl, "the tasks, history and instances tables are created")
 	})
 
 	t.Run("ensure_schema_failure", func(t *testing.T) {
