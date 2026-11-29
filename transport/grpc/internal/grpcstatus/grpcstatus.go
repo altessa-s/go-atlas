@@ -24,6 +24,12 @@ const (
 	convertOperation = "convert"
 )
 
+// IsServerFault reports whether the code describes a failure inside the server
+// whose message and details require redaction before reaching the client.
+func IsServerFault(code codes.Code) bool {
+	return code == codes.Internal || code == codes.Unknown || code == codes.DataLoss
+}
+
 // ConvertFunc converts a recognized gRPC status. When matched is false,
 // the interceptor applies its standard conversion for context errors.
 type ConvertFunc func(ctx context.Context, st *status.Status) (err error, matched bool)

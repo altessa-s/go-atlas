@@ -14,7 +14,8 @@ receives the code name, with callback messages and status details discarded.
 A token extractor, auth function, or client authorization callback can return a `*Rejection` to attach an `ErrorInfo` detail. Use public,
 application-defined constants for `Reason` and `Domain`, independent of request data and callback error text. The auth interceptor attaches
 `ErrorInfo` only when `Reason` matches the AIP-193 format (`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`). It includes `Domain` in that detail only when the
-domain is a valid lowercase host name. A code outside `Canceled`..`Unauthenticated` becomes `Unauthenticated`. A nil `*Rejection` is a plain
+domain is a valid lowercase host name. The interceptor logs a warning and returns plain `Internal` for a server-fault rejection code
+(`Internal`, `Unknown`, or `DataLoss`). A code outside `Canceled`..`Unauthenticated` becomes `Unauthenticated`. A nil `*Rejection` is a plain
 `Unauthenticated` refusal.
 
 ```go

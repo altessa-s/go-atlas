@@ -212,6 +212,36 @@ func TestAuthCallbackRejection(t *testing.T) {
 	}
 }
 
+func TestAuthCallbackRejectsServerFaultCodes(t *testing.T) {
+	t.Parallel()
+	for _, code := range []codes.Code{codes.Internal, codes.Unknown, codes.DataLoss} {
+		t.Run(code.String(), func(t *testing.T) {
+			t.Parallel()
+			rejection := &auth.Rejection{Code: code, Reason: "ACCOUNT_SUSPENDED", Domain: "accounts.example.com"}
+			var logs bytes.Buffer
+			authn := auth.ServerUnaryInterceptor(
+				auth.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+				auth.WithTokenExtractor(auth.TokenExtractorFunc(func(context.Context) (string, error) {
+					return "", fmt.Errorf("check account: %w", rejection)
+				})),
+			)
+			_, err := authn(t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/test.Auth/Check"}, func(context.Context, any) (any, error) {
+				t.Fatal("the handler ran after a rejection")
+				return nil, nil
+			})
+
+			for _, st := range []*status.Status{rejection.GRPCStatus(), status.Convert(err)} {
+				require.Equal(t, codes.Internal, st.Code())
+				require.Equal(t, errstatus.MessageInternal, st.Message())
+				require.Empty(t, st.Details())
+			}
+			require.Contains(t, logs.String(), "level=WARN")
+			require.Contains(t, logs.String(), "server-fault rejection code")
+			require.NotContains(t, logs.String(), rejection.Reason)
+		})
+	}
+}
+
 func TestRejectionStatus(t *testing.T) {
 	t.Parallel()
 	var nilRejection *auth.Rejection
