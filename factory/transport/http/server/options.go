@@ -298,7 +298,8 @@ func (b *ServerBuilder) UseHealthReporter(r healthh.HealthReporter) *ServerBuild
 
 // WithHealthDetails enables <internal prefix>/healthz/details on the application listener
 // when built-in handlers and a health reporter are configured. The endpoint runs live
-// health checks and exposes registered service names and statuses.
+// health checks and exposes registered service names and statuses. The probe ignore
+// pattern deliberately excludes this route so normal logging, metrics, and auth apply.
 func (b *ServerBuilder) WithHealthDetails() *ServerBuilder {
 	b.healthDetailsEnabled = true
 	return b
