@@ -377,7 +377,7 @@ permits unverified TLS and plaintext fallback.
 | Idempotency | `config/idempotency`    | [`reliability/idempotency/storages/sqldb`](../reliability/idempotency/storages/sqldb)     | `table`, `purgeInterval`, `purgeBatchSize`                                |
 | Request ID  | `config/requestidstore` | [`reliability/requestidstore/storages/sqldb`](../reliability/requestidstore/storages/sqldb) | `table`, `purgeInterval`, `purgeBatchSize`                              |
 | Retry queue | `config/retryqueue`     | [`reliability/retryqueue/storages/sqldb`](../reliability/retryqueue/storages/sqldb)       | `table`, `resolvedRetention`, `purgeInterval`, `purgeBatchSize`           |
-| Scheduler   | `config/scheduler`      | go-horai `storage/sqldb`                                                                  | `tasksTable`, `historyTable`                                              |
+| Scheduler   | `config/scheduler`      | go-horai `storage/sqldb`                                                                  | `tasksTable`, `historyTable`, `instancesTable` |
 
 The SQL stores share one set of rules:
 
