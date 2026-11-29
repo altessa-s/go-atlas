@@ -2,8 +2,6 @@ github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ
 github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
 github.com/altessa-s/go-atlas-core v0.4.0 h1:cbg4kGyXKOvrjfO5vjaO10AKS1Y+aVoLEJ7TOGVFRis=
 github.com/altessa-s/go-atlas-core v0.4.0/go.mod h1:lDhYlaxQK66YpjRyyZHJUzQsgQkhEhzBZ3SXSaXuHQM=
-github.com/altessa-s/go-horai v0.2.0 h1:4S8MHBC20Dp1Fg8dGa8y66fgLxOXR78ioqvypkhiPk4=
-github.com/altessa-s/go-horai v0.2.0/go.mod h1:VSFVW5hUe/SD0TwA1J//1oLpqk6AnHf0YX61ajbTE7w=
 github.com/altessa-s/go-optgen v0.4.0 h1:evR48aSZms4+SR563SDsxrW6Av5FAS+bvMmwZIM4OVs=
 github.com/altessa-s/go-optgen v0.4.0/go.mod h1:xcBN5YVRSFDaQfDdVcNZV8Ac75TN1IlBWbfcvIWMdgE=
 github.com/altessa-s/go-slogx v0.2.1 h1:jnxWtnssrDVoXq400VNEVOEoXqZzlQAOehNzuuSZcvQ=

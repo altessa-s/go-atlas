@@ -74,14 +74,6 @@ github.com/altessa-s/go-atlas-net v0.4.0 h1:eZQnsSrmINltSx8U0BhKwizTjCitOgY3ch7f
 github.com/altessa-s/go-atlas-net v0.4.0/go.mod h1:wJqY0YfQWMmaX5/B6gSjFzxYFBtiRGuguGClHknF1zI=
 github.com/altessa-s/go-convert v0.1.1 h1:n/C8rK5++YQPL1t+cFzbJqe41E0sYHpxzJLlW0dKjJg=
 github.com/altessa-s/go-convert v0.1.1/go.mod h1:XWvKdsGQ9VRbRyiGPzaZY4/qhx/XHXCMe78JMUk7cts=
-github.com/altessa-s/go-horai v0.2.0 h1:4S8MHBC20Dp1Fg8dGa8y66fgLxOXR78ioqvypkhiPk4=
-github.com/altessa-s/go-horai v0.2.0/go.mod h1:VSFVW5hUe/SD0TwA1J//1oLpqk6AnHf0YX61ajbTE7w=
-github.com/altessa-s/go-horai/storage/clickhouse v0.2.0 h1:oBNxnPETjcQiKiVzmZy4TdPfTPzGPwBbxVJgPslGctE=
-github.com/altessa-s/go-horai/storage/clickhouse v0.2.0/go.mod h1:uFQJKK7NAFoOtbpmTC5gfA3LUg7jGQSisFcdNQXQ2So=
-github.com/altessa-s/go-horai/storage/mongo v0.2.0 h1:FBWhoZNkrKwE33kNh4500KcV6p5GMX5/zc1p10ZHmvs=
-github.com/altessa-s/go-horai/storage/mongo v0.2.0/go.mod h1:WXchQ+gMm3O4U01ZE2Vrn0/bTrYT31YjxlYAUqo3ibY=
-github.com/altessa-s/go-horai/storage/redis v0.2.0 h1:CNny15nO9YBmlhemuw5MgbvUKXMkgob8AWk6jB0oIBc=
-github.com/altessa-s/go-horai/storage/redis v0.2.0/go.mod h1:0KJDNzeYYGH2U5XVUnu7laGVUK0Gk7iECxdGoOolzMY=
 github.com/altessa-s/go-kryptos v0.1.5 h1:uiB2snEOcxqlsVZA/svNxvMWu5vhZ5chncOYgIO5PMk=
 github.com/altessa-s/go-kryptos v0.1.5/go.mod h1:ukKhoTu7HV2ssx7GcbX+HhNBFGlpPqWV1vpbreR8Zw4=
 github.com/altessa-s/go-kryptos/providers/gcp v0.1.5 h1:36QYQoZzWi2jO/b9elRo3tB+vBDAc1rjhrquVaTC8ZI=

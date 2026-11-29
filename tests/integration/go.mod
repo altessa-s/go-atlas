@@ -76,3 +76,11 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261123191846-1e707ab9fbc2 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
+
+replace github.com/altessa-s/go-horai => ../../../go-horai
+
+replace github.com/altessa-s/go-horai/storage/clickhouse => ../../../go-horai/storage/clickhouse
+
+replace github.com/altessa-s/go-horai/storage/mongo => ../../../go-horai/storage/mongo
+
+replace github.com/altessa-s/go-horai/storage/redis => ../../../go-horai/storage/redis
