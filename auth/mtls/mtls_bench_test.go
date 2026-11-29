@@ -62,3 +62,40 @@ func BenchmarkValidators(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkAllowedNames(b *testing.B) {
+	cert := &x509.Certificate{DNSNames: []string{"API.Example.ORG"}}
+	validate, identity, err := mtls.AllowedNames("api.example.org")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("validator", func(b *testing.B) {
+		ctx := b.Context()
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := validate(ctx, cert); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("identity", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := identity(cert); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkStrictEKUValidator(b *testing.B) {
+	cert := &x509.Certificate{ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	validate := mtls.StrictEKUValidator(x509.ExtKeyUsageClientAuth)
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := validate(ctx, cert); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

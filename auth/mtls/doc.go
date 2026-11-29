@@ -47,6 +47,28 @@
 // Names/ExtraNames string attribute. The pin constructors return an error for
 // empty entries. Unsupported DN attributes return [ErrUnsupportedDNAttribute].
 //
+// # Classic PKI
+//
+// Use [AllowedNames] with [WithInsecureAnyTrustDomain] when the TLS trust pool is
+// dedicated to these clients. It uses DNS SANs first and falls back to the Subject
+// Common Name only when no DNS SAN exists (the DNS precedence rule in RFC 6125
+// §6.4.4). It ignores other SAN types and uses ASCII-only case-insensitive
+// equality. Wildcards and non-ASCII names cannot match. The first matching
+// allowlist entry becomes the lowercased principal subject.
+// [DNSNameValidator] uses wildcard-aware hostname verification, and
+// [SubjectValidator] matches a subset of the Subject DN.
+//
+//	validateName, identity, err := mtls.AllowedNames("web.example.org", "worker")
+//	if err != nil {
+//	    return err
+//	}
+//	auth, err := mtls.NewAuthenticator(
+//	    mtls.WithInsecureAnyTrustDomain(),
+//	    mtls.WithValidator(mtls.StrictEKUValidator(x509.ExtKeyUsageClientAuth)),
+//	    mtls.WithValidator(validateName, mtls.ExpiryValidator(nil, 0)),
+//	    mtls.WithIdentity(identity),
+//	)
+//
 // # Usage
 //
 //	auth, err := mtls.NewAuthenticator(

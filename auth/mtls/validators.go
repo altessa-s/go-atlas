@@ -47,7 +47,7 @@ var (
 	// DNS names. Reported by [DNSNameValidator].
 	ErrDNSNameMismatch = errors.New("mtls: client certificate DNS name not allowed")
 	// ErrEKUMissing indicates the certificate does not assert a required extended
-	// key usage. Reported by [EKUValidator].
+	// key usage. Reported by [EKUValidator] and [StrictEKUValidator].
 	ErrEKUMissing = errors.New("mtls: client certificate missing required extended key usage")
 )
 
@@ -388,11 +388,29 @@ func DNSNameValidator(names ...string) (CertValidator, error) {
 // [x509.ExtKeyUsageClientAuth] on a server verifying its clients, or
 // [x509.ExtKeyUsageServerAuth] on a client verifying the server. An empty ekus
 // list is a no-op.
+//
+// Use [StrictEKUValidator] to require explicit usages. The TLS handshake accepts
+// client certificates without an EKU extension or with anyExtendedKeyUsage.
 func EKUValidator(ekus ...x509.ExtKeyUsage) CertValidator {
 	required := slices.Clone(ekus)
 	return func(_ context.Context, cert *x509.Certificate) error {
 		for _, want := range required {
 			if !hasEKU(cert, want) {
+				return ErrEKUMissing
+			}
+		}
+		return nil
+	}
+}
+
+// StrictEKUValidator requires the leaf certificate to explicitly list every
+// given extended key usage. [x509.ExtKeyUsageAny] satisfies only itself.
+// A missing usage returns [ErrEKUMissing]. An empty requirement list is a no-op.
+func StrictEKUValidator(ekus ...x509.ExtKeyUsage) CertValidator {
+	required := slices.Clone(ekus)
+	return func(_ context.Context, cert *x509.Certificate) error {
+		for _, want := range required {
+			if cert == nil || !slices.Contains(cert.ExtKeyUsage, want) {
 				return ErrEKUMissing
 			}
 		}
