@@ -21,6 +21,7 @@ const (
 	defaultSchedulerHistoryRetention          = 168 * time.Hour // 7 days
 	defaultSchedulerReservedHighPrioritySlots = 2
 	defaultSchedulerStaleTaskTimeout          = 30 * time.Minute
+	defaultSchedulerHeartbeatInterval         = 5 * time.Second
 	defaultSchedulerStorageType               = StorageTypeMemory
 	defaultSchedulerMongoTasksCollection      = "scheduler_tasks"
 	defaultSchedulerMongoHistoryCollection    = "scheduler_history"
@@ -36,6 +37,15 @@ const (
 // MaxSchedulerInstanceIDLength bounds [Config.InstanceID]. The ID prefixes
 // every run ID the scheduler persists, so it is kept short.
 const MaxSchedulerInstanceIDLength = 128
+
+// Bounds of [Config.HeartbeatInterval]. Instance records are stored with
+// whole-second timestamps, so the interval is at least one second; the upper
+// bound keeps a crashed instance from lingering as alive for more than a quarter
+// of an hour (its record expires after three intervals).
+const (
+	MinSchedulerHeartbeatInterval = time.Second
+	MaxSchedulerHeartbeatInterval = 5 * time.Minute
+)
 
 // TaskConcurrency configures the concurrency behavior of the scheduler.
 // It embeds the base [Concurrency] and adds scheduler-specific fields.
@@ -388,6 +398,13 @@ type Config struct {
 	// Defaults to 30 minutes if not specified.
 	StaleTaskTimeout time.Duration `yaml:"staleTaskTimeout" default:"30m"`
 
+	// HeartbeatInterval is how often this instance rewrites its status record
+	// (readiness, leadership, executing tasks) in the storage. The record
+	// expires after three intervals, which is how other instances and the
+	// control API stop counting a crashed instance. Between 1s and 5m.
+	// Defaults to 5 seconds if not specified.
+	HeartbeatInterval time.Duration `yaml:"heartbeatInterval" default:"5s"`
+
 	// InstanceID identifies this scheduler instance as the owner of the task
 	// runs it executes. It must be unique among the instances sharing one
 	// storage. Empty (the default) means a random ID per process; a stable value
@@ -416,6 +433,8 @@ func Default() Config {
 		HistoryRetention: defaultSchedulerHistoryRetention,
 		Concurrency:      DefaultTaskConcurrency(),
 		StaleTaskTimeout: defaultSchedulerStaleTaskTimeout,
+
+		HeartbeatInterval: defaultSchedulerHeartbeatInterval,
 	}
 }
 
@@ -428,6 +447,8 @@ func (c *Config) Validate() error {
 		validation.Field(&c.HistoryRetention, validationconfig.PositiveDuration(), validation.Min(time.Second)),
 		validationconfig.NestedField(&c.Concurrency),
 		validation.Field(&c.StaleTaskTimeout, validationconfig.PositiveDuration(), validation.Min(0)),
+		validation.Field(&c.HeartbeatInterval, validationconfig.PositiveDuration(),
+			validation.Min(MinSchedulerHeartbeatInterval), validation.Max(MaxSchedulerHeartbeatInterval)),
 		validation.Field(&c.InstanceID, validation.Length(0, MaxSchedulerInstanceIDLength)),
 		validation.Field(&c.Storage),
 		validation.Field(&c.HistoryStorage),

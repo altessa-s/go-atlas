@@ -38,6 +38,9 @@ validation.Field(&c.Schedule, validation.Required, schedulerconfig.ScheduleRule)
 | `HistoryStorageConfig`    | Moves execution history out of the task storage (`historyStorage`; nil keeps it there). |
 | `Config`                  | Configures the task scheduler service.                                                  |
 
+`heartbeatInterval` (default `5s`, range `1s` to `5m`) sets how often an instance rewrites its status record; the record expires after three
+intervals, so a crashed instance stops counting as alive after three times the value. The builder passes it to the scheduler unchanged.
+
 The `paging` section of the paginated task and history lists is the shared [`config/paging`](../paging) schema (nil = no codec).
 
 See the [config index](../README.md) for the other schema packages.

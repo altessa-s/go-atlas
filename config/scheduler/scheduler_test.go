@@ -163,6 +163,49 @@ func TestScheduler_InstanceID(t *testing.T) {
 	}
 }
 
+func TestScheduler_HeartbeatInterval(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 5*time.Second, schedulerconfig.Default().HeartbeatInterval)
+
+	for _, tc := range []struct {
+		name    string
+		yaml    string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "Omitted", yaml: "scheduler:\n  tickInterval: 1s\n", want: 5 * time.Second},
+		{name: "Set", yaml: "scheduler:\n  heartbeatInterval: 15s\n", want: 15 * time.Second},
+		{name: "MinBound", yaml: "scheduler:\n  heartbeatInterval: 1s\n", want: time.Second},
+		{name: "MaxBound", yaml: "scheduler:\n  heartbeatInterval: 5m\n", want: 5 * time.Minute},
+		{name: "Zero", yaml: "scheduler:\n  heartbeatInterval: 0s\n", wantErr: true},
+		{name: "Negative", yaml: "scheduler:\n  heartbeatInterval: -1s\n", wantErr: true},
+		{name: "TooShort", yaml: "scheduler:\n  heartbeatInterval: 500ms\n", wantErr: true},
+		{name: "TooLong", yaml: "scheduler:\n  heartbeatInterval: 6m\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+
+			type wrapper struct {
+				Scheduler schedulerconfig.Config `yaml:"scheduler"`
+			}
+			cfg := &wrapper{}
+			_, err := loader.New(nil, loader.WithPath(path), loader.WithSkipEnv()).Load(cfg)
+			require.NoError(t, err)
+
+			if tc.wantErr {
+				require.Error(t, cfg.Scheduler.Validate())
+				return
+			}
+			require.Equal(t, tc.want, cfg.Scheduler.HeartbeatInterval)
+			require.NoError(t, cfg.Scheduler.Validate())
+		})
+	}
+}
+
 func TestSchedulerHistoryStorageConfig(t *testing.T) {
 	t.Parallel()
 
