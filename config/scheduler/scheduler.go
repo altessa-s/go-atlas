@@ -30,6 +30,7 @@ const (
 	defaultSchedulerSQLDialect                = SQLDialectPostgres
 	defaultSchedulerSQLTasksTable             = "scheduler_tasks"
 	defaultSchedulerSQLHistoryTable           = "scheduler_history"
+	defaultSchedulerSQLInstancesTable         = "scheduler_instances"
 )
 
 // MaxSchedulerInstanceIDLength bounds [Config.InstanceID]. The ID prefixes
@@ -181,6 +182,10 @@ type StorageSQLConfig struct {
 	// Defaults to "scheduler_history" if not specified.
 	HistoryTable string `yaml:"historyTable" default:"scheduler_history"`
 
+	// InstancesTable is the table name for scheduler instance status, optionally schema-qualified.
+	// Defaults to "scheduler_instances" if not specified.
+	InstancesTable string `yaml:"instancesTable" default:"scheduler_instances"`
+
 	// EnsureSchema makes the factory create the tables and indexes (and upgrade
 	// a tasks table from an earlier release) while building the scheduler, by
 	// calling the storage's idempotent EnsureSchema. Leave it false when the
@@ -191,9 +196,10 @@ type StorageSQLConfig struct {
 // DefaultStorageSQLConfig returns a StorageSQLConfig with default values.
 func DefaultStorageSQLConfig() StorageSQLConfig {
 	return StorageSQLConfig{
-		Dialect:      defaultSchedulerSQLDialect,
-		TasksTable:   defaultSchedulerSQLTasksTable,
-		HistoryTable: defaultSchedulerSQLHistoryTable,
+		Dialect:        defaultSchedulerSQLDialect,
+		TasksTable:     defaultSchedulerSQLTasksTable,
+		HistoryTable:   defaultSchedulerSQLHistoryTable,
+		InstancesTable: defaultSchedulerSQLInstancesTable,
 	}
 }
 
@@ -203,6 +209,7 @@ func (c *StorageSQLConfig) Validate() error {
 		validation.Field(&c.Dialect, validation.Required, ozzo_rules.OneOf(SQLDialectPostgres, SQLDialectMySQL)),
 		validation.Field(&c.TasksTable, validation.Required),
 		validation.Field(&c.HistoryTable, validation.Required),
+		validation.Field(&c.InstancesTable, validation.Required),
 	)
 }
 
