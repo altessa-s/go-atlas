@@ -40,12 +40,16 @@ func TestStreamSubscriber_UnsubscribeDrainsBeforeCancel(t *testing.T) {
 	t.Parallel()
 
 	handlerCtx, cancel := context.WithCancel(t.Context())
-	ss := &streamSubscriber{drainTimeout: 30 * time.Second}
+	handlers := &handlerTracker{}
+	ss := &streamSubscriber{drainTimeout: 30 * time.Second, handlers: handlers}
 
 	var seen error
 	ss.consumeContext = &drainingConsumeContext{closed: make(chan struct{}), callback: func() {
-		ss.handlersWg.Add(1)
-		defer ss.handlersWg.Done()
+		if !handlers.enter() {
+			t.Error("tracker rejected a buffered callback during the drain grace period")
+			return
+		}
+		defer handlers.leave()
 		time.Sleep(50 * time.Millisecond) // the handler is still running when Drain returns
 		seen = handlerCtx.Err()
 	}}
@@ -65,11 +69,15 @@ func TestStreamSubscriber_UnsubscribeGraceIsBounded(t *testing.T) {
 	const grace = 200 * time.Millisecond
 
 	handlerCtx, cancel := context.WithCancel(t.Context())
-	ss := &streamSubscriber{drainTimeout: grace}
+	handlers := &handlerTracker{}
+	ss := &streamSubscriber{drainTimeout: grace, handlers: handlers}
 
 	ss.consumeContext = &drainingConsumeContext{closed: make(chan struct{}), callback: func() {
-		ss.handlersWg.Add(1)
-		defer ss.handlersWg.Done()
+		if !handlers.enter() {
+			t.Error("tracker rejected a buffered callback before the consume context closed")
+			return
+		}
+		defer handlers.leave()
 		<-handlerCtx.Done()
 	}}
 	ss.handlerCtxCancel = cancel
