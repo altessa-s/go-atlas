@@ -36,22 +36,24 @@
 //
 // # Control without a scheduler
 //
-// [SchedulerBuilder.BuildStorage] builds the task and history stores of the same configuration without creating a
-// scheduler, and [SchedulerBuilder.BuildController] adds a go-horai [control.Controller] over the task store. An API
-// process uses them to pause, resume or trigger tasks and to read scheduler status and history, while a worker process
-// builds the scheduler with [SchedulerBuilder.Build] from the same configuration and so addresses the same tables and
-// history backend:
+// [SchedulerBuilder.BuildStores] builds the task and history stores of a configuration without creating a scheduler;
+// [SchedulerBuilder.BuildWith] builds the scheduler over given [Stores] and [NewController] builds a go-horai
+// [control.Controller] over them. [Stores.History] is the historyStorage store, or the task store when that section is
+// absent. A process that runs the scheduler and manages tasks builds the stores once and shares them:
 //
-//	controller, stores, err := factory.New(cfg.Scheduler).
-//	    UseLogger(logger).
-//	    UseSQLDB(db).
-//	    BuildController(ctx)
+//	stores, err := builder.BuildStores(ctx)
 //	if err != nil { ... }
-//	task, err := controller.Pause(ctx, "nightly-report", revision)
+//	sched, err := builder.BuildWith(ctx, stores)
+//	controller, err := factory.NewController(stores, logger)
 //
-// The task store must implement horai.ControlStore (the memory and sqldb storages do); otherwise
-// [SchedulerBuilder.BuildController] fails with an error matching [corefactory.ErrUnsupported]. When the SQL storage
-// sets ensureSchema, the API and worker processes may both create the schema: the DDL is idempotent and serialized.
+// A separate API process builds only the controller with [SchedulerBuilder.BuildController]; the worker process builds
+// the scheduler with [SchedulerBuilder.Build] from the same configuration, so both address the same tables and
+// history backend. The in-process memory storage cannot be shared between processes, so BuildController fails for it
+// with an error matching [corefactory.ErrUnsupported]. No stores are returned on error.
+//
+// The task store must implement horai.ControlStore (the sqldb storage does); otherwise the error matches
+// [corefactory.ErrUnsupported]. When the SQL storage sets ensureSchema, the API and worker processes may both create
+// the schema: it is idempotent and safe to run concurrently.
 //
 // [SchedulerBuilder.UseStorage] accepts custom backend names. For standalone schema
 // validation, pass [SchedulerBuilder.RegisteredStorageTypes] results to SetRegisteredTypes.
