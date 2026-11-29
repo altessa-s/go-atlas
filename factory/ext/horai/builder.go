@@ -66,28 +66,64 @@ func New(cfg *schedulerconfig.Config) *SchedulerBuilder {
 	}
 }
 
-// Build assembles the scheduler. Errors from fluent methods are accumulated
-// and reported here via [errors.Join]. The caller starts and stops it.
-func (b *SchedulerBuilder) Build(ctx context.Context) (*scheduler.Scheduler, error) {
+// Storage holds the stores a scheduler role and a control role share: the task
+// store and the history store the scheduler records executions to.
+type Storage struct {
+	// Tasks is the task store selected by the storage section.
+	Tasks horai.Store
+
+	// History is the store of the historyStorage section. It is nil when the
+	// section is absent: the scheduler then records executions to Tasks, and
+	// readers of history use Tasks as well.
+	History horai.HistoryStore
+}
+
+// BuildStorage creates the task store and the history store from the
+// configuration without creating a scheduler. It applies the same storage
+// types, registered functions, table names and schema provisioning as
+// [SchedulerBuilder.Build], so an API process and a worker built from the same
+// configuration agree on tables and history backend. Errors from fluent
+// methods are accumulated and reported here via [errors.Join]. The caller owns
+// the underlying clients and connections.
+//
+// When the SQL storage has ensureSchema set, BuildStorage creates the schema.
+// That is safe to run from several processes at once: go-horai serializes the
+// PostgreSQL DDL under advisory locks on the table names and tolerates
+// concurrent creation on MySQL.
+func (b *SchedulerBuilder) BuildStorage(ctx context.Context) (Storage, error) {
 	if err := corefactory.JoinErrors(b.errs); err != nil {
-		return nil, err
+		return Storage{}, err
 	}
 
 	if b.cfg == nil {
-		return nil, corefactory.ErrConfigRequired
+		return Storage{}, corefactory.ErrConfigRequired
 	}
 
-	storage, err := b.createStorageFromConfig(ctx)
+	tasks, err := b.createStorageFromConfig(ctx)
 	if err != nil {
-		return nil, err
+		return Storage{}, err
 	}
 
 	var history horai.HistoryStore
 	if b.cfg.HistoryStorage != nil {
 		if history, err = b.createHistoryStorageFromConfig(ctx); err != nil {
-			return nil, err
+			return Storage{}, err
 		}
 	}
+
+	return Storage{Tasks: tasks, History: history}, nil
+}
+
+// Build assembles the scheduler over the stores of [SchedulerBuilder.BuildStorage].
+// Errors from fluent methods are accumulated and reported here via
+// [errors.Join]. The caller starts and stops it.
+func (b *SchedulerBuilder) Build(ctx context.Context) (*scheduler.Scheduler, error) {
+	stores, err := b.BuildStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	storage, history := stores.Tasks, stores.History
 
 	concurrencyOpts, err := b.concurrencyOptions()
 	if err != nil {

@@ -34,6 +34,25 @@
 //	    Build(ctx)
 //	if err != nil { ... }
 //
+// # Control without a scheduler
+//
+// [SchedulerBuilder.BuildStorage] builds the task and history stores of the same configuration without creating a
+// scheduler, and [SchedulerBuilder.BuildController] adds a go-horai [control.Controller] over the task store. An API
+// process uses them to pause, resume or trigger tasks and to read scheduler status and history, while a worker process
+// builds the scheduler with [SchedulerBuilder.Build] from the same configuration and so addresses the same tables and
+// history backend:
+//
+//	controller, stores, err := factory.New(cfg.Scheduler).
+//	    UseLogger(logger).
+//	    UseSQLDB(db).
+//	    BuildController(ctx)
+//	if err != nil { ... }
+//	task, err := controller.Pause(ctx, "nightly-report", revision)
+//
+// The task store must implement horai.ControlStore (the memory and sqldb storages do); otherwise
+// [SchedulerBuilder.BuildController] fails with an error matching [corefactory.ErrUnsupported]. When the SQL storage
+// sets ensureSchema, the API and worker processes may both create the schema: the DDL is idempotent and serialized.
+//
 // [SchedulerBuilder.UseStorage] accepts custom backend names. For standalone schema
 // validation, pass [SchedulerBuilder.RegisteredStorageTypes] results to SetRegisteredTypes.
 package factory
