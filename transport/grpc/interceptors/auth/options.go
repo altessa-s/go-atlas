@@ -44,8 +44,10 @@ func (f ClientAuthFunc) ClientAuth(ctx context.Context, cred Credentials) (conte
 
 var _ ClientAuth = ClientAuthFunc(nil)
 
-// Rejection is a deliberate refusal a callback may publish. Code is normalized to Unauthenticated when outside
-// Canceled..Unauthenticated. A nil *Rejection is a plain Unauthenticated refusal.
+// Rejection is a deliberate refusal a callback may publish using a client-facing code.
+// A server-fault code (Internal, Unknown, or DataLoss) yields a plain Internal status,
+// and the interceptor logs a warning. A code outside Canceled..Unauthenticated is
+// normalized to Unauthenticated. A nil *Rejection is a plain Unauthenticated refusal.
 //
 // Reason and Domain are public, application-defined constants. Use fixed values independent of request data
 // and callback error text. ErrorInfo is attached only when Reason matches the AIP-193 format

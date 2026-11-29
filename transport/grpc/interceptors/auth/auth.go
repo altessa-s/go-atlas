@@ -18,6 +18,7 @@ import (
 	"github.com/altessa-s/go-atlas/internal/transport/authprincipal"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/errstatus"
+	"github.com/altessa-s/go-atlas/transport/grpc/internal/grpcstatus"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -196,15 +197,22 @@ func (r *Rejection) code() codes.Code {
 	if r == nil || r.Code <= codes.OK || r.Code > codes.Unauthenticated {
 		return codes.Unauthenticated
 	}
+	if grpcstatus.IsServerFault(r.Code) {
+		return codes.Internal
+	}
 	return r.Code
 }
 
 // GRPCStatus returns the normalized code and its name, with ErrorInfo for a well-formed reason.
+// A server-fault code returns a plain Internal status with the standard message.
 func (r *Rejection) GRPCStatus() *status.Status {
 	if r == nil {
 		return statusUnauthenticated
 	}
 	code := r.code()
+	if code == codes.Internal {
+		return status.New(code, errstatus.MessageInternal)
+	}
 	st := status.New(code, code.String())
 	if !rejectionReason.MatchString(r.Reason) {
 		return st
@@ -232,6 +240,9 @@ func (i *interceptor) callbackError(ctx context.Context, method, operation strin
 		original := carrier.GRPCStatus()
 		if _, ok := carrier.(*Rejection); ok {
 			st = original
+			if st.Code() == codes.Internal {
+				operation += ": server-fault rejection code"
+			}
 		} else if original != nil && original.Code() > codes.OK && original.Code() <= codes.Unauthenticated {
 			st = status.New(original.Code(), original.Code().String())
 		} else {
