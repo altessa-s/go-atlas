@@ -37,6 +37,19 @@ func WithAdaptiveBufferThreshold(v int32) Option {
 	}
 }
 
+// WithCheckInterval sets the checkInterval option.
+//
+// checkInterval runs the check cycle on an internal ticker; mutually
+// exclusive with scheduler.
+func WithCheckInterval(v time.Duration) Option {
+	return func(o *options) {
+		if v <= 0 {
+			return
+		}
+		o.checkInterval = v
+	}
+}
+
 // WithCheckSchedule sets the checkSchedule option.
 func WithCheckSchedule[T interface{ string | *string }](v T) Option {
 	return func(o *options) {

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/altessa-s/go-atlas-core/runtime/cycle"
 	"github.com/altessa-s/go-atlas-core/types/nilcheck"
@@ -24,6 +25,9 @@ type checkScheduler struct {
 	checkSchedule  string
 	registrationMu sync.Mutex
 	guard          *cycle.Guard
+	checkInterval  time.Duration
+	loopCancel     context.CancelFunc
+	loop           sync.WaitGroup
 	closed         atomic.Bool
 	metrics        *healthMetrics
 	logger         *slog.Logger
@@ -33,7 +37,17 @@ type checkScheduler struct {
 
 // RegisterHealthChecks installs the configured periodic check. Failures leave
 // manual checks available; callers may retry. New does not register tasks.
+//
+// With [WithCheckInterval] it starts the coordinator's own check loop instead
+// of registering a scheduler task: the first cycle runs at once, later cycles
+// on every interval, and the loop stops on [Coordinator.Close]. Combining the
+// interval with [WithScheduler] is a configuration error
+// ([ErrCheckModeConflict]). Repeated registration is a no-op.
 func (c *Coordinator) RegisterHealthChecks(ctx context.Context) error {
+	if c.checks.checkInterval > 0 {
+		return c.checks.startInterval(ctx)
+	}
+
 	return c.checks.register(ctx)
 }
 

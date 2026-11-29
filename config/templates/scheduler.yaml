@@ -79,6 +79,12 @@
 #  # Default value: 30m
 #  staleTaskTimeout: "30m"
 #
+#  # <duration> How often this instance rewrites its status record in the storage.
+#  # The record expires after three intervals, so a crashed instance stops counting as alive
+#  # after three times this value. Range: 1s to 5m.
+#  # Default value: 5s
+#  heartbeatInterval: "5s"
+#
 #  # <string> Identifier of this scheduler instance, stamped on every task run it executes.
 #  # Must be unique among the instances sharing one storage. A stable value (e.g. the pod name)
 #  # lets a restarted instance recover its own interrupted runs immediately instead of waiting
