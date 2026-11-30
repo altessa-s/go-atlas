@@ -13,24 +13,24 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/altessa-s/go-aip v0.3.0
 	github.com/altessa-s/go-atlas-core v0.5.0
-	github.com/altessa-s/go-atlas-net v0.4.0
-	github.com/altessa-s/go-convert v0.1.1
+	github.com/altessa-s/go-atlas-net v0.6.0
+	github.com/altessa-s/go-convert v0.1.2
 	github.com/altessa-s/go-horai v0.3.0
 	github.com/altessa-s/go-horai/storage/clickhouse v0.3.0
 	github.com/altessa-s/go-horai/storage/mongo v0.3.0
 	github.com/altessa-s/go-horai/storage/redis v0.3.0
 	github.com/altessa-s/go-kryptos v0.2.0
-	github.com/altessa-s/go-kryptos/providers/gcp v0.1.5
-	github.com/altessa-s/go-kryptos/providers/lockbox v0.1.5
-	github.com/altessa-s/go-kryptos/providers/vault v0.1.5
-	github.com/altessa-s/go-mongox v0.1.2
-	github.com/altessa-s/go-nomos v0.2.5
-	github.com/altessa-s/go-slogx v0.2.1
-	github.com/altessa-s/go-tlsutils v0.3.0
-	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.4
-	github.com/altessa-s/go-tlsutils/providers/vault v0.1.4
-	github.com/altessa-s/go-tlsutils/spiffe v0.1.4
-	github.com/altessa-s/ozzo-rules v1.17.0
+	github.com/altessa-s/go-kryptos/providers/gcp v0.2.0
+	github.com/altessa-s/go-kryptos/providers/lockbox v0.2.0
+	github.com/altessa-s/go-kryptos/providers/vault v0.2.0
+	github.com/altessa-s/go-mongox v0.1.3
+	github.com/altessa-s/go-nomos v0.2.6
+	github.com/altessa-s/go-slogx v0.3.0
+	github.com/altessa-s/go-tlsutils v0.3.1
+	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.5
+	github.com/altessa-s/go-tlsutils/providers/vault v0.1.5
+	github.com/altessa-s/go-tlsutils/spiffe v0.1.5
+	github.com/altessa-s/ozzo-rules v1.20.0
 	github.com/altessa-s/proto-gen-go v0.3.0
 	github.com/aohorodnyk/mimeheader v0.0.6
 	github.com/aws/aws-sdk-go-v2 v1.48.2
@@ -84,13 +84,13 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/iam v1.15.1 // indirect
-	cloud.google.com/go/secretmanager v1.23.1 // indirect
+	cloud.google.com/go/secretmanager v1.24.0 // indirect
 	github.com/ClickHouse/ch-go v0.75.0 // indirect
 	github.com/MakeNowJust/heredoc v1.0.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/adrg/postcode v0.1.0 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
-	github.com/altessa-s/go-optgen v0.4.0 // indirect
+	github.com/altessa-s/go-optgen v0.4.2 // indirect
 	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
@@ -131,7 +131,7 @@ require (
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/googleapis/enterprise-certificate-proxy v0.3.24 // indirect
+	github.com/googleapis/enterprise-certificate-proxy v0.3.25 // indirect
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.31.0 // indirect
 	github.com/hashicorp/errwrap v1.1.0 // indirect
@@ -185,7 +185,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4 // indirect
 	github.com/xeipuuv/gojsonpointer v0.0.0-20190905194746-02993c407bfb // indirect
 	github.com/xeipuuv/gojsonreference v0.0.0-20180127040603-bd5ef7bd5415 // indirect
-	github.com/yandex-cloud/go-genproto v0.136.0 // indirect
+	github.com/yandex-cloud/go-genproto v0.144.0 // indirect
 	github.com/yashtewari/glob-intersection v0.2.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
@@ -206,8 +206,8 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
-	google.golang.org/api v0.311.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
+	google.golang.org/api v0.317.0 // indirect
 )
 
 tool github.com/altessa-s/go-optgen/cmd/optgen
