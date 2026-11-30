@@ -482,7 +482,7 @@ func TestFieldInfoNormalizationViolations(t *testing.T) {
 }
 
 func TestFieldInfoNormalizationRegisteredUpdate(t *testing.T) {
-	spec, err := update.NewSpec(new(maskv1.Settings))
+	spec, err := update.NewSpec(new(maskv1.Settings), update.WithJSONPathNames(true))
 	require.NoError(t, err)
 	accept := ValidatorFunc(func(context.Context, proto.Message) error { return nil })
 	const method = "/test.Service/UpdateSettings"
@@ -540,7 +540,7 @@ func TestFieldInfoNormalizationRegisteredUpdate(t *testing.T) {
 
 func TestFieldInfoNormalizationRegisteredLongPath(t *testing.T) {
 	const method = "/test.Service/UpdateSettings"
-	spec, err := update.NewSpec(new(maskv1.Settings), update.WithMaxPathLength(2048))
+	spec, err := update.NewSpec(new(maskv1.Settings), update.WithJSONPathNames(true), update.WithMaxPathLength(2048))
 	require.NoError(t, err)
 	key := strings.Repeat("x", 1024)
 	picked := &maskv1.Route{FormatUuid: upperUUID}
@@ -676,7 +676,7 @@ func TestFieldInfoNormalizationDepthError(t *testing.T) {
 
 func TestFieldInfoNormalizationRegisteredCollections(t *testing.T) {
 	const method = "/test.Service/UpdateSettings"
-	spec, err := update.NewSpec(new(maskv1.Settings), update.WithIdentityFields("format_uuid"))
+	spec, err := update.NewSpec(new(maskv1.Settings), update.WithJSONPathNames(true), update.WithIdentityFields("format_uuid"))
 	require.NoError(t, err)
 	picked := &maskv1.Route{FormatUuid: upperUUID, Kind: maskv1.Route_KIND_EMAIL}
 	unselected := &maskv1.Route{FormatUuid: "bad"}

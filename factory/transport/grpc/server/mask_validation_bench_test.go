@@ -25,7 +25,7 @@ import (
 
 func BenchmarkMaskValidationFactoryChain(b *testing.B) {
 	const service = "/maskvalidationtest.v1.SettingsService/"
-	spec, err := update.NewSpec(new(pb.Settings))
+	spec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true))
 	require.NoError(b, err)
 	builder := New(&grpcconfig.Config{Interceptors: &grpcconfig.Interceptors{
 		FieldMask: &grpcconfig.FieldMaskInterceptor{BaseInterceptor: enabled},

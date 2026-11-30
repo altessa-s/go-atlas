@@ -36,7 +36,7 @@ func TestAtomicOneofMaskFactoryChain(t *testing.T) {
 		service = "maskvalidationtest.v1.IntegrationService"
 		method  = "/" + service + "/UpdateIntegration"
 	)
-	spec, err := update.NewSpec(new(pb.Integration),
+	spec, err := update.NewSpec(new(pb.Integration), update.WithJSONPathNames(true),
 		update.WithAllowedPaths("name", "enabled", "smtp", "telegram"),
 		update.WithIdentityFields("kind", "etag"),
 		update.WithAtomicMessage(func(md protoreflect.MessageDescriptor) bool {

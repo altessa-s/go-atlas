@@ -185,8 +185,10 @@ func WithMetadataReadMaskHeader(name string) Option {
 
 // WithUpdateSpec registers a handler-owned update spec for fullMethod, such as
 // "/example.v1.SettingsService/UpdateSettings". Construct it with
-// [update.NewSpec] and [update.WithAllowedPaths]. The factory's unary chain
-// resolves and shares this spec with the handler through updatemask.SelectionFromContext.
+// [update.NewSpec] and [update.WithAllowedPaths]. Use [update.WithJSONPathNames](true)
+// for RPCs that accept protobuf JSON field names in request masks. The factory's
+// unary chain resolves and shares the supplied spec with the handler through
+// updatemask.SelectionFromContext.
 // The handler owns write planning and reports resolution errors before resource
 // body validation. When resolution fails, the downstream Buf validator checks
 // only request fields outside the resource and the spec's resource identity fields.

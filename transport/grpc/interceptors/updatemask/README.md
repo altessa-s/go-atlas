@@ -42,12 +42,17 @@ error reporting:
 
 ```go
 spec, err := update.NewSpec(new(pb.Settings),
+    update.WithJSONPathNames(true),
     update.WithAllowedPaths("general", "general.time_zone"))
 if err != nil {
     return err
 }
 builder.UseFieldMaskOptions(fieldmask.WithUpdateSpec("/example.v1.SettingsService/UpdateSettings", spec))
 ```
+
+Enable JSON path names for client masks that use camelCase. The spec also accepts declared
+protobuf field names, and the allow-list can stay in protobuf spelling. The registration uses
+the supplied spec as-is, so a service can omit the option to keep go-aip's default path resolution rules.
 
 Register before adding the interceptors. A custom extractor should return the original mask,
 including a nil mask when the client omitted it. For registered methods the framework strips output-only input
