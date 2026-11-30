@@ -2,14 +2,12 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-// Package s3probe checks that an S3-compatible bucket is reachable with a
-// given pair of access keys.
+// Package s3probe checks access to S3-compatible buckets and uploads objects.
 //
-// The single operation is a signed HeadBucket request with path-style
-// addressing, sent through the guarded HTTP client of go-atlas-net. The result
-// is the HTTP status the service answered with, or a [TransportError] when no
-// response was received. Mapping a status to a reason is the caller's job: the
-// package never assigns two meanings to one status.
+// Both operations use SigV4 and the guarded HTTP client of go-atlas-net.
+// HeadBucket returns the HTTP status, or a [TransportError] when no response
+// was received. PutObject returns a [PutObjectError] for a rejected upload,
+// an unavailable endpoint, or a lost confirmation after sending the request.
 //
 // # Egress
 //

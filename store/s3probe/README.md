@@ -4,16 +4,15 @@
 import "github.com/altessa-s/go-atlas/store/s3probe"
 ```
 
-Checks that an S3-compatible bucket is reachable with a pair of access keys. The only operation is a signed `HeadBucket` request with
-path-style addressing, sent through the guarded HTTP client of go-atlas-net (SSRF guard and egress policy). Request signing reuses the
-SigV4 signer of aws-sdk-go-v2, which the module already depends on.
+Checks access to S3-compatible buckets and uploads objects. Both operations use AWS SigV4 and the guarded outbound HTTP client from
+go-atlas-net, with the SSRF guard and egress policy enforced at connection time.
 
 ## Quick Start
 
 ```go
 p := s3probe.New(policy) // *httpclient.EgressPolicy, may be nil
 
-res, err := p.HeadBucket(ctx, s3probe.Request{
+bucket := s3probe.Request{
     Endpoint:  "https://s3.example.com",
     Bucket:    "reports",
     AccessKey: accessKey,
@@ -21,11 +20,24 @@ res, err := p.HeadBucket(ctx, s3probe.Request{
     Region:    "",   // empty means us-east-1
     Timeout:   5 * time.Second,
     Trusted:   true, // stored configuration; false for a draft
+}
+res, err := p.HeadBucket(ctx, bucket)
+```
+
+`res.StatusCode` is the HTTP status of the path-style bucket check. The caller interprets that status.
+
+```go
+err := p.PutObject(ctx, s3probe.PutObjectRequest{
+    Request:     bucket,
+    Key:         "daily/report.pdf",
+    ContentType: "application/pdf",
+    Body:        report,
+    Metadata:    map[string]string{"source": "daily"},
 })
 ```
 
-`res.StatusCode` is the HTTP status of the answer. Redirects are not followed and nothing is retried. Mapping a status to a reason is up to
-the caller.
+The byte slice provides the exact content length and is limited to `MaxPutObjectBytes` (64 MiB). Set `VirtualHosted` to prefix the bucket to the
+endpoint hostname. Both operations disable redirects and client retries.
 
 ## Errors
 
@@ -37,8 +49,21 @@ the caller.
 | `ErrTLS`             | handshake or certificate failure                                             |
 | `ErrTimeout`         | the time limit ran out                                                       |
 
-The transport sentinels match a `*TransportError` through `errors.Is`; `Kind` carries the same distinction. A canceled context is returned
-unchanged.
+For `HeadBucket`, the transport sentinels match a `*TransportError` through `errors.Is`, and `Kind` carries the same distinction.
+
+`PutObject` returns `ErrInvalidRequest` or `ErrPolicyRefused` for local validation or policy failures. An upload failure returns a
+`*PutObjectError` with the HTTP status, when available, and one of the following classes for `errors.Is`.
+
+| Error             | Meaning                                                 |
+|-------------------|---------------------------------------------------------|
+| `ErrAccessDenied` | S3 rejected access or the signature                     |
+| `ErrNoSuchBucket` | S3 could not find the bucket                            |
+| `ErrTooLarge`     | The body exceeded the local or server limit             |
+| `ErrUnavailable`  | The endpoint could not be reached or was unavailable    |
+| `ErrRejected`     | The endpoint declined the upload for another reason     |
+| `ErrUncertain`    | The request was written and the confirmation was lost   |
+
+A cancellation returns `context.Canceled` when the request has yet to be written.
 
 ## Egress
 

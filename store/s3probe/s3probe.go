@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -39,7 +40,7 @@ const (
 type Request struct {
 	// Endpoint is the service URL, http or https, without the bucket.
 	Endpoint string
-	// Bucket is the bucket name, addressed path-style.
+	// Bucket is the bucket name. HeadBucket addresses it path-style.
 	Bucket string
 	// AccessKey is the access key id.
 	AccessKey string
@@ -61,14 +62,14 @@ type Result struct {
 	StatusCode int
 }
 
-// Prober sends bucket checks. It is safe for concurrent use.
+// Prober sends bucket checks and object uploads. It is safe for concurrent use.
 type Prober struct {
 	trusted   *http.Client
 	untrusted *http.Client
 	signer    *v4.Signer
 }
 
-// New returns a Prober whose trusted checks run under policy. Draft checks
+// New returns a Prober whose trusted requests run under policy. Draft requests
 // admit public destinations outside the policy's deny rules. With a nil
 // policy both paths admit public addresses.
 func New(policy *httpclient.EgressPolicy) *Prober {
@@ -93,7 +94,7 @@ func New(policy *httpclient.EgressPolicy) *Prober {
 // request. It returns the HTTP status of the answer, or a [*TransportError]
 // when there was none, or [ErrInvalidRequest] when the request is malformed.
 func (p *Prober) HeadBucket(ctx context.Context, req Request) (Result, error) {
-	target, err := bucketURL(req)
+	target, err := bucketURL(req, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -101,32 +102,16 @@ func (p *Prober) HeadBucket(ctx context.Context, req Request) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(req.Timeout, DefaultTimeout))
 	defer cancel()
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodHead, target, http.NoBody)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodHead, target.String(), http.NoBody)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err) //nolint:errorlint // the cause is a detail, not a class
 	}
 
-	httpReq.Header.Set("X-Amz-Content-Sha256", emptyPayloadHash)
-
-	creds := aws.Credentials{AccessKeyID: req.AccessKey, SecretAccessKey: req.SecretKey}
-	region := cmp.Or(req.Region, DefaultRegion)
-
-	if err = p.signer.SignHTTP(ctx, creds, httpReq, emptyPayloadHash, signingService, region, time.Now()); err != nil {
-		return Result{}, fmt.Errorf("%w: sign: %v", ErrInvalidRequest, err) //nolint:errorlint // the cause is a detail, not a class
+	if err = p.sign(httpReq, req, emptyPayloadHash); err != nil {
+		return Result{}, err
 	}
 
-	// The signer inserts the access key ID and region into Authorization.
-	// Validate the generated value before the transport sees the request.
-	if !httpguts.ValidHeaderFieldValue(httpReq.Header.Get("Authorization")) {
-		return Result{}, fmt.Errorf("%w: invalid authorization header", ErrInvalidRequest)
-	}
-
-	client := p.untrusted
-	if req.Trusted {
-		client = p.trusted
-	}
-
-	resp, err := client.Do(httpReq) //nolint:bodyclose // closed by httpclient.CloseBody below
+	resp, err := p.client(req.Trusted).Do(httpReq) //nolint:bodyclose // closed by httpclient.CloseBody below
 	if err != nil {
 		return Result{}, classify(err)
 	}
@@ -137,21 +122,57 @@ func (p *Prober) HeadBucket(ctx context.Context, req Request) (Result, error) {
 	return Result{StatusCode: resp.StatusCode}, nil
 }
 
-// bucketURL builds the path-style bucket URL and validates the request.
-func bucketURL(req Request) (string, error) {
+func (p *Prober) sign(r *http.Request, req Request, payloadHash string) error {
+	r.Header.Set("X-Amz-Content-Sha256", payloadHash)
+
+	creds := aws.Credentials{AccessKeyID: req.AccessKey, SecretAccessKey: req.SecretKey}
+	region := cmp.Or(req.Region, DefaultRegion)
+
+	if err := p.signer.SignHTTP(r.Context(), creds, r, payloadHash, signingService, region, time.Now()); err != nil {
+		return fmt.Errorf("%w: signing failed", ErrInvalidRequest)
+	}
+
+	// The signer inserts the access key ID and region into Authorization.
+	if !httpguts.ValidHeaderFieldValue(r.Header.Get("Authorization")) {
+		return fmt.Errorf("%w: invalid authorization header", ErrInvalidRequest)
+	}
+
+	return nil
+}
+
+func (p *Prober) client(trusted bool) *http.Client {
+	if trusted {
+		return p.trusted
+	}
+
+	return p.untrusted
+}
+
+// bucketURL builds a bucket URL and validates the shared request fields.
+func bucketURL(req Request, virtualHosted bool) (*url.URL, error) {
 	switch {
 	case req.AccessKey == "" || req.SecretKey == "":
-		return "", fmt.Errorf("%w: access keys are required", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: access keys are required", ErrInvalidRequest)
 	case req.Bucket == "" || strings.ContainsAny(req.Bucket, "/?#"):
-		return "", fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
 	}
 
 	u, err := url.Parse(req.Endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		return "", fmt.Errorf("%w: endpoint must be an http or https URL", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: endpoint must be an http or https URL", ErrInvalidRequest)
 	}
 
-	u.RawQuery, u.Fragment = "", ""
+	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
 
-	return u.JoinPath(req.Bucket).String(), nil
+	if virtualHosted {
+		if !dnsBucketName.MatchString(req.Bucket) || net.ParseIP(u.Hostname()) != nil || strings.Contains(u.Hostname(), ":") {
+			return nil, fmt.Errorf("%w: virtual-hosted addressing requires DNS names", ErrInvalidRequest)
+		}
+
+		u.Host = req.Bucket + "." + u.Host
+
+		return u, nil
+	}
+
+	return u.JoinPath(req.Bucket), nil
 }
