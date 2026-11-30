@@ -11,7 +11,7 @@ require (
 	github.com/MicahParks/jwkset v0.12.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/altessa-s/go-aip v0.1.15
+	github.com/altessa-s/go-aip v0.3.0
 	github.com/altessa-s/go-atlas-core v0.5.0
 	github.com/altessa-s/go-atlas-net v0.4.0
 	github.com/altessa-s/go-convert v0.1.1
@@ -19,7 +19,7 @@ require (
 	github.com/altessa-s/go-horai/storage/clickhouse v0.3.0
 	github.com/altessa-s/go-horai/storage/mongo v0.3.0
 	github.com/altessa-s/go-horai/storage/redis v0.3.0
-	github.com/altessa-s/go-kryptos v0.1.5
+	github.com/altessa-s/go-kryptos v0.2.0
 	github.com/altessa-s/go-kryptos/providers/gcp v0.1.5
 	github.com/altessa-s/go-kryptos/providers/lockbox v0.1.5
 	github.com/altessa-s/go-kryptos/providers/vault v0.1.5

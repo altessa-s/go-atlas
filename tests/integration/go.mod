@@ -10,12 +10,12 @@ replace github.com/altessa-s/go-atlas/store/postgres/migrations => ../../store/p
 
 require (
 	cloud.google.com/go v0.123.0
-	github.com/altessa-s/go-aip v0.1.15
-	github.com/altessa-s/go-aip/backend/mongo v0.1.9
+	github.com/altessa-s/go-aip v0.3.0
+	github.com/altessa-s/go-aip/backend/mongo v0.3.0
 	github.com/altessa-s/go-atlas v0.0.0
 	github.com/altessa-s/go-atlas-core v0.5.0
 	github.com/altessa-s/go-atlas/store/postgres/migrations v0.0.0
-	github.com/altessa-s/go-mongox v0.1.2
+	github.com/altessa-s/go-mongox v0.1.3
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/nats-io/nats.go v1.56.0
@@ -34,7 +34,7 @@ require (
 	github.com/altessa-s/go-atlas-net v0.4.0 // indirect
 	github.com/altessa-s/go-convert v0.1.1 // indirect
 	github.com/altessa-s/go-horai v0.3.0 // indirect
-	github.com/altessa-s/go-kryptos v0.1.5 // indirect
+	github.com/altessa-s/go-kryptos v0.2.0 // indirect
 	github.com/altessa-s/go-nomos v0.2.5 // indirect
 	github.com/altessa-s/go-slogx v0.2.1 // indirect
 	github.com/altessa-s/go-tlsutils v0.3.0 // indirect
