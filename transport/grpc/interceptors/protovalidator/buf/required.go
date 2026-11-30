@@ -272,7 +272,7 @@ func (r *requiredViolations) addResolved(msg protoreflect.Message, prefix []*val
 		default:
 			prefix = extendPath(prefix, part)
 			if len(tree) == 0 {
-				r.addResolvedField(msg, fd, prefix)
+				r.add(msg, fd, prefix)
 				return nil
 			}
 			// Whole map entries can expand into leaves below an absent optional
@@ -290,16 +290,6 @@ func (r *requiredViolations) addResolved(msg protoreflect.Message, prefix []*val
 		prefix = extendPath(prefix, part)
 	}
 	return nil
-}
-
-func (r *requiredViolations) addResolvedField(msg protoreflect.Message, fd protoreflect.FieldDescriptor, path []*validate.FieldPathElement) {
-	// go-aip's required check compares floats numerically. Recheck scalar
-	// floats before letting that result suppress their value rules.
-	floating := fd.Kind() == protoreflect.FloatKind || fd.Kind() == protoreflect.DoubleKind
-	if floating && !fd.IsList() && msg.Has(fd) && !isEmpty(msg, fd) {
-		return
-	}
-	r.add(msg, fd, path)
 }
 
 func onlyPath(tree fieldmask.FieldMask) (string, fieldmask.FieldMask) {
