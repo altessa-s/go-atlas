@@ -133,6 +133,7 @@ func (p *Prober) sign(r *http.Request, req Request, payloadHash string) error {
 	}
 
 	// The signer inserts the access key ID and region into Authorization.
+	// Validate the generated value before the transport sees the request.
 	if !httpguts.ValidHeaderFieldValue(r.Header.Get("Authorization")) {
 		return fmt.Errorf("%w: invalid authorization header", ErrInvalidRequest)
 	}
@@ -153,8 +154,10 @@ func bucketURL(req Request, virtualHosted bool) (*url.URL, error) {
 	switch {
 	case req.AccessKey == "" || req.SecretKey == "":
 		return nil, fmt.Errorf("%w: access keys are required", ErrInvalidRequest)
-	case req.Bucket == "" || strings.ContainsAny(req.Bucket, "/?#"):
+	case req.Bucket == "":
 		return nil, fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
+	case req.Bucket == "." || req.Bucket == ".." || strings.ContainsAny(req.Bucket, `/\%?#`):
+		return nil, fmt.Errorf("%w: bucket name must be a single path segment", ErrInvalidRequest)
 	}
 
 	u, err := url.Parse(req.Endpoint)
@@ -174,5 +177,5 @@ func bucketURL(req Request, virtualHosted bool) (*url.URL, error) {
 		return u, nil
 	}
 
-	return u.JoinPath(req.Bucket), nil
+	return u.JoinPath(url.PathEscape(req.Bucket)), nil
 }

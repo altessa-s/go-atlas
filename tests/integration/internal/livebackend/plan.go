@@ -6,6 +6,7 @@ package livebackend
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,15 +23,18 @@ import (
 // there than one primary-key probe per row, so that plan is only logged.
 const StrictPurgePlanRows = 100_000
 
-// Analyze refreshes the planner statistics of table, as written in SQL, after
+// Analyze refreshes the planner statistics of the named table after
 // seeding: ANALYZE on [SQLDialectPostgres], ANALYZE TABLE otherwise, whose
 // result rows are drained before the connection is reused.
 func Analyze(tb testing.TB, db *sql.DB, dialect, table string) {
 	tb.Helper()
-	stmt := "ANALYZE TABLE " + table
+	command, style := "ANALYZE TABLE", sqldialect.MySQL
 	if dialect == SQLDialectPostgres {
-		stmt = "ANALYZE " + table
+		command, style = "ANALYZE", sqldialect.Postgres
 	}
+	name, err := style.Table(table)
+	require.NoError(tb, err)
+	stmt := fmt.Sprintf("%s %s", command, name)
 	rows, err := db.QueryContext(tb.Context(), stmt)
 	require.NoError(tb, err)
 	for rows.Next() {

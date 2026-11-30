@@ -6,6 +6,8 @@ package mongo
 
 import (
 	"bytes"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -268,4 +270,94 @@ func TestListCursor_StorageTakesPrecedenceOverSigner(t *testing.T) {
 	signed := mintSignedCursor(t, coll, signedRequest(signer, "tenant-A")...)
 	_, err := ListCursor[bson.M](shortCtx(t), coll, append(request[:len(request):len(request)], WithListCursorCursor(signed))...)
 	require.ErrorIs(t, err, ErrInvalidCursorFormat)
+}
+
+type boundaryTokenSigner struct {
+	token   string
+	payload []byte
+}
+
+func (s boundaryTokenSigner) Issue([]byte, pagetoken.Bindings) (string, error) {
+	return s.token, nil
+}
+
+func (s boundaryTokenSigner) Resolve(string, pagetoken.Bindings) ([]byte, error) {
+	return s.payload, nil
+}
+
+func TestSignedCursor_TokenLengthBoundary(t *testing.T) {
+	t.Parallel()
+
+	coll := newDetachedCollection(t)
+	colDigest := cursorCollectionDigest(coll)
+	filter := bson.M{"status": "active"}
+	sort := bson.D{{Key: "name", Value: 1}}
+	c, err := NewCursorWithMetadata(bson.NewObjectID().Hex(), sort, DefaultCursorIdField, filter, "alice")
+	require.NoError(t, err)
+	payload, err := json.Marshal(signedCursor{
+		signedCursorFields: signedCursorFields(*c),
+		Collection:         colDigest,
+	})
+	require.NoError(t, err)
+
+	t.Run("custom signer at exact MaxCursorTokenLength succeeds and resolves", func(t *testing.T) {
+		t.Parallel()
+		signer := boundaryTokenSigner{
+			token:   strings.Repeat("t", MaxCursorTokenLength),
+			payload: payload,
+		}
+		token, issueErr := issueSignedCursor(signer, c, "", colDigest)
+		require.NoError(t, issueErr)
+		require.Len(t, token, MaxCursorTokenLength)
+
+		resolved, resolveErr := resolveSignedCursor(t.Context(), signer, token, cursorFilter{original: filter}, "", colDigest)
+		require.NoError(t, resolveErr)
+		require.Equal(t, c.CursorId, resolved.CursorId)
+	})
+
+	t.Run("custom signer one byte over MaxCursorTokenLength fails", func(t *testing.T) {
+		t.Parallel()
+		oversized := strings.Repeat("t", MaxCursorTokenLength+1)
+		signer := boundaryTokenSigner{
+			token:   oversized,
+			payload: payload,
+		}
+		token, issueErr := issueSignedCursor(signer, c, "", colDigest)
+		require.ErrorIs(t, issueErr, ErrCursorTooLarge)
+		require.Empty(t, token)
+
+		_, resolveErr := resolveSignedCursor(t.Context(), signer, oversized, cursorFilter{original: filter}, "", colDigest)
+		require.ErrorIs(t, resolveErr, ErrInvalidCursor)
+	})
+
+	t.Run("pagetoken codec exceeding MaxCursorTokenLength fails with ErrCursorTooLarge", func(t *testing.T) {
+		t.Parallel()
+		signer := newCursorSigner(t, 1, pagetoken.WithMaxPayloadLength(MaxCursorTokenLength))
+		fit, fitErr := NewCursorWithMetadata(bson.NewObjectID().Hex(), sort, DefaultCursorIdField, filter, strings.Repeat("a", 8000))
+		require.NoError(t, fitErr)
+		fitToken, issueErr := issueSignedCursor(signer, fit, "tenant-A", colDigest)
+		require.NoError(t, issueErr)
+		require.LessOrEqual(t, len(fitToken), MaxCursorTokenLength)
+		_, resolveErr := resolveSignedCursor(t.Context(), signer, fitToken, cursorFilter{original: filter}, "tenant-A", colDigest)
+		require.NoError(t, resolveErr)
+
+		// 10000 bytes of sortValue becomes ~13.6 KB of signedCursor JSON, which fits
+		// pagetoken's MaxPayloadLength (16384), then expands past MaxCursorTokenLength
+		// once header, MAC, and base64url encoding are applied.
+		tooBig, bigErr := NewCursorWithMetadata(bson.NewObjectID().Hex(), sort, DefaultCursorIdField, filter, strings.Repeat("a", 10000))
+		require.NoError(t, bigErr)
+		_, issueErr = issueSignedCursor(signer, tooBig, "tenant-A", colDigest)
+		require.ErrorIs(t, issueErr, ErrCursorTooLarge)
+		require.NotErrorIs(t, issueErr, pagetoken.ErrPayloadTooLarge)
+	})
+
+	t.Run("default pagetoken codec payload limit wraps ErrCursorTooLarge and ErrPayloadTooLarge", func(t *testing.T) {
+		t.Parallel()
+		signer := newCursorSigner(t, 1)
+		tooBig, bigErr := NewCursorWithMetadata(bson.NewObjectID().Hex(), sort, DefaultCursorIdField, filter, strings.Repeat("a", 2048))
+		require.NoError(t, bigErr)
+		_, issueErr := issueSignedCursor(signer, tooBig, "tenant-A", colDigest)
+		require.ErrorIs(t, issueErr, ErrCursorTooLarge)
+		require.ErrorIs(t, issueErr, pagetoken.ErrPayloadTooLarge)
+	})
 }

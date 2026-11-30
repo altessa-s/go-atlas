@@ -38,9 +38,12 @@
 //	    grpcauth.WithClientAuth(grpcauth.ScopeClientAuth(enf)),
 //	)
 //
-// Without grpcauth.WithConnectionAuth, the server interceptor requires a bearer
-// token before calling authFn. Configure TLS separately to require and verify
-// client certificates using [github.com/altessa-s/go-tlsutils]. The
+// grpcauth.WithConnectionAuth skips token extraction. To use the certificate
+// serial number as the credential in token mode, set
+// grpcauth.WithTokenExtractor(mtls.PeerCredential()) and omit
+// grpcauth.WithConnectionAuth. The default token extractor requires a bearer
+// token. Configure TLS to require and verify client certificates for either
+// certificate-based setup using [github.com/altessa-s/go-tlsutils]. The
 // [github.com/altessa-s/go-atlas/transport/http/server/middlewares/auth/mtls]
 // middleware already authenticates from the connection.
 package mtls

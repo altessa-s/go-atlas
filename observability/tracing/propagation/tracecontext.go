@@ -41,15 +41,29 @@ func NewTraceContext() *TraceContext {
 	return &TraceContext{}
 }
 
+// TraceContextHeaders returns the active span's W3C traceparent header for work that
+// continues the trace later. It includes tracestate only when valid state is present
+// and returns nil when ctx carries no valid span context.
+func TraceContextHeaders(ctx context.Context) MapCarrier {
+	sc := tracing.SpanContextFromContext(ctx)
+	if sc == nil || !sc.IsValid() {
+		return nil
+	}
+	headers := make(MapCarrier, 2)
+	injectSpanContext(sc, headers)
+	return headers
+}
+
 // Inject implements TextMapPropagator.
 func (tc *TraceContext) Inject(ctx context.Context, carrier TextMapCarrier) {
-	span := tracing.SpanFromContext(ctx)
-	sc := span.SpanContext()
-
+	sc := tracing.SpanContextFromContext(ctx)
 	if sc == nil || !sc.IsValid() {
 		return
 	}
+	injectSpanContext(sc, carrier)
+}
 
+func injectSpanContext(sc tracing.SpanContext, carrier TextMapCarrier) {
 	// Format: version-traceid-spanid-traceflags
 	// Example: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
 	flags := "00"

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/altessa-s/go-atlas-core/types/nilcheck"
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/tracing"
 	"github.com/altessa-s/go-atlas/transport/http/server"
@@ -19,6 +20,7 @@ import (
 	sharedlimiter "github.com/altessa-s/go-atlas/coord/limiters"
 	corefactory "github.com/altessa-s/go-atlas/factory/core"
 	idempotencydata "github.com/altessa-s/go-atlas/reliability/idempotency"
+	healthh "github.com/altessa-s/go-atlas/transport/http/server/handlers/health"
 	router "github.com/altessa-s/go-atlas/transport/http/server/router"
 	tlsproviders "github.com/altessa-s/go-tlsutils/providers"
 )
@@ -247,7 +249,7 @@ func (b *ServerBuilder) WithHandler(h ...server.Handler) *ServerBuilder {
 	return b
 }
 
-// WithoutBuiltinHandlers disables all built-in handlers (ping, healthz, readyz, pprof, metrics).
+// WithoutBuiltinHandlers disables all built-in handlers (ping, healthz, readyz, healthz/details, pprof, metrics).
 func (b *ServerBuilder) WithoutBuiltinHandlers() *ServerBuilder {
 	b.builtinEnabled = false
 	b.pprofEnabled = new(false)
@@ -283,8 +285,28 @@ func (b *ServerBuilder) UseMetricsHandler(h http.Handler) *ServerBuilder {
 	return b
 }
 
+// UseHealthReporter backs the built-in readiness endpoint (<internal prefix>/readyz) with the reporter, typically
+// the health coordinator. Readiness returns 503 when the reporter stops serving, for example during graceful shutdown.
+// A nil reporter restores static readiness, which always returns 200.
+func (b *ServerBuilder) UseHealthReporter(r healthh.HealthReporter) *ServerBuilder {
+	if nilcheck.IsNil(r) {
+		r = nil
+	}
+	b.healthReporter = r
+	return b
+}
+
+// WithHealthDetails enables <internal prefix>/healthz/details on the application listener
+// when built-in handlers and a health reporter are configured. The endpoint runs live
+// health checks and exposes registered service names and statuses. The probe ignore
+// pattern deliberately excludes this route so normal logging, metrics, and auth apply.
+func (b *ServerBuilder) WithHealthDetails() *ServerBuilder {
+	b.healthDetailsEnabled = true
+	return b
+}
+
 // WithInternalPrefix overrides the path prefix for built-in handlers
-// (ping, healthz, readyz, pprof, metrics). Default is "/internal".
+// (ping, healthz, readyz, healthz/details, pprof, metrics). Default is "/internal".
 func (b *ServerBuilder) WithInternalPrefix(prefix string) *ServerBuilder {
 	b.internalPrefix = prefix
 	return b

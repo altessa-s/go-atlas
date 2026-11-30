@@ -62,7 +62,7 @@ func TestVolume_SQLLocker(t *testing.T) {
 					})
 			})
 			require.Equal(t, n, rowCount(t, db, table))
-			livebackend.Analyze(t, db, string(target.dialect), quotedTable)
+			livebackend.Analyze(t, db, string(target.dialect), table)
 			var key, owner any = "k00000000", "candidate"
 			primary := table + "_pkey"
 			if target.dialect == sqldb.DialectMySQL {

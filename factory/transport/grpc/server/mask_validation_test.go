@@ -6,6 +6,7 @@ package factory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync/atomic"
@@ -50,16 +51,18 @@ func TestMaskAwareValidationFactoryChain(t *testing.T) {
 	const registeredMethod = "/" + service + "/UpdateRegistered"
 	const unlocatedMethod = "/" + service + "/UpdateUnlocated"
 	spec, err := update.NewSpec(new(pb.Settings),
-		update.WithAllowedPaths("general", "general.time_zone", "general.retention_days"))
+		update.WithJSONPathNames(true),
+		update.WithAllowedPaths("general", "general.time_zone", "general.retention_days",
+			"delegates.`a.b`.nested.time_zone", "delegates.*.nested.retention_days"))
 	require.NoError(t, err)
-	scopedSpec, err := update.NewSpec(new(pb.Settings))
+	scopedSpec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true))
 	require.NoError(t, err)
-	atomicSpec, err := update.NewSpec(new(pb.Settings),
+	atomicSpec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true),
 		update.WithAtomicMessage(func(md protoreflect.MessageDescriptor) bool {
 			return md.FullName() == "maskvalidationtest.v1.General" || update.DefaultAtomicMessage(md)
 		}))
 	require.NoError(t, err)
-	requiredNestedSpec, err := update.NewSpec(new(pb.Settings), update.WithResolver(aipbehavior.ResolverFunc(
+	requiredNestedSpec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true), update.WithResolver(aipbehavior.ResolverFunc(
 		func(fd protoreflect.FieldDescriptor) []annotations.FieldBehavior {
 			if fd.FullName() == "maskvalidationtest.v1.Route.nested" {
 				return []annotations.FieldBehavior{annotations.FieldBehavior_REQUIRED}
@@ -67,7 +70,7 @@ func TestMaskAwareValidationFactoryChain(t *testing.T) {
 			return (aipbehavior.AnnotationResolver{}).Resolve(fd)
 		})))
 	require.NoError(t, err)
-	policySpec, err := update.NewSpec(new(pb.Settings),
+	policySpec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true),
 		update.WithIdentityFields("routing_key"), update.WithResolver(settingsBehavior{}))
 	require.NoError(t, err)
 	run := func(ctx context.Context, raw any) (any, error) {
@@ -327,6 +330,51 @@ func TestMaskAwareValidationFactoryChain(t *testing.T) {
 		})
 	}
 
+	t.Run("registered request path spellings", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			paths  []string
+			reject bool
+		}{
+			{name: "declared", paths: []string{"general.time_zone"}},
+			{name: "JSON", paths: []string{"general.timeZone"}},
+			{name: "mixed", paths: []string{"general.timeZone", "general.retention_days"}},
+			{name: "outside allow-list", paths: []string{"general.timeZone", "formatUuid"}, reject: true},
+			{name: "output only", paths: []string{"general.timeZone", "serverNote"}, reject: true},
+			{name: "declared quoted map key", paths: []string{"delegates.`a.b`.nested.time_zone"}},
+			{name: "JSON with quoted map key", paths: []string{"delegates.`a.b`.nested.timeZone"}},
+			{name: "declared map wildcard", paths: []string{"delegates.*.nested.retention_days"}},
+			{name: "JSON with map wildcard", paths: []string{"delegates.*.nested.retentionDays"}},
+			{name: "map key case", paths: []string{"general.timeZone", "delegates.`A.B`.nested.timeZone"}, reject: true},
+			{name: "wildcard requires exact entry", paths: []string{"general.timeZone", "delegates.bob.nested.retentionDays"}, reject: true},
+			{name: "quoted field refused", paths: []string{"general.timeZone", "general.`retentionDays`"}, reject: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				general := &pb.General{TimeZone: "UTC", RetentionDays: 6}
+				resource := &pb.Settings{General: general, Synonyms: "valid", Delegates: map[string]*pb.Route{
+					"a.b": {Kind: pb.Route_KIND_EMAIL, Nested: general},
+					"bob": {Kind: pb.Route_KIND_EMAIL, Nested: general},
+				}}
+				mask := &fieldmaskpb.FieldMask{Paths: tc.paths}
+				req := &pb.UpdateSettingsRequest{Settings: resource, OutsideRequired: new("valid"), UpdateMask: mask}
+				reply := new(pb.UpdateSettingsRequest)
+				err := conn.Invoke(t.Context(), registeredMethod, req, reply)
+				if !tc.reject {
+					require.NoError(t, err)
+					require.Equal(t, tc.paths, reply.GetUpdateMask().GetPaths())
+					return
+				}
+				_, wantErr := spec.ResolveMask(resource, mask)
+				pathErr, ok := errors.AsType[*update.MaskPathError](wantErr)
+				require.True(t, ok, "expected an indexed mask error, got %v", wantErr)
+				require.Equal(t, 1, pathErr.Index)
+				require.Equal(t, tc.paths[1], pathErr.Path)
+				require.Equal(t, codes.InvalidArgument, status.Code(err))
+				require.Equal(t, wantErr.Error(), status.Convert(err).Message())
+			})
+		}
+	})
+
 	t.Run("wildcard and exact map scopes include selected AIP-202 formats", func(t *testing.T) {
 		req := &pb.UpdateSettingsRequest{Settings: &pb.Settings{Delegates: map[string]*pb.Route{
 			"bob": {Kind: pb.Route_KIND_EMAIL, FormatUuid: "invalid"},
@@ -502,7 +550,7 @@ func TestRegisteredMaskRefusalCannotReachHandler(t *testing.T) {
 	t.Parallel()
 	const service = "maskvalidationtest.v1.SettingsService"
 	const method = "/" + service + "/UpdateSettings"
-	spec, err := update.NewSpec(new(pb.Settings))
+	spec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true))
 	require.NoError(t, err)
 	for _, ignore := range []bool{false, true} {
 		name := "validator absent"
@@ -535,7 +583,7 @@ func TestRegisteredSecondNormalizerEnforcesStrictMask(t *testing.T) {
 	t.Parallel()
 	const service = "maskvalidationtest.v1.SettingsService"
 	const method = "/" + service + "/UpdateSettings"
-	spec, err := update.NewSpec(new(pb.Settings))
+	spec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true))
 	require.NoError(t, err)
 	registration := fieldmask.WithUpdateSpec(method, spec)
 	builder := New(&grpcconfig.Config{Interceptors: &grpcconfig.Interceptors{
@@ -576,7 +624,7 @@ func TestMaskErrorDeferralUsesInstalledOrder(t *testing.T) {
 	t.Parallel()
 	const service = "maskvalidationtest.v1.SettingsService"
 	const method = "/" + service + "/UpdateSettings"
-	spec, err := update.NewSpec(new(pb.Settings))
+	spec, err := update.NewSpec(new(pb.Settings), update.WithJSONPathNames(true))
 	require.NoError(t, err)
 	builder := New(&grpcconfig.Config{}).UseFieldMaskOptions(fieldmask.WithUpdateSpec(method, spec)).
 		WithFieldBehaviorInterceptor().WithBufValidatorInterceptor()

@@ -32,8 +32,8 @@ func TestVirtualHostedObjectURL(t *testing.T) {
 			t.Parallel()
 
 			u, err := objectURL(PutObjectRequest{
-				Request: Request{Endpoint: tc.endpoint, Bucket: tc.bucket, AccessKey: "test", SecretKey: "test"},
-				Key:     "/nested+key", VirtualHosted: true,
+				Endpoint: tc.endpoint, Bucket: tc.bucket, AccessKey: "test", SecretKey: "test",
+				Key: "/nested+key", VirtualHosted: true,
 			})
 			if tc.want == "" {
 				require.ErrorIs(t, err, ErrInvalidRequest)
@@ -55,8 +55,8 @@ func FuzzObjectURLKey(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, key string) {
 		req := PutObjectRequest{
-			Request: Request{Endpoint: "https://s3.example.com", Bucket: "reports", AccessKey: "test", SecretKey: "test"},
-			Key:     key,
+			Endpoint: "https://s3.example.com", Bucket: "reports", AccessKey: "test", SecretKey: "test",
+			Key: key,
 		}
 		u, err := objectURL(req)
 		if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
