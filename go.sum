@@ -66,8 +66,8 @@ github.com/alecthomas/units v0.0.0-20190717042225-c3de453c63f4/go.mod h1:ybxpYRF
 github.com/alecthomas/units v0.0.0-20190924025748-f65c72e2690d/go.mod h1:rBZYJk541a8SKzHPHnH3zbiI+7dagKZ0cgpgrD7Fyho=
 github.com/alicebob/miniredis/v2 v2.41.0 h1:LnpAh9DPc7EVkpykUnub2L+yPnZF1INHaNvdCMJSmqI=
 github.com/alicebob/miniredis/v2 v2.41.0/go.mod h1:TcL7YfarKPGDAthEtl5NBeHZfeUQj6OXMm/+iu5cLMM=
-github.com/altessa-s/go-aip v0.1.15 h1:EkPubZfnqtcV+iKEt452avIB8nESfBR+n7503c8trNk=
-github.com/altessa-s/go-aip v0.1.15/go.mod h1:JpIylld45Q49nVDgiVRub3xlgFEbN8ghwLPh5XEeeU0=
+github.com/altessa-s/go-aip v0.3.0 h1:6I+aIDLfWWiDPQFOCgnlWP94l2XSrAQ+5QYC2xpDTZg=
+github.com/altessa-s/go-aip v0.3.0/go.mod h1:4yfysb5/DZOYnKxlUs2OQT0Kf2sZPmah82hRXFmHBAI=
 github.com/altessa-s/go-atlas-core v0.5.0 h1:62qY3UBV/XzvWH0NGo3irAusUdk9L9NHgd0vc4uGLkQ=
 github.com/altessa-s/go-atlas-core v0.5.0/go.mod h1:fTed9AwAGyFzpnax72VrBez6dHsSJS/iLJKBiPGievw=
 github.com/altessa-s/go-atlas-net v0.4.0 h1:eZQnsSrmINltSx8U0BhKwizTjCitOgY3ch7fKlg9XnU=
@@ -82,8 +82,8 @@ github.com/altessa-s/go-horai/storage/mongo v0.3.0 h1:W5icaXb4HB0tJB8FeaowQrhl+z
 github.com/altessa-s/go-horai/storage/mongo v0.3.0/go.mod h1:5LJ/+Op923bAVPB47kQqOEQVew8DFNKQpd3oppXJ+Qc=
 github.com/altessa-s/go-horai/storage/redis v0.3.0 h1:QfIxWxBviWomh+pFKr8FpFGkkEfVRPsbn/PqurBEi7k=
 github.com/altessa-s/go-horai/storage/redis v0.3.0/go.mod h1:iJdrPzvcJSElcr2widUj6baFUmsAJlWOEpONT+3S03k=
-github.com/altessa-s/go-kryptos v0.1.5 h1:uiB2snEOcxqlsVZA/svNxvMWu5vhZ5chncOYgIO5PMk=
-github.com/altessa-s/go-kryptos v0.1.5/go.mod h1:ukKhoTu7HV2ssx7GcbX+HhNBFGlpPqWV1vpbreR8Zw4=
+github.com/altessa-s/go-kryptos v0.2.0 h1:bceApXA8QWnaaruKYuGASg7kWumS5cT817NmHuLoe2A=
+github.com/altessa-s/go-kryptos v0.2.0/go.mod h1:3M9Zt/TAngqm5T0w5VsRVFC4sBsF6khhseL8ZV4owPg=
 github.com/altessa-s/go-kryptos/providers/gcp v0.1.5 h1:36QYQoZzWi2jO/b9elRo3tB+vBDAc1rjhrquVaTC8ZI=
 github.com/altessa-s/go-kryptos/providers/gcp v0.1.5/go.mod h1:HHRivoxwymx2W43uDCXuQ/FEDuhwJINedNRQ5i1jYiQ=
 github.com/altessa-s/go-kryptos/providers/lockbox v0.1.5 h1:r36zgNoytgCx265RHzh1vwn9fehGoi7GN9h1z3P5Q9c=
