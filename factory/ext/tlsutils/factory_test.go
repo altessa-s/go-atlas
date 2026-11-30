@@ -75,6 +75,23 @@ func TestCreateClientConfig_SkipVerify_without_env(t *testing.T) {
 	assert.False(t, tlsConfig.InsecureSkipVerify, "InsecureSkipVerify must stay false without env guard")
 }
 
+func TestCreateClientConfig_SkipVerifyWithoutNormalization(t *testing.T) {
+	t.Setenv(tlsconfig.EnvAllowInsecureTLS, "")
+
+	for _, mode := range []tlsconfig.SkipVerifyMode{
+		tlsconfig.SkipVerifyModeWarn,
+		tlsconfig.SkipVerifyModeDisabled,
+	} {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg := &tlsconfig.Client{SkipVerify: true, SkipVerifyMode: mode}
+			tlsConfig, err := CreateClientConfig(cfg, nil)
+			require.NoError(t, err)
+			require.NotNil(t, tlsConfig)
+			assert.False(t, tlsConfig.InsecureSkipVerify)
+		})
+	}
+}
+
 func TestCreateClientConfig_SkipVerify_with_env(t *testing.T) {
 	t.Setenv(tlsconfig.EnvAllowInsecureTLS, "true")
 

@@ -6,6 +6,7 @@ package fieldmask_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,6 +40,8 @@ func TestUpdateStream_PlanThroughMetrics(t *testing.T) {
 	meter := metrics.ServerInterceptor().ServerStreamInterceptor()
 	passthrough := interceptors.ServerDrivenInterceptor(&contextPassthrough{}).ServerStreamInterceptor()
 	stored := &pb.Resource{Id: "id-1", TenantId: "tenant-1", Description: "before"}
+	// Patch.Run replays the client spelling via the deferred plan. The
+	// default Spec.Plan resolver accepts both forms of the field name.
 	spec, err := update.NewSpec(stored)
 	require.NoError(t, err)
 
@@ -57,10 +60,10 @@ func TestUpdateStream_PlanThroughMetrics(t *testing.T) {
 	var previousContext context.Context
 	var previousResource proto.Message
 	var previousPlan *update.DeferredPlan
-	for range 2 {
+	for _, tenantPath := range []string{"tenant_id", "tenantId"} {
 		base := &seqStream{ctx: t.Context(), recv: []proto.Message{
 			&pb.UpdateResourceRequest{Resource: proto.CloneOf(stored), UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"description"}}},
-			&pb.UpdateResourceRequest{Resource: &pb.Resource{Id: "id-1"}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"tenant_id"}}},
+			&pb.UpdateResourceRequest{Resource: &pb.Resource{Id: "id-1"}, UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{tenantPath}}},
 		}}
 		info := &grpc.StreamServerInfo{FullMethod: "/x.v1.X/UpdateResource", IsClientStream: true}
 		require.NoError(t, normalizer(nil, base, info, func(srv any, stream grpc.ServerStream) error {
@@ -93,7 +96,10 @@ func TestUpdateStream_PlanThroughMetrics(t *testing.T) {
 						} else {
 							require.Empty(t, req.UpdateMask.Paths)
 							require.ErrorIs(t, err, update.ErrProtectedField)
-							require.ErrorContains(t, err, "tenant_id")
+							pathErr, ok := errors.AsType[*update.MaskPathError](err)
+							require.True(t, ok, "%v", err)
+							require.Equal(t, tenantPath, pathErr.Path)
+							require.Equal(t, "tenant_id", pathErr.Field)
 						}
 					}
 

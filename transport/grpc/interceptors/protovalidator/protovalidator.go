@@ -208,6 +208,22 @@ func (ri *requestInterceptor) validate(ctx context.Context, req any) (err error)
 		return validationErr
 	}
 
+	if ri.opts.fieldInfoNormalization {
+		if err := normalizeFieldFormats(ctx, msg); err != nil {
+			st := fieldFormatStatus(err)
+			var logErr error
+			if ri.opts.logRawErrors {
+				logErr = err
+			}
+			ri.LogWarn(ctx, "field format normalization failed", method, diagnostics.LogError(logErr),
+				slog.String("classification", diagnostics.ErrorClass(err)),
+				slog.String("message_type", msgType),
+				slog.String("grpc.code", st.Code().String()),
+			)
+			return interceptors.NewError(st, err)
+		}
+	}
+
 	ri.LogDebug(ctx, "validation successful", method,
 		slog.String("message_type", msgType),
 	)

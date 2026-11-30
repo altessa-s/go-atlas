@@ -64,6 +64,32 @@ func TestWriter_Write_DefaultCodec(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 }
 
+func TestWriteStatus_CustomReadWriter(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		want   int
+	}{
+		{name: "zero", want: http.StatusOK},
+		{name: "negative", status: -1, want: http.StatusOK},
+		{name: "explicit", status: http.StatusServiceUnavailable, want: http.StatusServiceUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			rw, release := New().NewReadWriter(rec, req)
+			defer release()
+
+			// Wrap the public interface to exercise the fallback without the optional method.
+			custom := struct{ ReadWriter }{rw}
+			require.NoError(t, WriteStatus(custom, "hello", tt.status))
+			require.Equal(t, tt.want, rec.Code)
+			require.JSONEq(t, `{"data":"hello"}`, rec.Body.String())
+		})
+	}
+}
+
 func TestWriter_Read_NilRequest(t *testing.T) {
 	w := New()
 	var out struct{}

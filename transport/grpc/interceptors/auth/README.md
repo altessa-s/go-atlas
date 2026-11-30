@@ -11,6 +11,17 @@ attaches tokens to outgoing calls over TLS only. `ScopeClientAuth` enforces the 
 Callback failures retain their gRPC code and support sentinel matching with `errors.Is`. Logs and observers receive a fixed classification. The client
 receives the code name, with callback messages and status details discarded.
 
+A token extractor, auth function, or client authorization callback can return a `*Rejection` to attach an `ErrorInfo` detail. Use public,
+application-defined constants for `Reason` and `Domain`, independent of request data and callback error text. The auth interceptor attaches
+`ErrorInfo` only when `Reason` matches the AIP-193 format (`^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$`). It includes `Domain` in that detail only when the
+domain is a valid lowercase host name. The interceptor logs a warning and returns plain `Internal` for a server-fault rejection code
+(`Internal`, `Unknown`, or `DataLoss`). A code outside `Canceled`..`Unauthenticated` becomes `Unauthenticated`. A nil `*Rejection` is a plain
+`Unauthenticated` refusal.
+
+```go
+return ctx, &auth.Rejection{Code: codes.PermissionDenied, Reason: "ACCOUNT_SUSPENDED", Domain: "accounts.example.com"}
+```
+
 ## Server authentication modes
 
 By default, `ServerInterceptor` extracts a bearer token from gRPC metadata before calling `Auth`. For mutual TLS, configure the listener to require
@@ -25,6 +36,7 @@ start for streaming calls, and run the optional `ClientAuth` check after authent
 | `Auth`            | Interface for validating authentication credentials                          |
 | `AuthFunc`        | Function adapter for `Auth`                                                  |
 | `ClientAuth`      | Interface for additional client-level authentication after initial auth       |
+| `Rejection`       | Deliberate callback refusal published with its code and AIP-193 reason        |
 | `TokenExtractor`  | Interface for extracting tokens from context (default: Bearer from metadata) |
 | `TokenProvider`   | Interface for providing tokens in outgoing client requests                    |
 | `ScopeClientAuth` | `ClientAuth` adapter that accepts a `ScopeEnforcer[P]`                   |

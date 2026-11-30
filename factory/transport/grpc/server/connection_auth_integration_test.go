@@ -69,12 +69,8 @@ func TestBuildConnectionAuthHandshake(t *testing.T) {
 					Client: &tlsconfig.ClientAuth{AllowCertAuth: true, CACerts: []string{caPath}},
 				},
 				Interceptors: &grpcconfig.Interceptors{Auth: &grpcconfig.AuthInterceptor{
-					BaseInterceptor: grpcconfig.BaseInterceptor{
-						EnableMixin: on.EnableMixin,
-						InterceptorFilter: grpcconfig.InterceptorFilter{
-							IgnoreMethods: tc.methods, IgnorePatterns: tc.patterns,
-						},
-					},
+					EnableMixin:   on.EnableMixin,
+					IgnoreMethods: tc.methods, IgnorePatterns: tc.patterns,
 				}},
 			}
 			providers := &tlsproviders.Providers{}

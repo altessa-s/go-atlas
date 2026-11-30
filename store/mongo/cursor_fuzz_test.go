@@ -5,7 +5,9 @@
 package mongo
 
 import (
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"testing"
 	"unicode/utf8"
 
@@ -86,7 +88,29 @@ func FuzzCursorRoundTrip(f *testing.F) {
 			SortValue:     sortValue,
 		}
 
-		decoded, err := ParseCursor(original.String())
+		encoded, err := original.Encode()
+		if err != nil {
+			require.ErrorIs(t, err, ErrCursorTooLarge)
+			type cursorFields Cursor
+			payload, marshalErr := json.Marshal((*cursorFields)(original))
+			require.NoError(t, marshalErr)
+			require.Greater(t, base64.URLEncoding.EncodedLen(len(payload)), MaxCursorTokenLength)
+			require.Empty(t, encoded)
+			require.Empty(t, original.String())
+			_, marshalErr = json.Marshal(original)
+			require.ErrorIs(t, marshalErr, ErrCursorTooLarge)
+			return
+		}
+
+		require.LessOrEqual(t, len(encoded), MaxCursorTokenLength)
+		require.Equal(t, encoded, original.String())
+		wireJSON, err := json.Marshal(original)
+		require.NoError(t, err)
+		var jsonToken string
+		require.NoError(t, json.Unmarshal(wireJSON, &jsonToken))
+		require.Equal(t, encoded, jsonToken)
+
+		decoded, err := ParseCursor(encoded)
 		require.NoError(t, err, "a cursor this package produced must be one it accepts")
 		require.Equal(t, original.CursorId, decoded.CursorId,
 			"the pagination position changed on its way through the wire format")

@@ -7,6 +7,7 @@ package mongo
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -346,20 +347,32 @@ func TestBuildCursorFilter_EqualityUsesEq(t *testing.T) {
 }
 
 // TestParseCursor_RejectsOversizedToken pins S-26: a client-supplied token longer than MaxCursorTokenLength is rejected before
-// it is decoded, however well-formed it is.
+// it is decoded, however well-formed it is, and the encoder refuses to emit one.
 func TestParseCursor_RejectsOversizedToken(t *testing.T) {
 	t.Parallel()
 
 	c, err := NewCursorWithMetadata(bson.NewObjectID().Hex(), bson.D{{Key: "name", Value: 1}}, DefaultCursorIdField, nil, "x")
 	require.NoError(t, err)
-	_, err = ParseCursor(c.String())
+	encoded, err := c.Encode()
+	require.NoError(t, err)
+	_, err = ParseCursor(encoded)
 	require.NoError(t, err)
 
 	long, err := NewCursorWithMetadata(bson.NewObjectID().Hex(), bson.D{{Key: "name", Value: 1}}, DefaultCursorIdField, nil,
 		strings.Repeat("x", MaxCursorTokenLength))
 	require.NoError(t, err)
-	require.Greater(t, len(long.String()), MaxCursorTokenLength)
-	_, err = ParseCursor(long.String())
+	_, err = long.Encode()
+	require.ErrorIs(t, err, ErrCursorTooLarge)
+	require.Empty(t, long.String())
+
+	// Craft a well-formed raw wire token directly, bypassing Cursor.Encode, to
+	// verify ParseCursor still rejects oversized client-supplied tokens.
+	type cursorAlias Cursor
+	rawJSON, err := json.Marshal((*cursorAlias)(long))
+	require.NoError(t, err)
+	rawToken := base64.URLEncoding.EncodeToString(rawJSON)
+	require.Greater(t, len(rawToken), MaxCursorTokenLength)
+	_, err = ParseCursor(rawToken)
 	require.ErrorIs(t, err, ErrInvalidCursor)
 }
 

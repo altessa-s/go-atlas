@@ -49,7 +49,7 @@ func (e *driverDiagnostic) GoString() string { return e.Error() }
 func (e *driverDiagnostic) SQLState() string { return sqldialect.SQLState(e.safe) }
 
 func (e *driverDiagnostic) Is(target error) bool {
-	return slices.Contains(e.matches, target) || errors.Is(e.cause, target)
+	return slices.Contains(e.matches, target) || errors.Is(e.safe, target) || errors.Is(e.cause, target)
 }
 
 func diagnostic(op string, err error) error {
@@ -128,7 +128,9 @@ const (
 	Serialization ErrorKind = "serialization"
 	// Deadlock indicates the whole transaction can be retried (40P01).
 	Deadlock ErrorKind = "deadlock"
-	// ConnectionBeforeSend means the driver guarantees the statement was never sent.
+	// ConnectionBeforeSend means the driver guarantees the statement was never sent. This includes
+	// connection setup failures reported by pgx, such as PostgreSQL refusing a session with SQLSTATE 53300
+	// (too_many_connections).
 	ConnectionBeforeSend ErrorKind = "connection_before_send"
 	// ConnectionLost means the server may have executed the statement.
 	ConnectionLost ErrorKind = "connection_lost"
@@ -140,6 +142,12 @@ const (
 	// Canceled identifies request cancellation. Classify also uses it for
 	// deadline expiry and recognized server cancel messages.
 	Canceled ErrorKind = "canceled"
+	// LockTimeout identifies a lock not acquired within lock_timeout or under NOWAIT (55P03). An explicit
+	// transaction enters a failed state. A successful rollback to a savepoint lets the outer transaction
+	// continue. [ErrorKind.RetryableTransaction] reports false.
+	LockTimeout ErrorKind = "lock_timeout"
+	// PoolClosed identifies a statement issued on a closed [sql.DB].
+	PoolClosed ErrorKind = "pool_closed"
 )
 
 // Error makes a known ErrorKind usable as a target for [errors.Is] on diagnostics.
@@ -202,7 +210,10 @@ type classification struct {
 }
 
 func classifyCommon(err error) classification {
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+	if sqldialect.IsDBClosed(err) {
+		return classification{kind: PoolClosed}
+	}
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok || errors.Is(err, sqldialect.ErrConnectionSetup) {
 		return classification{kind: ConnectionBeforeSend}
 	}
 	if d, ok := errors.AsType[*driverDiagnostic](err); ok && (d.class.kind != Unknown || d.class.queryCanceled) {
@@ -224,6 +235,8 @@ func classifyCommon(err error) classification {
 		return classification{kind: Serialization}
 	case "40P01":
 		return classification{kind: Deadlock}
+	case "55P03":
+		return classification{kind: LockTimeout}
 	case "57014":
 		class := classification{queryCanceled: true}
 		switch {
