@@ -576,36 +576,45 @@ func TestFieldInfoNormalizationRegisteredLongPath(t *testing.T) {
 }
 
 func TestFieldInfoNormalizationDeferredUpdate(t *testing.T) {
-	req := &maskv1.UpdateSettingsRequest{
-		Settings:   &maskv1.Settings{FormatUuid: upperUUID},
-		UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"format_uuid"}},
-	}
+	// Deferred planning replays the client path after normalization writes
+	// back the declared path. Spec.Plan accepts either spelling by default.
 	spec, err := update.NewSpec(new(maskv1.Settings))
 	require.NoError(t, err)
 	accept := ValidatorFunc(func(context.Context, proto.Message) error { return nil })
 	ic := ServerInterceptor(accept, WithFieldInfoNormalization()).ServerUnaryInterceptor()
 	info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/UpdateSettings"}
 	maskInterceptor := fieldmask.ServerInterceptor().ServerUnaryInterceptor()
-	_, err = maskInterceptor(t.Context(), req, info, func(ctx context.Context, msg any) (any, error) {
-		return ic(ctx, msg, info, func(ctx context.Context, msg any) (any, error) {
-			resource := msg.(*maskv1.UpdateSettingsRequest).Settings
-			require.Equal(t, lowerUUID, resource.GetFormatUuid())
-			_, ok := update.PlanFromContext(ctx, resource)
-			require.True(t, ok)
-			stored := &maskv1.Settings{Synonyms: "stored"}
-			plan, err := spec.Plan(resource, req.UpdateMask, update.WithCurrent(stored), update.WithPlanContext(ctx))
-			require.NoError(t, err)
-			require.Equal(t, []string{"format_uuid"}, plan.Paths)
-			require.NoError(t, update.MergePaths(stored, resource, plan.Paths))
-			if resource.GetFormatUuid() == upperUUID && stored.GetFormatUuid() == upperUUID {
-				t.Skip("go-aip replays the original deferred snapshot; legacy write normalization requires a contract decision")
+	for _, path := range []string{"format_uuid", "formatUuid"} {
+		t.Run(path, func(t *testing.T) {
+			req := &maskv1.UpdateSettingsRequest{
+				Settings:   &maskv1.Settings{FormatUuid: upperUUID},
+				UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{path}},
 			}
-			require.Equal(t, lowerUUID, resource.GetFormatUuid(), "plan write source")
-			require.Equal(t, lowerUUID, stored.GetFormatUuid(), "merged value")
-			return stored, nil
+			_, err := maskInterceptor(t.Context(), req, info, func(ctx context.Context, msg any) (any, error) {
+				return ic(ctx, msg, info, func(ctx context.Context, msg any) (any, error) {
+					resource := msg.(*maskv1.UpdateSettingsRequest).Settings
+					require.Equal(t, lowerUUID, resource.GetFormatUuid())
+					require.Equal(t, []string{"format_uuid"}, req.GetUpdateMask().GetPaths())
+					_, ok := update.PlanFromContext(ctx, resource)
+					require.True(t, ok)
+					stored := &maskv1.Settings{Synonyms: "stored"}
+					plan, err := spec.Plan(resource, req.UpdateMask, update.WithCurrent(stored), update.WithPlanContext(ctx))
+					require.NoError(t, err)
+					require.Equal(t, []string{"format_uuid"}, plan.Paths)
+					require.NoError(t, update.MergePaths(stored, resource, plan.Paths))
+					t.Run("merged normalization", func(t *testing.T) {
+						if resource.GetFormatUuid() == upperUUID && stored.GetFormatUuid() == upperUUID {
+							t.Skip("go-aip replays the original deferred snapshot; legacy write normalization requires a contract decision")
+						}
+						require.Equal(t, lowerUUID, resource.GetFormatUuid(), "plan write source")
+						require.Equal(t, lowerUUID, stored.GetFormatUuid(), "merged value")
+					})
+					return stored, nil
+				})
+			})
+			require.NoError(t, err)
 		})
-	})
-	require.NoError(t, err)
+	}
 }
 
 func TestFieldInfoNormalizationAfterValidation(t *testing.T) {
