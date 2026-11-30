@@ -185,8 +185,11 @@ func WithMetadataReadMaskHeader(name string) Option {
 
 // WithUpdateSpec registers a handler-owned update spec for fullMethod, such as
 // "/example.v1.SettingsService/UpdateSettings". Construct it with
-// [update.NewSpec] and [update.WithAllowedPaths]. Use [update.WithJSONPathNames](true)
-// for RPCs that accept protobuf JSON field names in request masks. The factory's
+// [update.NewSpec] and [update.WithAllowedPaths]. Since go-aip v0.2.0, an allow-list
+// requires exact declared protobuf spelling in request paths by default. Services
+// upgrading from v0.1.x must enable [update.WithJSONPathNames] (available since
+// v0.3.0) if their clients send camelCase paths. Otherwise those paths are rejected
+// as not allowed. Keep allow-list entries in declared protobuf spelling. The factory's
 // unary chain resolves and shares the supplied spec with the handler through
 // updatemask.SelectionFromContext.
 // The handler owns write planning and reports resolution errors before resource
