@@ -117,7 +117,8 @@ safe when the client IP source is trustworthy (`realIP` with `trustedPeers` or `
 | `WithInterceptor(i ...)` | Adds pre-built interceptor instances |
 
 To opt a unary Update RPC into mask-aware Buf validation and handle mask errors in the RPC, create an
-`update.Spec` with `update.WithAllowedPaths` and pass `fieldmask.WithUpdateSpec(method, spec)` to
+`update.Spec` with `update.WithAllowedPaths` and `update.WithJSONPathNames(true)` for camelCase
+request masks. Pass `fieldmask.WithUpdateSpec(method, spec)` to
 `UseFieldMaskOptions` before adding the interceptors. The handler reads the shared selection with
 `updatemask.SelectionFromContext` and reports resolution errors before resource body validation.
 On a resolution error, Buf validates only fields outside the resource and the spec's resource
