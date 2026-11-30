@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 
 	httpclient "github.com/altessa-s/go-atlas-net/http/client"
@@ -17,6 +18,41 @@ import (
 // ErrInvalidRequest means the request could not be constructed or validated
 // for sending. Nothing was sent.
 var ErrInvalidRequest = errors.New("s3probe: invalid request")
+
+// PutObject failure classes matched by errors.Is.
+var (
+	// ErrAccessDenied means S3 rejected access to the bucket or object.
+	ErrAccessDenied = errors.New("s3probe: upload access denied")
+	// ErrNoSuchBucket means S3 did not find the bucket.
+	ErrNoSuchBucket = errors.New("s3probe: upload bucket not found")
+	// ErrTooLarge means the body exceeded the local limit or the server's limit.
+	ErrTooLarge = errors.New("s3probe: object too large")
+	// ErrUnavailable means the endpoint was unavailable or could not be reached.
+	ErrUnavailable = errors.New("s3probe: upload endpoint unavailable")
+	// ErrUncertain means the request was written but no confirmation was received.
+	ErrUncertain = errors.New("s3probe: upload outcome uncertain")
+	// ErrRejected means the server declined the upload for another reason.
+	ErrRejected = errors.New("s3probe: upload rejected")
+)
+
+// PutObjectError reports a failed or uncertain upload with a safe error class.
+type PutObjectError struct {
+	// StatusCode is the HTTP status, or zero if no response was received.
+	StatusCode int
+	cause      error
+}
+
+// Error implements error.
+func (e *PutObjectError) Error() string {
+	if e.StatusCode != 0 {
+		return fmt.Sprintf("%s (HTTP %d)", e.cause, e.StatusCode)
+	}
+
+	return e.cause.Error()
+}
+
+// Unwrap returns the safe error class for errors.Is.
+func (e *PutObjectError) Unwrap() error { return e.cause }
 
 // Sentinels matched by errors.Is against a [TransportError] of the
 // corresponding [Kind].
