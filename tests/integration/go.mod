@@ -31,14 +31,14 @@ require (
 	cel.dev/expr v0.25.3 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/adrg/postcode v0.1.0 // indirect
-	github.com/altessa-s/go-atlas-net v0.4.0 // indirect
-	github.com/altessa-s/go-convert v0.1.1 // indirect
+	github.com/altessa-s/go-atlas-net v0.6.0 // indirect
+	github.com/altessa-s/go-convert v0.1.2 // indirect
 	github.com/altessa-s/go-horai v0.3.0 // indirect
 	github.com/altessa-s/go-kryptos v0.2.0 // indirect
-	github.com/altessa-s/go-nomos v0.2.5 // indirect
-	github.com/altessa-s/go-slogx v0.2.1 // indirect
-	github.com/altessa-s/go-tlsutils v0.3.0 // indirect
-	github.com/altessa-s/ozzo-rules v1.17.0 // indirect
+	github.com/altessa-s/go-nomos v0.2.6 // indirect
+	github.com/altessa-s/go-slogx v0.3.0 // indirect
+	github.com/altessa-s/go-tlsutils v0.3.1 // indirect
+	github.com/altessa-s/ozzo-rules v1.20.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
