@@ -108,7 +108,7 @@ func TestRenderFilesAndArguments(t *testing.T) {
 		workDir = cmd.dir
 		requireMode(t, workDir, 0o700)
 		requireFile(t, workDir, "main.typ", "trusted template")
-		requireFile(t, workDir, "data.json", `{"text":"#panic(\"user text\")"}`)
+		requireFile(t, workDir, "data.json", `{"author":"Atlas","category":"Reference","status":"Draft","text":"#panic(\"user text\")"}`)
 		requireFile(t, workDir, "assets/qr/code.svg", "<svg/>")
 		for _, name := range []string{"packages", "package-cache"} {
 			entries, err := os.ReadDir(filepath.Join(workDir, name))
@@ -129,7 +129,8 @@ func TestRenderFilesAndArguments(t *testing.T) {
 		}
 		return fakeRender(cmd)
 	}))
-	input := Input{Template: []byte("trusted template"), Data: map[string]string{"text": raw},
+	input := Input{Template: []byte("trusted template"),
+		Data:   map[string]string{"text": raw, "author": "Atlas", "category": "Reference", "status": "Draft"},
 		Assets: map[string][]byte{"qr/code.svg": []byte("<svg/>")}, CreationTime: time.Unix(1700000000, 0)}
 	for range 2 {
 		workDir = ""
@@ -215,9 +216,23 @@ func TestRenderWaitingDeadlineAndCancellation(t *testing.T) {
 	if _, err := other.Render(t.Context(), Input{}); err != ErrTimeout {
 		t.Errorf("waiting render error = %v, want timeout", err)
 	}
+	startupCtx, cancelStartup := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancelStartup()
+	probeOptions := []Option{WithBinaryPath(r.opts.binaryPath), WithFontPath(r.opts.fontPath), WithTempDir(r.opts.tempDir)}
+	blocked, err := newRenderer(startupCtx, func(context.Context, command) ([]byte, error) {
+		t.Error("startup probe ran while the process slot was busy")
+		return nil, os.ErrNotExist
+	}, probeOptions...)
+	if blocked != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("New() with busy slot = %v, %v, want nil renderer and deadline error", blocked, err)
+	}
 	cancel()
 	if err := <-done; err != context.Canceled {
 		t.Errorf("canceled render error = %v, want context.Canceled", err)
+	}
+	retried, err := newRenderer(t.Context(), withProbe(nil), probeOptions...)
+	if err != nil || !retried.Availability().Available {
+		t.Errorf("New() after releasing the slot = %v, %v, want available renderer", retried, err)
 	}
 }
 

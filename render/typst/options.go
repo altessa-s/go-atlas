@@ -37,8 +37,6 @@ type options struct {
 	concurrency int `optgen:"default=defaultConcurrency"`
 	// memoryBytes bounds the Typst address space on Linux.
 	memoryBytes uint64 `optgen:"default=defaultMemoryBytes"`
-	// allowEmbeddedFonts retains Typst's embedded fonts for tests only.
-	allowEmbeddedFonts bool
-	// logger receives startup failures and sanitized process failure diagnostics.
+	// logger receives startup, process, and cleanup failure diagnostics.
 	logger *slog.Logger `optgen:"default=slog.Default(),notnil"`
 }

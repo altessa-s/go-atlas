@@ -33,11 +33,12 @@ Other platforms report the renderer as unavailable.
 
 `New` probes Typst **0.15.1** once with a three-second startup budget. It checks the embedded-font exclusion flag in compile help
 and accepts a build without the flag only when `typst info` confirms that embedded fonts are absent.
+If the startup budget or caller context expires while waiting for a process slot, `New` returns the context error.
 The renderer logs an unavailable startup result once. Inspect `Availability()` to populate health details and metrics. An unavailable renderer reports
 `missing` or `version_mismatch` and exposes the detected version when it can be parsed.
 
 Supply absolute paths for the executable and a single font directory. The template should name the deployed font families.
-`WithAllowEmbeddedFonts()` is for tests. The temporary parent must exist and be writable and defaults to `os.TempDir()`.
+The temporary parent must exist and be writable and defaults to `os.TempDir()`.
 The defaults are 30 seconds including time waiting for a process slot, two concurrent renders per process, 1 GiB of Linux address
 space, a 3 MiB PDF, and 200 physical pages. If renderer instances use different concurrency limits, active calls share the
 lowest applicable limit. On Linux, the file-size rlimit allows an extra 64 KiB above the PDF byte limit.
@@ -63,9 +64,14 @@ Typst's `here().page()` supplies the physical page number for each record.
 Inspect render failures with `errors.Is` and `ErrTooLarge`, `ErrTooManyPages`, `ErrTimeout`, `ErrUnavailable`, or `ErrCompile`.
 Explicit caller cancellation returns `context.Canceled`. Child diagnostics may contain document text. For render failures, the
 logger receives only the operation, exit status, and stderr byte count at debug level.
+Working directory cleanup failures log a fixed error message with the operation. Cleanup failure returns `ErrCompile`
+after a successful render or during startup, and preserves any existing render error.
 
-Run the real CLI integration tests with an absolute executable path.
+The integration tests require absolute paths to the pinned CLI and a directory containing a font.
+Both tests skip if either environment variable is unset. On Linux, install `strace` and allow child-process tracing.
+The Linux test traces a dynamic `@preview` import and requires the missing `TYPST_CERT` file error with no network socket or connection attempt.
+CI must run both tests on Linux with Typst 0.15.1, DejaVu Serif, and `strace`.
 
 ```sh
-ATLAS_TYPST_BINARY=/path/to/typst go test ./render/typst
+ATLAS_TYPST_BINARY=/path/to/typst ATLAS_TYPST_FONTS=/path/to/fonts go test -count=1 -run '^TestIntegration' ./render/typst
 ```

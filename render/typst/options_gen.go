@@ -12,16 +12,6 @@ import (
 // Option is a functional option for configuring options.
 type Option func(o *options)
 
-// WithAllowEmbeddedFonts enables the allowEmbeddedFonts option.
-//
-// allowEmbeddedFonts retains Typst's embedded fonts for tests only.
-func WithAllowEmbeddedFonts() Option {
-	return func(o *options) {
-		value := true
-		o.allowEmbeddedFonts = value
-	}
-}
-
 // WithBinaryPath sets the binaryPath option.
 //
 // binaryPath is the absolute path to the pinned Typst executable.
@@ -81,7 +71,7 @@ func WithFontPath[T interface{ string | *string }](v T) Option {
 
 // WithLogger sets the logger option.
 //
-// logger receives startup failures and sanitized process failure diagnostics.
+// logger receives startup, process, and cleanup failure diagnostics.
 func WithLogger(v *slog.Logger) Option {
 	return func(o *options) {
 		if v == nil {

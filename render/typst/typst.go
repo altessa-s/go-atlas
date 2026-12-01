@@ -101,7 +101,8 @@ type Renderer struct {
 }
 
 // New checks the configured executable. Missing and incompatible executables
-// produce an unavailable renderer. Invalid options return an error.
+// produce an unavailable renderer. Invalid options, process slot wait failures,
+// and probe cleanup failures return an error.
 func New(ctx context.Context, opts ...Option) (*Renderer, error) {
 	return newRenderer(ctx, runCommand, opts...)
 }
@@ -120,7 +121,11 @@ func newRenderer(ctx context.Context, run commandRunner, opts ...Option) (*Rende
 		return nil, errors.New("typst requires absolute binary, font, and temporary paths and one font directory")
 	}
 	r := &Renderer{opts: cfg, run: run}
-	r.status, r.embeddedFontFlag = r.probe(ctx)
+	status, embeddedFontFlag, err := r.probe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.status, r.embeddedFontFlag = status, embeddedFontFlag
 	if !r.status.Available {
 		cfg.logger.ErrorContext(ctx, "typst renderer unavailable", "reason", r.status.Reason,
 			"pinned_version", PinnedVersion, "found_version", r.status.FoundVersion)
@@ -131,39 +136,43 @@ func newRenderer(ctx context.Context, run commandRunner, opts ...Option) (*Rende
 // Availability returns the cached startup result.
 func (r *Renderer) Availability() Status { return r.status }
 
-func (r *Renderer) probe(ctx context.Context) (Status, bool) {
-	status := Status{Reason: Missing}
+func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag bool, err error) {
+	status = Status{Reason: Missing}
 	if r.opts.binaryPath == "" || !platformSupported || os.Getenv(helperEnv) == helperValue {
-		return status, false
+		return status, false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	if err := renderSlots.acquire(ctx, r.opts.concurrency); err != nil {
-		return status, false
+	if waitErr := renderSlots.acquire(ctx, r.opts.concurrency); waitErr != nil {
+		return status, false, waitErr
 	}
 	defer renderSlots.release(r.opts.concurrency)
 
 	dir, err := os.MkdirTemp(r.opts.tempDir, "atlas-typst-")
 	if err != nil {
-		return status, false
+		return status, false, nil
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() {
+		if !r.cleanup(ctx, dir, "probe") {
+			err = ErrCompile
+		}
+	}()
 	cmd := command{path: r.opts.binaryPath, dir: dir, args: []string{"--version"}}
 	output, err := r.run(ctx, cmd)
 	if err != nil {
-		return status, false
+		return status, false, nil
 	}
 	status.Reason = VersionMismatch
 	if match := versionPattern.FindSubmatch(output); len(match) > 0 && len(match[1]) <= 64 {
 		status.FoundVersion = string(match[1])
 	}
 	if status.FoundVersion != PinnedVersion {
-		return status, false
+		return status, false, nil
 	}
 	cmd.args = []string{"compile", "--help"}
 	help, err := r.run(ctx, cmd)
 	if err != nil {
-		return status, false
+		return status, false, nil
 	}
 	hasFlag := bytes.Contains(help, []byte("--ignore-embedded-fonts"))
 	if !hasFlag {
@@ -175,10 +184,10 @@ func (r *Renderer) probe(ctx context.Context) (Status, bool) {
 			} `json:"fonts"`
 		}
 		if err != nil || json.Unmarshal(info, &build) != nil || build.Fonts.Embedded == nil || *build.Fonts.Embedded {
-			return status, false
+			return status, false, nil
 		}
 	}
-	return Status{Available: true, FoundVersion: status.FoundVersion}, hasFlag
+	return Status{Available: true, FoundVersion: status.FoundVersion}, hasFlag, nil
 }
 
 // Render compiles a PDF and returns its physical page count and block start pages.
@@ -206,12 +215,16 @@ func renderError(err error) error {
 	return err
 }
 
-func (r *Renderer) render(ctx context.Context, input Input) (Result, error) {
+func (r *Renderer) render(ctx context.Context, input Input) (result Result, err error) {
 	dir, err := os.MkdirTemp(r.opts.tempDir, "atlas-typst-")
 	if err != nil {
 		return Result{}, ErrCompile
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() {
+		if !r.cleanup(ctx, dir, "render") && err == nil {
+			result, err = Result{}, ErrCompile
+		}
+	}()
 	if err = prepare(ctx, dir, input); err != nil {
 		return Result{}, ErrCompile
 	}
@@ -240,7 +253,7 @@ func (r *Renderer) render(ctx context.Context, input Input) (Result, error) {
 	if err != nil {
 		return Result{}, ErrCompile
 	}
-	result, err := parseReport(report, r.opts.maxPages)
+	result, err = parseReport(report, r.opts.maxPages)
 	if err != nil {
 		return Result{}, err
 	}
@@ -259,8 +272,16 @@ func (r *Renderer) render(ctx context.Context, input Input) (Result, error) {
 	return result, nil
 }
 
+func (r *Renderer) cleanup(ctx context.Context, dir, operation string) bool {
+	if err := os.RemoveAll(dir); err != nil {
+		r.opts.logger.ErrorContext(ctx, "typst working directory cleanup failed", "operation", operation)
+		return false
+	}
+	return true
+}
+
 func prepare(ctx context.Context, dir string, input Input) error {
-	data, err := json.Marshal(input.Data)
+	data, err := json.Marshal(input.Data, json.Deterministic(true))
 	if err != nil {
 		return err
 	}
@@ -294,7 +315,7 @@ func prepare(ctx context.Context, dir string, input Input) error {
 func (r *Renderer) invoke(ctx context.Context, dir string, timestamp int64, action, lastArg string) ([]byte, error) {
 	epoch := strconv.FormatInt(timestamp, 10)
 	args := []string{action, "--root", dir, "--font-path", r.opts.fontPath, "--ignore-system-fonts"}
-	if r.embeddedFontFlag && !r.opts.allowEmbeddedFonts {
+	if r.embeddedFontFlag {
 		args = append(args, "--ignore-embedded-fonts")
 	}
 	args = append(args, "--package-path", filepath.Join(dir, "packages"),
