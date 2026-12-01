@@ -65,6 +65,10 @@
 // transaction that the Runner did not start. Run and AfterCommit also
 // return it inside an open unit of another Runner.
 //
+// Pass [WithIsolation] to [Runner.Run] with the PostgreSQL committer to select
+// isolation for the root transaction. Nested calls inherit that level or return
+// [*IsolationConflictError] if they request a different one.
+//
 // With PostgreSQL savepoints, registrations survive only when every enclosing
 // savepoint is released. Their original registration order is preserved.
 // Retaining the child context after the savepoint ends yields [ErrScopeClosed].

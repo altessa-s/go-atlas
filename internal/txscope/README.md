@@ -17,3 +17,4 @@ The [PostgreSQL adapter](../../store/postgres/README.md) records savepoint lifet
 | `ReleasedWithin` | Check the outcome of every enclosing savepoint          |
 | `Key`, `Detach`  | Mark and hide transaction values from callbacks        |
 | `WithCommitReporting`, `StartCommitReport`, `ReportFrom` | Bind a commit confirmation to the adapter that supplies the body context |
+| `RequestIsolation`, `BeginIsolation`, `Isolation` | Pass a root isolation request to the adapter and report its selection to the unit of work |

@@ -6,6 +6,7 @@ package uow_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -64,6 +65,23 @@ func TestRun_HappyPathAppliesInOrderNoCompensation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"apply:a", "apply:b"}, rec.events)
+}
+
+func TestRun_Isolation(t *testing.T) {
+	t.Parallel()
+
+	r := uow.New(&fakeCommitter{}, nil)
+	body := func(context.Context) error {
+		t.Error("body ran despite isolation error")
+		return nil
+	}
+	require.ErrorIs(t, r.Run(t.Context(), body, uow.WithIsolation(sql.LevelRepeatableRead)), uow.ErrIsolationUnsupported)
+	require.NoError(t, r.Run(t.Context(), func(ctx context.Context) error {
+		err := r.Run(ctx, body, uow.WithIsolation(sql.LevelRepeatableRead))
+		require.ErrorIs(t, err, uow.ErrIsolationConflict)
+		require.Equal(t, &uow.IsolationConflictError{Root: sql.LevelDefault, Requested: sql.LevelRepeatableRead}, err)
+		return nil
+	}))
 }
 
 func TestRun_BodyErrorAppliesNothing(t *testing.T) {

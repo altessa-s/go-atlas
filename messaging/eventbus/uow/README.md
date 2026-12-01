@@ -29,7 +29,7 @@ compensation). Compensation covers the one remaining case — an effect that fai
 |-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------|
 | `Runner`                                                                | Executes a transactional body and applies its effects and hooks; safe for concurrent use               |
 | `New(committer Committer, logger *slog.Logger, opts ...Option) *Runner` | Constructs a Runner; nil logger falls back to `slog.Default`                                          |
-| `Runner.Run(ctx, body) error`                                           | Root: one transaction; nested (ctx carries an open unit of the Runner): joins it                      |
+| `Runner.Run(ctx, body, opts ...RunOption) error`                         | Starts a root transaction or joins the Runner's open unit                                             |
 | `Runner.AfterCommit(ctx, hook) error`                                   | Registers a hook on the open unit; outside one, runs it at once or returns `ErrNoUnitOfWork`          |
 | `OnCommit(ctx, Effect) error`                                           | Registers an effect on the innermost unit; `ErrNoUnitOfWork` if none, `ErrScopeClosed` if it ended   |
 | `Committer`                                                             | `WithTransaction(ctx, fn)`; implemented by `store/mongo.Mongo` and `store/postgres.Committer`                                           |
@@ -47,6 +47,8 @@ compensation). Compensation covers the one remaining case — an effect that fai
 | `ErrNoUnitOfWork`       | `OnCommit`, or `AfterCommit` without `WithRunHooksOutsideTransaction`, is called outside a `Run` body             |
 | `ErrForeignTransaction` | ctx carries a detected transaction that the Runner did not start, or an open unit of another Runner |
 | `ErrScopeClosed`        | ctx carries a unit that ended: retained after `Run` returned, or of an attempt the driver aborted and retried   |
+| `ErrIsolationConflict` | A nested request conflicts with the root. The nested call returns an `*IsolationConflictError` with both levels. |
+| `ErrIsolationUnsupported` | The committer did not apply the requested isolation. The body does not run. |
 | `ErrUnknownOutcome`     | Matched by `*UnknownOutcomeError`; the writes may or may not have committed                                       |
 
 Effects that panic return an error matching `ErrCallbackPanicked`. Callback recovery records a stack trace and a fixed panic class.
@@ -89,6 +91,11 @@ copy: a commit has happened, so a caller that walks away afterwards does not los
 | `WithCompensationTimeout`        | 30s     | Overall compensation budget, independent of the original caller deadline                            |
 | `WithDetector`                   | Committer's `DetectTransaction`, if provided | Overrides detection of active transactions and their identity |
 | `WithRunHooksOutsideTransaction` | off     | `AfterCommit` outside a unit of work and a transaction runs the hook at once instead of failing     |
+
+Pass `uow.WithIsolation(sql.LevelRepeatableRead)` as a `RunOption` to `Runner.Run(ctx, body, opts...)` with the PostgreSQL committer.
+The root request overrides the committer's configured level. Omit the option or pass `sql.LevelDefault` to use the committer's default at the root
+and inherit the root level when nested. An explicit nested request must match the root's selected level. A root using the server default reports
+`sql.LevelDefault` for this comparison.
 
 ## Usage
 

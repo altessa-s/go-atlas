@@ -5,8 +5,12 @@
 package uow
 
 //go:generate go tool optgen generate
+//go:generate go tool optgen generate --type=runOptions --option-type=RunOption --output=run_options_gen.go --no-default-modifiers
 
-import "time"
+import (
+	"database/sql"
+	"time"
+)
 
 // DefaultCompensationTimeout bounds the entire post-commit rollback sequence.
 const DefaultCompensationTimeout = 30 * time.Second
@@ -21,4 +25,10 @@ type options struct {
 	// runHooksOutsideTransaction makes [Runner.AfterCommit] run its hook at once when the context carries
 	// no unit of work and no transaction, instead of returning [ErrNoUnitOfWork].
 	runHooksOutsideTransaction bool
+}
+
+type runOptions struct {
+	// WithIsolation selects the isolation level for a root [Runner.Run].
+	// sql.LevelDefault uses the committer's default in a root Run and inherits in a nested Run.
+	isolation sql.IsolationLevel
 }

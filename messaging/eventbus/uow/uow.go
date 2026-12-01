@@ -6,7 +6,9 @@ package uow
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -44,11 +46,35 @@ var (
 	// of an attempt the driver aborted and retried.
 	ErrScopeClosed = errors.New("uow: unit of work is closed")
 
+	// ErrIsolationConflict is matched by [*IsolationConflictError] when a
+	// nested Run requests an isolation level different from its root.
+	ErrIsolationConflict = errors.New("uow: nested transaction isolation conflicts with root")
+
+	// ErrIsolationUnsupported indicates that the Committer did not apply the
+	// requested isolation level. The Run body is not called.
+	ErrIsolationUnsupported = errors.New("uow: committer did not apply requested transaction isolation")
+
 	// ErrUnknownOutcome is matched (errors.Is) by an [*UnknownOutcomeError]:
 	// the body succeeded but the commit did not report success, so the
 	// writes may or may not have committed.
 	ErrUnknownOutcome = errors.New("uow: transaction outcome unknown")
 )
+
+// IsolationConflictError reports a nested isolation request that cannot be
+// satisfied by the root transaction. Root is [sql.LevelDefault] when the
+// transaction uses the database default without reporting a specific level.
+type IsolationConflictError struct {
+	Root      sql.IsolationLevel
+	Requested sql.IsolationLevel
+}
+
+// Error implements [error].
+func (e *IsolationConflictError) Error() string {
+	return fmt.Sprintf("%s: requested %s, root %s", ErrIsolationConflict, e.Requested, e.Root)
+}
+
+// Unwrap returns [ErrIsolationConflict].
+func (e *IsolationConflictError) Unwrap() error { return ErrIsolationConflict }
 
 // Committer runs fn inside a transaction, passing a derived, transaction-scoped
 // context to the body. A nil result from WithTransaction confirms a commit.
@@ -145,13 +171,14 @@ type entry struct {
 // unit holds the registrations of one body attempt of a root Run. It is safe
 // for concurrent registration; once closed it accepts nothing.
 type unit struct {
-	commit  *txscope.CommitReport // confirmation from the adapter that ran this body
-	scope   *txscope.Savepoint    // savepoint at the start of this body attempt
-	runner  *Runner
-	tx      any // the transaction the attempt runs in, as the detector identifies it; nil without a detector
-	mu      sync.Mutex
-	closed  bool
-	entries []entry
+	commit    *txscope.CommitReport // confirmation from the adapter that ran this body
+	scope     *txscope.Savepoint    // savepoint at the start of this body attempt
+	runner    *Runner
+	tx        any // the transaction the attempt runs in, as the detector identifies it; nil without a detector
+	isolation sql.IsolationLevel
+	mu        sync.Mutex
+	closed    bool
+	entries   []entry
 }
 
 func (u *unit) add(e entry) error {
@@ -231,7 +258,8 @@ func New(committer Committer, logger *slog.Logger, opts ...Option) *Runner {
 // Run executes body in a unit of work of r.
 //
 // Root (ctx carries no unit of r): Run calls the Committer, which starts a
-// transaction. Every body attempt gets a fresh unit and the unit of an
+// transaction. [WithIsolation] selects its isolation when the Committer
+// supports it (such as store/postgres.Committer). Every body attempt gets a fresh unit and the unit of an
 // aborted attempt is closed, so a driver retry discards its registrations.
 // When the Committer confirms the transaction committed, Run applies
 // the registrations of the last attempt in registration order (see
@@ -249,15 +277,21 @@ func New(committer Committer, logger *slog.Logger, opts ...Option) *Runner {
 //
 // Nested (ctx carries an open unit of r): Run calls body directly and returns
 // its error as is. Registrations join the enclosing unit and apply only after
-// the outermost commit; the root decides the abort. A nested Run never
+// the outermost commit; the root decides the abort. A nested Run inherits
+// the root isolation and returns [*IsolationConflictError] before calling
+// body if it requests a different level. A nested Run never
 // commits. A panic closes the unit and propagates. If recovered inside the root body,
 // the root refuses commit with [ErrScopeClosed].
 //
 // Closed (ctx carries a closed unit of r): [ErrScopeClosed]; body is not called.
-func (r *Runner) Run(ctx context.Context, body func(ctx context.Context) error) error {
+func (r *Runner) Run(ctx context.Context, body func(ctx context.Context) error, opts ...RunOption) error {
+	o := newRunOptions(opts...)
 	if u, ok := ctx.Value(unitKey{r: r}).(*unit); ok && u != nil {
 		if err := r.joinable(ctx, u); err != nil {
 			return err
+		}
+		if o.isolation != sql.LevelDefault && o.isolation != u.isolation {
+			return &IsolationConflictError{Root: u.isolation, Requested: o.isolation}
 		}
 		if active, _ := ctx.Value(activeKey{}).(*unit); active != u {
 			ctx = context.WithValue(ctx, activeKey{}, u)
@@ -274,10 +308,10 @@ func (r *Runner) Run(ctx context.Context, body func(ctx context.Context) error) 
 	if r.inForeignTransaction(ctx) {
 		return ErrForeignTransaction
 	}
-	return r.runRoot(ctx, body)
+	return r.runRoot(ctx, body, o.isolation)
 }
 
-func (r *Runner) runRoot(ctx context.Context, body func(ctx context.Context) error) error {
+func (r *Runner) runRoot(ctx context.Context, body func(ctx context.Context) error, isolation sql.IsolationLevel) error {
 	var (
 		u        *unit
 		returned bool
@@ -292,7 +326,12 @@ func (r *Runner) runRoot(ctx context.Context, body func(ctx context.Context) err
 		if u != nil {
 			u.close() // the previous attempt was aborted
 		}
-		u = &unit{runner: r, scope: txscope.Current(txCtx), commit: txscope.ReportFrom(txCtx)}
+		effective := txscope.Isolation(txCtx)
+		if isolation != sql.LevelDefault && isolation != effective {
+			returned, bodyErr = true, ErrIsolationUnsupported
+			return bodyErr
+		}
+		u = &unit{runner: r, scope: txscope.Current(txCtx), commit: txscope.ReportFrom(txCtx), isolation: effective}
 		if r.detector != nil {
 			u.tx, _ = r.detector(txCtx)
 		}
@@ -306,7 +345,8 @@ func (r *Runner) runRoot(ctx context.Context, body func(ctx context.Context) err
 		returned = true
 		return bodyErr
 	}
-	err := r.committer.WithTransaction(txscope.WithCommitReporting(ctx), runBody)
+	txCtx := txscope.RequestIsolation(txscope.WithCommitReporting(ctx), isolation)
+	err := r.committer.WithTransaction(txCtx, runBody)
 	if u == nil {
 		return err
 	}
