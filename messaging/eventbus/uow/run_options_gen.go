@@ -10,8 +10,8 @@ import (
 // RunOption is a functional option for configuring runOptions.
 type RunOption func(o *runOptions)
 
-// WithIsolation selects the isolation level for a root [Runner.Run].
-// sql.LevelDefault uses the committer's default in a root Run and inherits in a nested Run.
+// WithIsolation selects the isolation level for a root [Runner.RunWith].
+// A request of [sql.LevelDefault] uses the committer's default at the root and inherits the root level when nested.
 func WithIsolation(v sql.IsolationLevel) RunOption {
 	return func(o *runOptions) {
 		o.isolation = v

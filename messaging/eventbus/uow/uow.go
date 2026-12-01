@@ -255,36 +255,41 @@ func New(committer Committer, logger *slog.Logger, opts ...Option) *Runner {
 	}
 }
 
-// Run executes body in a unit of work of r.
+// Run executes body in a unit of work with the default options. See [Runner.RunWith].
+func (r *Runner) Run(ctx context.Context, body func(ctx context.Context) error) error {
+	return r.RunWith(ctx, body)
+}
+
+// RunWith executes body in a unit of work of r with the supplied options.
 //
-// Root (ctx carries no unit of r): Run calls the Committer, which starts a
+// Root (ctx carries no unit of r): RunWith calls the Committer, which starts a
 // transaction. [WithIsolation] selects its isolation when the Committer
 // supports it (such as store/postgres.Committer). Every body attempt gets a fresh unit and the unit of an
 // aborted attempt is closed, so a driver retry discards its registrations.
-// When the Committer confirms the transaction committed, Run applies
+// When the Committer confirms the transaction committed, RunWith applies
 // the registrations of the last attempt in registration order (see
 // [OnCommit] and [Runner.AfterCommit]) and returns any post-commit and effect errors.
 // When the transaction fails nothing is applied and the error is classified:
 // if the last attempt returned an error, or never returned (it panicked and
 // the Committer recovered the panic), the Committer error is returned as is;
 // if the last attempt returned nil, the failure happened at or after commit
-// and Run returns an [*UnknownOutcomeError] unless the committer reports a definitive abort. With a detector, Run first
+// and RunWith returns an [*UnknownOutcomeError] unless the committer reports a definitive abort. With a detector, RunWith first
 // returns [ErrForeignTransaction] when ctx is inside a transaction r did not
 // start. After a successful root body, the detector must still report the
 // captured transaction as running; otherwise ErrForeignTransaction is returned
 // and registrations are discarded without UnknownOutcomeError. Without a
 // detector, the Committer must report an explicit abort as an error.
 //
-// Nested (ctx carries an open unit of r): Run calls body directly and returns
+// Nested (ctx carries an open unit of r): RunWith calls body directly and returns
 // its error as is. Registrations join the enclosing unit and apply only after
-// the outermost commit; the root decides the abort. A nested Run inherits
+// the outermost commit; the root decides the abort. A nested call inherits
 // the root isolation and returns [*IsolationConflictError] before calling
-// body if it requests a different level. A nested Run never
+// body if it requests a different [sql.IsolationLevel] constant. A nested call never
 // commits. A panic closes the unit and propagates. If recovered inside the root body,
 // the root refuses commit with [ErrScopeClosed].
 //
 // Closed (ctx carries a closed unit of r): [ErrScopeClosed]; body is not called.
-func (r *Runner) Run(ctx context.Context, body func(ctx context.Context) error, opts ...RunOption) error {
+func (r *Runner) RunWith(ctx context.Context, body func(ctx context.Context) error, opts ...RunOption) error {
 	o := newRunOptions(opts...)
 	if u, ok := ctx.Value(unitKey{r: r}).(*unit); ok && u != nil {
 		if err := r.joinable(ctx, u); err != nil {

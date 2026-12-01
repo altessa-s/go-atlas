@@ -188,14 +188,14 @@ func isolation(t testing.TB, pg *uowFixture) {
 	}))
 	require.NoError(t, pg.r.Run(t.Context(), func(ctx context.Context) error {
 		check(ctx, "repeatable read")
-		return pg.r.Run(ctx, func(nested context.Context) error {
+		return pg.r.RunWith(ctx, func(nested context.Context) error {
 			check(nested, "repeatable read")
 			return nil
 		}, uow.WithIsolation(sql.LevelRepeatableRead))
 	}))
-	require.NoError(t, pg.r.Run(t.Context(), func(ctx context.Context) error {
+	require.NoError(t, pg.r.RunWith(t.Context(), func(ctx context.Context) error {
 		check(ctx, "serializable")
-		err := pg.r.Run(ctx, func(context.Context) error {
+		err := pg.r.RunWith(ctx, func(context.Context) error {
 			t.Error("conflicting nested body ran")
 			return nil
 		}, uow.WithIsolation(sql.LevelRepeatableRead))
@@ -245,7 +245,7 @@ func serialization(t testing.TB, pg *uowFixture) {
 		attempts atomic.Int32
 		applied  []int32
 	)
-	require.NoError(t, r.Run(t.Context(), func(ctx context.Context) error {
+	require.NoError(t, r.RunWith(t.Context(), func(ctx context.Context) error {
 		n := attempts.Add(1)
 		if err := r.AfterCommit(ctx, func(context.Context) { applied = append(applied, n) }); err != nil {
 			return err
@@ -266,7 +266,7 @@ func serialization(t testing.TB, pg *uowFixture) {
 		_, err := pg.q.ExecContext(ctx, `UPDATE `+pg.table+` SET v = v + 10 WHERE id = 'counter'`)
 		if n == 1 {
 			kind, _ := postgres.ClassifyContext(ctx, err)
-			require.True(t, kind.RetryableTransaction(), "the first attempt must hit a serialization failure, got %v", err)
+			require.Equal(t, postgres.Serialization, kind, "the first attempt must hit a serialization failure")
 		}
 		return err
 	}, uow.WithIsolation(sql.LevelRepeatableRead)))

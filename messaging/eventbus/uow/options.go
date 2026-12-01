@@ -28,7 +28,7 @@ type options struct {
 }
 
 type runOptions struct {
-	// WithIsolation selects the isolation level for a root [Runner.Run].
-	// sql.LevelDefault uses the committer's default in a root Run and inherits in a nested Run.
+	// WithIsolation selects the isolation level for a root [Runner.RunWith].
+	// A request of [sql.LevelDefault] uses the committer's default at the root and inherits the root level when nested.
 	isolation sql.IsolationLevel
 }

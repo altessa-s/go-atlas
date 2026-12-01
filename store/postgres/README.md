@@ -110,7 +110,7 @@ if err != nil {
     return err
 }
 runner := uow.New(committer, logger)
-return runner.Run(ctx, func(txCtx context.Context) error {
+return runner.RunWith(ctx, func(txCtx context.Context) error {
     return repo.Save(txCtx, item)
 }, uow.WithIsolation(sql.LevelRepeatableRead))
 ```
@@ -122,7 +122,7 @@ The transaction owner alone may call `Commit` or `Rollback`. After completion, c
 binding. Statements and nested transactions through these helpers fail with `sql.ErrTxDone`.
 
 Use `WithTxIsolation(sql.LevelRepeatableRead)` in `NewCommitter` to set the default isolation for write transactions it starts. An explicit
-`uow.WithIsolation(level)` on a root `Runner.Run` overrides that default. With neither configured, PostgreSQL uses its server default.
+`uow.WithIsolation(level)` on a root `Runner.RunWith` overrides that default. With neither configured, PostgreSQL uses its server default.
 
 The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001, 40P01, or 55P03.
 `WithTxRetryDelay` sets the initial positive backoff. `WithTxTimeout` caps the root transaction including backoff and retries. Each attempt gets fresh
