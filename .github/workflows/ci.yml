@@ -73,6 +73,19 @@ jobs:
       - name: Run tests
         run: go test -race -shuffle=on -coverprofile=coverage.out ./...
 
+      - name: Run pinned Typst integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core strace
+          archive=typst-x86_64-unknown-linux-musl.tar.xz
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/typst/typst/releases/download/v0.15.1/$archive"
+          sha256sum --check <<< "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c  $RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          ATLAS_TYPST_BINARY="$RUNNER_TEMP/${archive%.tar.xz}/typst" \
+            ATLAS_TYPST_FONTS=/usr/share/fonts/truetype/dejavu \
+            go test -count=1 -run '^TestIntegration' ./render/typst
+
       - name: Race-test migrations
         run: go -C store/postgres/migrations test -race -shuffle=on ./...
 

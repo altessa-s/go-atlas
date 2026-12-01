@@ -11,6 +11,8 @@ boundaries, not the current physical module layout.
 
 ## Dependency boundaries
 
+`render/typst` depends only on the standard library. Applications supply the templates, fonts, and pinned executable.
+
 Dependencies are governed at the Go package level. Top-level directories describe capabilities, not strictly ordered layers: factories and concrete
 adapters intentionally connect capabilities. Go rejects actual import cycles; a cycle in an aggregated directory diagram is not an import cycle.
 
