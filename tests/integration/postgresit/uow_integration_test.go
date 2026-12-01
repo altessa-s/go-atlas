@@ -83,12 +83,16 @@ func TestUOW(t *testing.T) {
 			}{
 				{"nested commit", nestedCommit}, {"nested abort", nestedAbort}, {"foreign", foreign}, {"another pool", anotherPool}, {"serialization", serialization},
 				{"lost backend", lostBackend}, {"panic", panicRollback}, {"retained", retained}, {"deferred constraint", deferredConstraint}, {"savepoint", savepoint},
+				{"isolation", isolation}, {"lock timeout", lockTimeout},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
 					var opts []postgres.CommitterOption
-					if tc.name == "serialization" {
+					switch tc.name {
+					case "serialization":
 						opts = append(opts, postgres.WithTxRetries(1))
+					case "isolation":
+						opts = append(opts, postgres.WithTxIsolation(sql.LevelRepeatableRead))
 					}
 					tc.run(t, newUOWFixture(t, pooled, opts...))
 				})
@@ -170,6 +174,66 @@ func anotherPool(t testing.TB, pg *uowFixture) {
 	require.Equal(t, 1, count(t, t.Context(), pg.db, pg.table))
 }
 
+func isolation(t testing.TB, pg *uowFixture) {
+	t.Helper()
+	check := func(ctx context.Context, want string) {
+		require.True(t, postgres.InWriteTransaction(ctx))
+		var got string
+		require.NoError(t, pg.q.QueryRowContext(ctx, `SHOW transaction_isolation`).Scan(&got))
+		require.Equal(t, want, got)
+	}
+	require.NoError(t, pg.c.WithTransaction(t.Context(), func(ctx context.Context) error {
+		check(ctx, "repeatable read")
+		return nil
+	}))
+	require.NoError(t, pg.r.Run(t.Context(), func(ctx context.Context) error {
+		check(ctx, "repeatable read")
+		return pg.r.RunWith(ctx, func(nested context.Context) error {
+			check(nested, "repeatable read")
+			return nil
+		}, uow.WithIsolation(sql.LevelRepeatableRead))
+	}))
+	require.NoError(t, pg.r.RunWith(t.Context(), func(ctx context.Context) error {
+		check(ctx, "serializable")
+		err := pg.r.RunWith(ctx, func(context.Context) error {
+			t.Error("conflicting nested body ran")
+			return nil
+		}, uow.WithIsolation(sql.LevelRepeatableRead))
+		conflict, ok := errors.AsType[*uow.IsolationConflictError](err)
+		require.True(t, ok)
+		require.Equal(t, sql.LevelSerializable, conflict.Root)
+		require.Equal(t, sql.LevelRepeatableRead, conflict.Requested)
+		return pg.r.Run(ctx, func(nested context.Context) error {
+			check(nested, "serializable")
+			return nil
+		})
+	}, uow.WithIsolation(sql.LevelSerializable)))
+}
+
+func lockTimeout(t testing.TB, pg *uowFixture) {
+	t.Helper()
+	require.NoError(t, pg.insert(t.Context(), "locked"))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	holder, err := pg.db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback() }()
+	update := `UPDATE ` + pg.table + ` SET v = v + 1 WHERE id = 'locked'`
+	_, err = holder.ExecContext(ctx, update)
+	require.NoError(t, err)
+
+	err = pg.r.Run(ctx, func(ctx context.Context) error {
+		if _, err := pg.q.ExecContext(ctx, `SET LOCAL lock_timeout = '50ms'`); err != nil {
+			return err
+		}
+		_, err := pg.q.ExecContext(ctx, update)
+		return err
+	})
+	require.Equal(t, "55P03", sqldialect.SQLState(err))
+	require.ErrorIs(t, err, postgres.LockNotAvailable)
+	require.True(t, postgres.IsRetryable(err))
+}
+
 // A real serialization failure (SQLSTATE 40001) reruns the body in a new transaction; uow applies only the registrations of the
 // committed attempt.
 func serialization(t testing.TB, pg *uowFixture) {
@@ -181,14 +245,14 @@ func serialization(t testing.TB, pg *uowFixture) {
 		attempts atomic.Int32
 		applied  []int32
 	)
-	require.NoError(t, r.Run(t.Context(), func(ctx context.Context) error {
+	require.NoError(t, r.RunWith(t.Context(), func(ctx context.Context) error {
 		n := attempts.Add(1)
 		if err := r.AfterCommit(ctx, func(context.Context) { applied = append(applied, n) }); err != nil {
 			return err
 		}
-		if _, err := pg.q.ExecContext(ctx, `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`); err != nil {
-			return err
-		}
+		var isolation string
+		require.NoError(t, pg.q.QueryRowContext(ctx, `SHOW transaction_isolation`).Scan(&isolation))
+		require.Equal(t, "repeatable read", isolation)
 		var v int
 		if err := pg.q.QueryRowContext(ctx, `SELECT v FROM `+pg.table+` WHERE id = 'counter'`).Scan(&v); err != nil {
 			return err
@@ -202,10 +266,10 @@ func serialization(t testing.TB, pg *uowFixture) {
 		_, err := pg.q.ExecContext(ctx, `UPDATE `+pg.table+` SET v = v + 10 WHERE id = 'counter'`)
 		if n == 1 {
 			kind, _ := postgres.ClassifyContext(ctx, err)
-			require.True(t, kind.RetryableTransaction(), "the first attempt must hit a serialization failure, got %v", err)
+			require.Equal(t, postgres.Serialization, kind, "the first attempt must hit a serialization failure")
 		}
 		return err
-	}))
+	}, uow.WithIsolation(sql.LevelRepeatableRead)))
 
 	require.Equal(t, int32(2), attempts.Load())
 	require.Equal(t, []int32{2}, applied, "the hook of the discarded attempt never runs")

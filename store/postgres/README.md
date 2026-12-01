@@ -110,9 +110,9 @@ if err != nil {
     return err
 }
 runner := uow.New(committer, logger)
-return runner.Run(ctx, func(txCtx context.Context) error {
+return runner.RunWith(ctx, func(txCtx context.Context) error {
     return repo.Save(txCtx, item)
-})
+}, uow.WithIsolation(sql.LevelRepeatableRead))
 ```
 
 By default the runner uses `committer.DetectTransaction` to recognize open transactions across pools, including joins, savepoints and read-only snapshots.
@@ -121,7 +121,10 @@ The transaction owner alone may call `Commit` or `Rollback`. After completion, c
 `Tx` returns the attached handle and `false`. Use the handle only when it is open. SQL store resolvers and executors treat a retained scope as a closed
 binding. Statements and nested transactions through these helpers fail with `sql.ErrTxDone`.
 
-The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001 or 40P01.
+Use `WithTxIsolation(sql.LevelRepeatableRead)` in `NewCommitter` to set the default isolation for write transactions it starts. An explicit
+`uow.WithIsolation(level)` on a root `Runner.RunWith` overrides that default. With neither configured, PostgreSQL uses its server default.
+
+The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001, 40P01, or 55P03.
 `WithTxRetryDelay` sets the initial positive backoff. `WithTxTimeout` caps the root transaction including backoff and retries. Each attempt gets fresh
 registrations. A replay-enabled committer rejects a join with `ErrUnsafeReplay`; `BeginAsyncCommit` returns the same error inside its body. Cross-pool
 nesting returns `ErrDatabaseMismatch`. Use the supplied context and enlisted repositories throughout a replayable body. Independent writes through a
@@ -152,6 +155,7 @@ Go error type and validated SQLSTATE. The returned error supports `SQLState() st
 | Unique constraint violation       | `Unique`                                  | `ErrAlreadyExists`      |
 | Foreign key or check violation    | `ForeignKey`, `Check`                     | `ErrFailedPrecondition` |
 | Serialization failure or deadlock | `Serialization`, `Deadlock`               |                         |
+| Lock acquisition failure (55P03)  | `LockNotAvailable`                        |                         |
 | Query or context cancellation     | `Canceled`                               |                         |
 | Server statement timeout          | `StatementTimeout`, `Timeout`             |                         |
 | Client context deadline           | `Timeout`                                |                         |

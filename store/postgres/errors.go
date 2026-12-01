@@ -128,6 +128,8 @@ const (
 	Serialization ErrorKind = "serialization"
 	// Deadlock indicates the whole transaction can be retried (40P01).
 	Deadlock ErrorKind = "deadlock"
+	// LockNotAvailable indicates a lock could not be acquired (55P03).
+	LockNotAvailable ErrorKind = "lock_not_available"
 	// ConnectionBeforeSend means the driver guarantees the statement was never sent.
 	ConnectionBeforeSend ErrorKind = "connection_before_send"
 	// ConnectionLost means the server may have executed the statement.
@@ -145,8 +147,10 @@ const (
 // Error makes a known ErrorKind usable as a target for [errors.Is] on diagnostics.
 func (k ErrorKind) Error() string { return string(k) }
 
-// RetryableTransaction reports whether PostgreSQL aborted a transaction for a serialization failure or deadlock.
-func (k ErrorKind) RetryableTransaction() bool { return k == Serialization || k == Deadlock }
+// RetryableTransaction reports whether the kind permits replaying a replay-safe transaction.
+func (k ErrorKind) RetryableTransaction() bool {
+	return k == Serialization || k == Deadlock || k == LockNotAvailable
+}
 
 // Classify returns the error kind and, for integrity violations, the constraint name.
 // PostgreSQL uses SQLSTATE 57014 for both a statement timeout and user cancellation.
@@ -224,6 +228,8 @@ func classifyCommon(err error) classification {
 		return classification{kind: Serialization}
 	case "40P01":
 		return classification{kind: Deadlock}
+	case "55P03":
+		return classification{kind: LockNotAvailable}
 	case "57014":
 		class := classification{queryCanceled: true}
 		switch {
@@ -267,8 +273,8 @@ func IsUniqueViolation(err error) bool {
 	return ok
 }
 
-// IsRetryable reports whether PostgreSQL aborted the transaction for a
-// serialization failure or deadlock. Replay requires a replay-safe transaction.
+// IsRetryable reports whether err identifies a serialization failure, deadlock,
+// or lock unavailability. Replay requires a replay-safe transaction.
 func IsRetryable(err error) bool {
 	kind, _ := Classify(err)
 	return kind.RetryableTransaction()

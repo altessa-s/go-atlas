@@ -63,6 +63,7 @@ func TestDiagnosticClasses(t *testing.T) {
 		{"check", &pgconn.PgError{Code: "23514", ConstraintName: "positive"}, Check, []error{coreerrs.ErrFailedPrecondition}},
 		{"serialization", &pgconn.PgError{Code: "40001"}, Serialization, nil},
 		{"deadlock", stateOnly("40P01"), Deadlock, nil},
+		{"lock not available", stateOnly("55P03"), LockNotAvailable, nil},
 		{"server cancellation", &pgconn.PgError{Code: "57014", Message: "canceling statement due to user request"}, Canceled, nil},
 		{"localized cancellation", stateOnly("57014"), Unknown, []error{Canceled}},
 		{"statement timeout", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}, StatementTimeout, []error{Timeout}},

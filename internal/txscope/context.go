@@ -6,6 +6,7 @@ package txscope
 
 import (
 	"context"
+	"database/sql"
 	"sync/atomic"
 )
 
@@ -14,6 +15,45 @@ import (
 type Key struct{}
 
 func (Key) transactionScoped() {}
+
+type isolationKey struct{ Key }
+
+type isolationSetting struct {
+	level     sql.IsolationLevel
+	requested bool
+}
+
+// RequestIsolation asks the next transaction owner to use level and hides
+// any isolation selected by an earlier owner.
+func RequestIsolation(ctx context.Context, level sql.IsolationLevel) context.Context {
+	if level == sql.LevelDefault && ctx.Value(isolationKey{}) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, isolationKey{}, isolationSetting{level: level, requested: true})
+}
+
+// BeginIsolation resolves the request against the owner's default and marks
+// the returned context with the level used for this transaction.
+func BeginIsolation(ctx context.Context, level sql.IsolationLevel) (context.Context, sql.IsolationLevel) {
+	setting, ok := ctx.Value(isolationKey{}).(isolationSetting)
+	if setting.requested && setting.level != sql.LevelDefault {
+		level = setting.level
+	}
+	if ok || level != sql.LevelDefault {
+		ctx = context.WithValue(ctx, isolationKey{}, isolationSetting{level: level})
+	}
+	return ctx, level
+}
+
+// Isolation reports the level selected by the transaction owner. LevelDefault
+// means the owner left the choice to its database or does not report a level.
+func Isolation(ctx context.Context) sql.IsolationLevel {
+	setting, _ := ctx.Value(isolationKey{}).(isolationSetting)
+	if setting.requested {
+		return sql.LevelDefault
+	}
+	return setting.level
+}
 
 type commitReportingKey struct{ Key }
 

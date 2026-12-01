@@ -6,14 +6,20 @@ package uow_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/altessa-s/go-atlas/internal/txscope"
 	"github.com/altessa-s/go-atlas/messaging/eventbus/uow"
 )
+
+var _ interface {
+	Run(context.Context, func(context.Context) error) error
+} = (*uow.Runner)(nil)
 
 // fakeCommitter invokes fn attempts times (default 1, to simulate a driver
 // retry) and then returns commitErr.
@@ -64,6 +70,41 @@ func TestRun_HappyPathAppliesInOrderNoCompensation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"apply:a", "apply:b"}, rec.events)
+}
+
+func TestRunWith_Isolation(t *testing.T) {
+	t.Parallel()
+
+	r := uow.New(&fakeCommitter{}, nil)
+	body := func(context.Context) error {
+		t.Error("body ran despite isolation error")
+		return nil
+	}
+	require.ErrorIs(t, r.RunWith(t.Context(), body, uow.WithIsolation(sql.LevelRepeatableRead)), uow.ErrIsolationUnsupported)
+	require.NoError(t, r.Run(t.Context(), func(ctx context.Context) error {
+		err := r.RunWith(ctx, body, uow.WithIsolation(sql.LevelRepeatableRead))
+		require.ErrorIs(t, err, uow.ErrIsolationConflict)
+		require.Equal(t, &uow.IsolationConflictError{Root: sql.LevelDefault, Requested: sql.LevelRepeatableRead}, err)
+		return nil
+	}))
+}
+
+func TestRunWith_NestedIsolationRequiresExactConstant(t *testing.T) {
+	t.Parallel()
+
+	r := uow.New(committerFunc(func(ctx context.Context, body func(context.Context) error) error {
+		txCtx, _ := txscope.BeginIsolation(ctx, sql.LevelDefault)
+		return body(txCtx)
+	}), nil)
+	require.NoError(t, r.RunWith(t.Context(), func(ctx context.Context) error {
+		err := r.RunWith(ctx, func(context.Context) error {
+			t.Error("conflicting nested body ran")
+			return nil
+		}, uow.WithIsolation(sql.LevelRepeatableRead))
+		require.ErrorIs(t, err, uow.ErrIsolationConflict)
+		require.Equal(t, &uow.IsolationConflictError{Root: sql.LevelSnapshot, Requested: sql.LevelRepeatableRead}, err)
+		return r.RunWith(ctx, func(context.Context) error { return nil }, uow.WithIsolation(sql.LevelSnapshot))
+	}, uow.WithIsolation(sql.LevelSnapshot)))
 }
 
 func TestRun_BodyErrorAppliesNothing(t *testing.T) {

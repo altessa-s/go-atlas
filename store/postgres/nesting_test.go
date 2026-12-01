@@ -41,7 +41,9 @@ func TestNesting(t *testing.T) {
 				r := uow.New(c, nil, uow.WithDetector(postgres.Transaction))
 				s := &side{c: c, runner: r, fake: fake, run: c.WithTransaction, viaRunner: viaRunner, commit: commit}
 				if viaRunner {
-					s.run = r.Run
+					s.run = func(ctx context.Context, body func(context.Context) error) error {
+						return r.Run(ctx, body)
+					}
 				}
 				return s
 			}
@@ -71,7 +73,7 @@ func TestNesting(t *testing.T) {
 				select {
 				case ctx = <-ready:
 				case err := <-done:
-					t.Fatalf("body never started: %v", err)
+					require.FailNowf(t, "body never started", "%v", err)
 				}
 				return active{ctx: ctx, finish: func() {
 					releaseBody()

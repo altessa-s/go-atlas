@@ -35,6 +35,7 @@ func TestClassify(t *testing.T) {
 		kind      ErrorKind
 	}{
 		{"23505", "", Unique}, {"23503", "", ForeignKey}, {"23514", "", Check}, {"40001", "", Serialization}, {"40P01", "", Deadlock},
+		{"55P03", "", LockNotAvailable},
 		{"57014", "canceling statement due to statement timeout", StatementTimeout}, {"57014", "canceling statement due to user request", Canceled},
 		{"57014", "unrecognized cancellation diagnostic", Unknown}, {"08006", "", ConnectionLost}, {"57P01", "", ConnectionLost}, {"42P01", "", Unknown},
 	} {
@@ -263,8 +264,8 @@ func TestPoolBinding(t *testing.T) {
 }
 
 func TestRetryableTransaction(t *testing.T) {
-	for _, kind := range []ErrorKind{Unique, ForeignKey, Check, Serialization, Deadlock, ConnectionBeforeSend, ConnectionLost, Canceled, Timeout, StatementTimeout, Unknown} {
-		require.Equal(t, kind == Serialization || kind == Deadlock, kind.RetryableTransaction(), string(kind))
+	for _, kind := range []ErrorKind{Unique, ForeignKey, Check, Serialization, Deadlock, LockNotAvailable, ConnectionBeforeSend, ConnectionLost, Canceled, Timeout, StatementTimeout, Unknown} {
+		require.Equal(t, kind == Serialization || kind == Deadlock || kind == LockNotAvailable, kind.RetryableTransaction(), string(kind))
 	}
 }
 

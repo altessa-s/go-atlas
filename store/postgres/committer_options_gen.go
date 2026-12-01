@@ -4,13 +4,22 @@
 package postgres
 
 import (
+	"database/sql"
 	"time"
 )
 
 // CommitterOption is a functional option for configuring committerOptions.
 type CommitterOption func(o *committerOptions)
 
-// WithTxRetries sets the maximum additional attempts after serialization failures or deadlocks.
+// WithTxIsolation sets the isolation level for write transactions started by the committer.
+// sql.LevelDefault uses the server default. A unit of work can override the level per run.
+func WithTxIsolation(v sql.IsolationLevel) CommitterOption {
+	return func(o *committerOptions) {
+		o.txIsolation = v
+	}
+}
+
+// WithTxRetries sets the maximum additional attempts after serialization failures, deadlocks, or lock unavailability.
 func WithTxRetries(v int) CommitterOption {
 	return func(o *committerOptions) {
 		o.txRetries = v

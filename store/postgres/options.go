@@ -9,6 +9,7 @@ package postgres
 
 import (
 	"crypto/tls"
+	"database/sql"
 	"log/slog"
 	"time"
 
@@ -68,10 +69,13 @@ type options struct {
 }
 
 type committerOptions struct {
-	// WithTxRetries sets the maximum additional attempts after serialization failures or deadlocks.
+	// WithTxRetries sets the maximum additional attempts after serialization failures, deadlocks, or lock unavailability.
 	txRetries int
 	// WithTxRetryDelay sets the initial exponential backoff between transaction attempts.
 	txRetryDelay time.Duration `optgen:"default=10*time.Millisecond"`
 	// WithTxTimeout caps the total time for the transaction and all retries. Zero uses the caller's deadline.
 	txTimeout time.Duration
+	// WithTxIsolation sets the isolation level for write transactions started by the committer.
+	// sql.LevelDefault uses the server default. A unit of work can override the level per run.
+	txIsolation sql.IsolationLevel
 }

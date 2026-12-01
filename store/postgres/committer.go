@@ -36,9 +36,10 @@ func (e *uncertainCommit) GoString() string { return e.Error() }
 
 // Committer runs units of work through [WithTransaction] on a caller-owned pool.
 type Committer struct {
-	db      *sql.DB
-	timeout time.Duration
-	policy  *retry.Policy
+	db        *sql.DB
+	timeout   time.Duration
+	policy    *retry.Policy
+	isolation sql.IsolationLevel
 }
 
 // NewCommitter constructs a committer without performing I/O. Whole-body replay is opt-in.
@@ -50,7 +51,7 @@ func NewCommitter(db *sql.DB, opts ...CommitterOption) (*Committer, error) {
 	if o.txRetries < 0 || o.txTimeout < 0 || o.txRetryDelay < 0 {
 		return nil, coreerrs.WrapOperation(coreerrs.ErrInvalidArgument, "negative transaction retries, delay or timeout")
 	}
-	c := &Committer{db: db, timeout: o.txTimeout}
+	c := &Committer{db: db, timeout: o.txTimeout, isolation: o.txIsolation}
 	if o.txRetries > 0 {
 		if o.txRetryDelay == 0 {
 			return nil, coreerrs.WrapOperation(coreerrs.ErrInvalidArgument, "replay requires a positive retry delay")
@@ -163,11 +164,16 @@ func (c *Committer) withTransaction(ctx context.Context, fn func(context.Context
 	}
 	ctx, cancel := corecontext.WithMaxTimeout(ctx, c.timeout)
 	defer cancel()
+	ctx, isolation := txscope.BeginIsolation(ctx, c.isolation)
+	var opts *sql.TxOptions
+	if isolation != sql.LevelDefault {
+		opts = &sql.TxOptions{Isolation: isolation}
+	}
 	if c.policy == nil {
-		return withTransaction(ctx, c.db, nil, fn, outcome)
+		return withTransaction(ctx, c.db, opts, fn, outcome)
 	}
 	err := c.policy.Do(ctx, func(ctx context.Context) error {
-		return withTransaction(ctx, c.db, nil, func(txCtx context.Context) error {
+		return withTransaction(ctx, c.db, opts, func(txCtx context.Context) error {
 			attached(txCtx).life.replay = true
 			return fn(txCtx)
 		}, outcome)
