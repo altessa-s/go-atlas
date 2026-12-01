@@ -137,6 +137,7 @@ security/vault/auth         # Vault authentication
 
 # Service Components
 service                     # General service components
+render/typst                # Bounded Typst PDF rendering
 
 # Transport Layer
 transport                   # General transport layer

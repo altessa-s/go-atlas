@@ -61,6 +61,7 @@ var baseModules = []targetModule{
 	{root: "domain", extra: []string{"proto/gen"}, deps: []string{"core"}},
 	{root: "cache", deps: []string{"core", "observability", "cache/lru", "service/scheduler/schedule"}},
 	{root: "mapping", deps: []string{"core"}},
+	{root: "render/typst"},
 
 	{root: "net"},
 	{root: "net/grpc"},
