@@ -47,6 +47,7 @@ var baseModules = []targetModule{
 	{root: "internal/purgeloop", deps: []string{"core"}},
 	{root: "auth/principal"},
 	{root: "auth/oidc/rules", deps: []string{"core", "cache/lru"}},
+	{root: "expr/celrun", deps: []string{"core", "cache/lru"}},
 	{root: "service/scheduler/task"},
 	{root: "service/scheduler/schedule"},
 	{root: "cache/lru", deps: []string{"core"}},
