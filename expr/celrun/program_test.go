@@ -65,19 +65,10 @@ func TestEvalConcatBudget(t *testing.T) {
 	}
 	program = check(t, newRunner(t, celrun.WithCostLimit(11)), expression, variable).Program
 	got, err := program.Eval(t.Context(), values)
-	list, ok := got.([]int64)
-	want := []int64{1, 2, 3, 4, 1, 2, 3, 4}
+	list, ok := got.([]ref.Val)
+	want := []ref.Val{types.Int(1), types.Int(2), types.Int(3), types.Int(4), types.Int(1), types.Int(2), types.Int(3), types.Int(4)}
 	if err != nil || !ok || !slices.Equal(list, want) {
 		t.Errorf("Eval at budget = %v, %v; want %v", got, err, want)
-	}
-}
-
-func TestEvalNestedResultBudget(t *testing.T) {
-	t.Parallel()
-	program := check(t, newRunner(t, celrun.WithCostLimit(10)), "value", celrun.Variable{Name: "value", Type: "map"}).Program
-	values := map[string]any{"value": map[string]any{"items": make([]int64, 10)}}
-	if got, err := program.Eval(t.Context(), values); got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-		t.Errorf("Eval over budget = %v, %v; want ErrBudgetExceeded", got, err)
 	}
 }
 

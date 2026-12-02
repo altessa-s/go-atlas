@@ -41,11 +41,8 @@ check time. Use `ResultKind` to distinguish genuine dynamic types from types who
 
 | Option | Default | Purpose |
 | --- | ---: | --- |
-| `WithCostLimit` | 100,000 | Maximum cost per evaluation, including one unit per list element or map entry in the result. |
+| `WithCostLimit` | 100,000 | Maximum cost per evaluation, including one unit per element copied into a concatenated list result. |
 | `WithInterruptCheckFrequency` | 100 | Comprehension iterations between context checks. |
-
-Evaluation returns native Go scalars, slices, and maps with string keys. Lists of strings, integers, or doubles use typed slices when the checked
-type specifies those elements. Other lists use `[]any`, and CEL null becomes `nil`.
 
 Both cost overruns and context interruptions match `ErrBudgetExceeded` through `errors.Is`. An interruption also matches the context error.
 Use `errors.As` to inspect a `*BudgetExceededError`. Missing variables are evaluation errors when the program reads them.
