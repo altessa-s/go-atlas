@@ -170,6 +170,50 @@ func TestCheckLimitsAndValidators(t *testing.T) {
 	}
 }
 
+func TestRegexLiteralValidation(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	limits := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}
+	for _, test := range []struct {
+		expression string
+		want       celrun.Span
+	}{
+		{`matches('Ж😀', '😀[')`, celrun.Span{Start: 15, End: 20, Line: 1, Column: 16}},
+		{`'Ж😀'.matches('😀[')`, celrun.Span{Start: 14, End: 19, Line: 1, Column: 15}},
+	} {
+		checked, err := runner.Check(nil, test.expression, limits)
+		if err != nil || checked.Program != nil || len(checked.Issues) != 1 {
+			t.Errorf("Check(%q) = %+v, %v; want one issue", test.expression, checked, err)
+			continue
+		}
+		if issue := checked.Issues[0]; issue.Span != test.want || issue.Message != "invalid matches argument" {
+			t.Errorf("Check(%q) issue = %+v, want invalid matches argument at %+v", test.expression, issue, test.want)
+		}
+	}
+	for _, expression := range []string{`matches('[', '.')`, `'['.matches('.')`, `matches('[', pattern)`, `'['.matches(pattern)`} {
+		program := check(t, runner, expression, celrun.Variable{Name: "pattern", Type: "string"}).Program
+		if got, err := program.Eval(t.Context(), map[string]any{"pattern": "."}); err != nil || got != true {
+			t.Errorf("Eval(%q) = %v, %v; want true", expression, got, err)
+		}
+	}
+}
+
+func TestCheckStopsCountingAtFirstExcessCodePoint(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	limits := celrun.Limits{MaxCodePoints: 4, MaxRecursion: 64, MaxNesting: 3}
+	for _, expression := range []string{"😀1234", "😀1234" + strings.Repeat("Ж", 1000)} {
+		checked, err := runner.Check(nil, expression, limits)
+		want := celrun.Issue{
+			Message: "expression code point size exceeds limit: size: 5, limit 4",
+			Span:    celrun.Span{Start: 0, End: 2, Line: 1, Column: 1},
+		}
+		if err != nil || checked.Program != nil || len(checked.Issues) != 1 || checked.Issues[0] != want {
+			t.Errorf("Check of %d bytes = %+v, %v; want %+v", len(expression), checked, err, want)
+		}
+	}
+}
+
 func TestEnvironmentCacheLimitProfiles(t *testing.T) {
 	t.Parallel()
 	user := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}

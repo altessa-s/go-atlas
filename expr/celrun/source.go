@@ -13,6 +13,7 @@ import (
 
 	"cel.dev/cel-go/common"
 	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/runes"
 	"cel.dev/cel-go/common/types"
 )
 
@@ -41,6 +42,21 @@ type sourceSpans struct {
 	source common.Source
 	text   string
 	points []sourcePoint
+}
+
+func checkSourceSize(text string, limit int) *Issue {
+	if len(text) <= limit {
+		return nil
+	}
+	count := 0
+	for range text {
+		count++
+		if count > limit {
+			err := runes.SizeLimitError{Size: count, Limit: limit}
+			return &Issue{Message: err.Error(), Span: firstSpan(text)}
+		}
+	}
+	return nil
 }
 
 func firstSpan(text string) Span {

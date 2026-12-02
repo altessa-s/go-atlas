@@ -8,11 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"sync"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common"
+	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 
 	"github.com/altessa-s/go-atlas/cache/lru"
@@ -100,10 +103,10 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	if err != nil {
 		return Checked{}, err
 	}
-	source, err := common.NewTextSourceWithLimit(expression, limits.MaxCodePoints)
-	if err != nil {
-		return Checked{Issues: []Issue{{Message: err.Error(), Span: firstSpan(expression)}}}, nil
+	if issue := checkSourceSize(expression, limits.MaxCodePoints); issue != nil {
+		return Checked{Issues: []Issue{*issue}}, nil
 	}
+	source := common.NewTextSource(expression)
 	spans := sourceSpans{source: source, text: expression}
 	parsed, issues := cached.env.ParseSource(source)
 	if errs := issues.Errors(); len(errs) != 0 {
@@ -126,7 +129,7 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	result.CELType = output.String()
 	result.ResultKind = resultKind(output)
 	result.ResultType = displayType(output)
-	result.Program = &Program{program: program}
+	result.Program = &Program{program: program, costLimit: r.options.costLimit}
 	return result, nil
 }
 
@@ -156,7 +159,7 @@ func newEnvironment(variables []Variable, limits Limits) (*cel.Env, error) {
 		cel.EagerlyValidateDeclarations(true),
 		cel.ParserExpressionSizeLimit(limits.MaxCodePoints),
 		cel.ParserRecursionLimit(limits.MaxRecursion),
-		cel.ASTValidators(cel.ValidateRegexLiterals(), cel.ValidateDurationLiterals(), cel.ValidateTimestampLiterals(),
+		cel.ASTValidators(regexLiteralValidator{}, cel.ValidateDurationLiterals(), cel.ValidateTimestampLiterals(),
 			cel.ValidateComprehensionNestingLimit(limits.MaxNesting)),
 	}
 	for _, variable := range variables {
@@ -171,6 +174,31 @@ func newEnvironment(variables []Variable, limits Limits) (*cel.Env, error) {
 	}
 	env, err := cel.NewEnv(opts...)
 	return env, coreerrs.Wrap(err, "create CEL environment")
+}
+
+type regexLiteralValidator struct{}
+
+func (regexLiteralValidator) Name() string { return "celrun.matches" }
+
+func (regexLiteralValidator) Validate(_ *cel.Env, _ cel.ValidatorConfig, tree *ast.AST, issues *cel.Issues) {
+	for _, expr := range ast.MatchDescendants(ast.NavigateAST(tree), ast.FunctionMatcher(overloads.Matches)) {
+		call := expr.AsCall()
+		index := 1
+		if call.IsMemberFunction() {
+			index = 0
+		}
+		args := call.Args()
+		if len(args) <= index || args[index].Kind() != ast.LiteralKind {
+			continue
+		}
+		pattern, ok := args[index].AsLiteral().(types.String)
+		if !ok {
+			continue
+		}
+		if _, err := regexp.Compile(string(pattern)); err != nil {
+			issues.ReportErrorAtID(args[index].ID(), "invalid matches argument")
+		}
+	}
 }
 
 func resultKind(typ *cel.Type) ResultKind {

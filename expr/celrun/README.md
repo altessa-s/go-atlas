@@ -41,7 +41,7 @@ check time. Use `ResultKind` to distinguish genuine dynamic types from types who
 
 | Option | Default | Purpose |
 | --- | ---: | --- |
-| `WithCostLimit` | 100,000 | Maximum CEL runtime cost per evaluation. |
+| `WithCostLimit` | 100,000 | Maximum cost per evaluation, including one unit per element copied into a concatenated list result. |
 | `WithInterruptCheckFrequency` | 100 | Comprehension iterations between context checks. |
 
 Both cost overruns and context interruptions match `ErrBudgetExceeded` through `errors.Is`. An interruption also matches the context error.
