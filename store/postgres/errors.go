@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -50,6 +51,39 @@ func (e *driverDiagnostic) SQLState() string { return sqldialect.SQLState(e.safe
 
 func (e *driverDiagnostic) Is(target error) bool {
 	return slices.Contains(e.matches, target) || errors.Is(e.safe, target) || errors.Is(e.cause, target)
+}
+
+// As lets [errors.As] reach application error types that a transaction body returned, such as a validation error
+// with a field path. Targets declared in driver, network, TLS, OS, I/O or database/sql packages, and interface
+// targets (which would match the driver error itself), never match, so the cause's driver details stay hidden.
+func (e *driverDiagnostic) As(target any) bool {
+	return e.cause != nil && exposable(target) && errors.As(e.cause, target)
+}
+
+// hiddenPackages hold error types that may carry driver, connection or host details.
+var hiddenPackages = [...]string{
+	"github.com/jackc", "github.com/altessa-s/go-atlas/internal", "database/sql", "net", "crypto", "syscall", "os", "io",
+}
+
+func exposable(target any) bool {
+	t := reflect.TypeOf(target)
+	if t == nil || t.Kind() != reflect.Pointer {
+		return false
+	}
+	t = t.Elem()
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	pkg := t.PkgPath()
+	if t.Kind() == reflect.Interface || pkg == "" {
+		return false
+	}
+	for _, hidden := range hiddenPackages {
+		if pkg == hidden || strings.HasPrefix(pkg, hidden+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 func diagnostic(op string, err error) error {
