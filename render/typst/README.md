@@ -26,22 +26,24 @@ result, err := renderer.Render(ctx, typst.Input{
 })
 ```
 
-Call `RunHelper` first in `main` so Linux can re-exec the application, set `RLIMIT_AS` and `RLIMIT_FSIZE`, and then replace the helper
-with Typst. Keep the application startup and package initialization free of side effects that would interfere with this re-exec.
+Call `RunHelper` first in `main` so Linux can re-exec the application, set `RLIMIT_AS`, `RLIMIT_FSIZE`, and `RLIMIT_CORE=0`,
+and set `no_new_privs` before starting Typst. The helper requires `/proc` and validates the re-exec parent and command.
+Run the application without setuid, setgid, or file capabilities and without a sudo rule that permits `SETENV`.
+Keep package initialization free of side effects that would interfere with this re-exec.
 macOS runs Typst directly and enforces the process-group deadline and output checks without either kernel resource limit.
 Other platforms report the renderer as unavailable.
 
 `New` probes Typst **0.15.1** once with a three-second startup budget. It checks the embedded-font exclusion flag in compile help
 and accepts a build without the flag only when `typst info` confirms that embedded fonts are absent.
-If the startup budget or caller context expires while waiting for a process slot, `New` returns the context error.
+If the startup budget or caller context expires while waiting for a process slot or running the probe, `New` returns the context error.
 The renderer logs an unavailable startup result once. Inspect `Availability()` to populate health details and metrics. An unavailable renderer reports
 `missing` or `version_mismatch` and exposes the detected version when it can be parsed.
 
 Supply absolute paths for the executable and a single font directory. The template should name the deployed font families.
-The temporary parent must exist and be writable and defaults to `os.TempDir()`.
+The temporary parent defaults to `os.TempDir()`. If the startup probe cannot create a working directory there, `New` returns a configuration error.
 The defaults are 30 seconds including time waiting for a process slot, two concurrent renders per process, 1 GiB of Linux address
 space, a 3 MiB PDF, and 200 physical pages. If renderer instances use different concurrency limits, active calls share the
-lowest applicable limit. On Linux, the file-size rlimit allows an extra 64 KiB above the PDF byte limit.
+lowest applicable limit. An explicit timeout must be positive. On Linux, the file-size rlimit allows an extra 64 KiB above the PDF byte limit.
 
 Each call gets a private working directory with `main.typ`, `data.json`, and any files under `assets/`. The renderer sets Typst's
 root to that directory and supplies empty package directories. For the pinned CLI it also sets `TYPST_CERT` to a deliberately
@@ -49,6 +51,7 @@ absent file in the working directory. Typst reads that file before making regist
 fails before a connection is made. Recheck this behavior when upgrading Typst.
 See [the pinned downloader implementation](https://github.com/typst/typst/blob/v0.15.1/crates/typst-kit/src/downloader.rs#L140-L162).
 Use application-owned templates without package imports. Read user text with `json("data.json")` and insert it as text.
+Keep user data out of `eval()` and use application-controlled paths for `read()`, `image()`, `include()`, and `import()`.
 Set `CreationTime` to the issue time for reproducible timestamps. Its zero value uses the Unix epoch.
 
 Emit one block record at the start of each reported block and one end record after all document content, including references.

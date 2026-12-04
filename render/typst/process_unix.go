@@ -28,7 +28,7 @@ const (
 // processStderr recognizes Typst's detached diagnostic without retaining document text.
 type processStderr struct {
 	count    int64
-	matched  int
+	matched  int // Matched bytes at the current line start, or -1 after a mismatch.
 	fileSize bool
 }
 
@@ -97,7 +97,7 @@ func runCommand(ctx context.Context, spec command) ([]byte, error) {
 	// Typst uses status 1 for a reported compiler error. A signal or a failure
 	// draining the pipes must not inherit a diagnostic written before that failure.
 	if errors.Is(err, syscall.EFBIG) || (failure.exitCode == 1 && len(spec.args) > 0 &&
-		spec.args[0] == "compile" && stderr.fileSize) {
+		spec.args[0] == compileCommand && stderr.fileSize) {
 		failure.cause = errFileSize
 	}
 	return nil, failure

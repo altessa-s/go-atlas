@@ -178,7 +178,7 @@ func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag b
 	if status.FoundVersion != PinnedVersion {
 		return status, false, nil
 	}
-	help, err := run("compile", "--help")
+	help, err := run(compileCommand, "--help")
 	if ctx.Err() != nil {
 		return status, false, ctx.Err()
 	}
@@ -255,7 +255,7 @@ func (r *Renderer) render(ctx context.Context, input Input) (result Result, err 
 	}
 
 	pdf := filepath.Join(dir, pdfFile)
-	_, err = r.invoke(ctx, dir, timestamp, "compile", pdf)
+	_, err = r.invoke(ctx, dir, timestamp, compileCommand, pdf)
 	// A write at RLIMIT_FSIZE can leave a partial file before returning EFBIG.
 	info, statErr := root.Lstat(pdfFile)
 	if errors.Is(err, errFileSize) || (statErr == nil && info.Mode().IsRegular() && info.Size() > r.opts.maxPDFBytes) {

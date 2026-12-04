@@ -7,6 +7,7 @@ package typst
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,7 +37,10 @@ func TestIntegration(t *testing.T) {
 	if r.embeddedFontFlag {
 		args = append(args, "--ignore-embedded-fonts")
 	}
-	listed, err := runCommand(t.Context(), command{path: binary, dir: t.TempDir(), args: args})
+	list := exec.CommandContext(t.Context(), binary, args...)
+	list.Dir = t.TempDir()
+	list.Env = []string{"HOME=" + list.Dir}
+	listed, err := list.Output()
 	font, _, _ := strings.Cut(string(listed), "\n")
 	if err != nil || font == "" {
 		t.Fatalf("Typst must find a font in ATLAS_TYPST_FONTS: %v", err)

@@ -7,7 +7,6 @@
 package typst
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,33 +16,40 @@ import (
 
 func TestIntegrationNoNetwork(t *testing.T) {
 	binary, fonts := integrationPaths(t)
+	const traceWorker = "ATLAS_TYPST_TRACE_WORKER"
+	if os.Getenv(traceWorker) == "1" {
+		r := integrationRenderer(t, binary, fonts)
+		input := Input{Template: []byte(`#let pkg = "@preview/" + "cetz:0.3.4"
+#import pkg
+`)}
+		if _, err := r.Render(t.Context(), input); err != ErrCompile {
+			t.Fatalf("package import error = %v, want %v", err, ErrCompile)
+		}
+		return
+	}
+
 	strace, err := exec.LookPath("strace")
 	if err != nil {
 		t.Fatal("strace is required for the Linux Typst network test")
 	}
-	r := integrationRenderer(t, binary, fonts)
-	tracePath := filepath.Join(t.TempDir(), "trace")
-	var certPath string
-	r.run = func(ctx context.Context, cmd command) ([]byte, error) {
-		certPath = filepath.Join(cmd.dir, "disabled-network.pem")
-		// Follow worker threads and intercept connections so a regression still runs offline.
-		cmd.args = append([]string{"-ff", "-o", tracePath, "-e", "trace=open,openat,openat2,socket,connect",
-			"-e", "inject=connect:error=ENETUNREACH", "--", cmd.path}, cmd.args...)
-		cmd.path = strace
-		return runCommand(ctx, cmd)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	input := Input{Template: []byte(`#let pkg = "@preview/" + "cetz:0.3.4"
-#import pkg
-`)}
-	if _, err := r.Render(t.Context(), input); err != ErrCompile {
-		t.Fatalf("package import error = %v, want %v", err, ErrCompile)
+	tracePath := filepath.Join(t.TempDir(), "trace")
+	// Trace the whole worker to preserve the renderer's validated helper invocation.
+	cmd := exec.CommandContext(t.Context(), strace, "-ff", "-o", tracePath, "-e", "trace=open,openat,openat2,socket,connect",
+		"-e", "inject=connect:error=ENETUNREACH", "--", self, "-test.run=^TestIntegrationNoNetwork$")
+	cmd.Env = append(os.Environ(), traceWorker+"=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("traced test failed: %v\n%s", err, output)
 	}
 	traces, err := filepath.Glob(tracePath + ".*")
 	if err != nil {
 		t.Fatal(err)
 	}
 	network := regexp.MustCompile(`\bsocket\(AF_INET6?[, ]|\bconnect\(`)
-	missingCert := regexp.MustCompile(`\bopen(?:at2?)?\([^\n]*"` + regexp.QuoteMeta(certPath) + `"[^\n]*\)\s+= -1 ENOENT\b`)
+	missingCert := regexp.MustCompile(`\bopen(?:at2?)?\([^\n]*"[^"\n]*/disabled-network\.pem"[^\n]*\)\s+= -1 ENOENT\b`)
 	var reachedCert bool
 	for _, path := range traces {
 		trace, readErr := os.ReadFile(path)

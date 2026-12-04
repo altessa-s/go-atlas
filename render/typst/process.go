@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	helperEnv   = "GO_ATLAS_TYPST_HELPER"
-	helperValue = "1"
+	helperEnv      = "GO_ATLAS_TYPST_HELPER"
+	helperValue    = "1"
+	compileCommand = "compile"
 )
 
 var errFileSize = errors.New("typst process exceeded file size limit")

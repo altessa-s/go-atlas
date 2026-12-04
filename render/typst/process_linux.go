@@ -7,6 +7,7 @@ package typst
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 const (
 	useHelper         = true
 	helperFailureExit = 125
+	prSetNoNewPrivs   = 38 // Linux UAPI PR_SET_NO_NEW_PRIVS, missing from syscall on some architectures.
 )
 
 func childCommand(spec command) (string, []string, error) {
@@ -27,30 +29,99 @@ func childCommand(spec command) (string, []string, error) {
 
 // RunHelper handles the renderer's Linux re-exec. Call it first in main.
 // In helper mode it replaces the process with Typst or exits if setup fails.
+// Applications using RunHelper must not be setuid, setgid, or file-capability
+// executables, or be invoked through a sudo rule that permits SETENV.
 func RunHelper() {
 	if os.Getenv(helperEnv) != helperValue {
 		return
 	}
-	if len(os.Args) >= 5 && filepath.IsAbs(os.Args[1]) {
-		path := os.Args[1]
-		args := append([]string{path}, os.Args[4:]...)
-		env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, helperEnv+"=") })
-		if setLimit(syscall.RLIMIT_AS, os.Args[2]) && setLimit(syscall.RLIMIT_FSIZE, os.Args[3]) {
-			// #nosec G204 -- only invoked with the configured binary and internal command arguments.
-			_ = syscall.Exec(path, args, env)
-		}
-	}
+	runHelper()
 	os.Exit(helperFailureExit)
 }
 
-func setLimit(resource int, value string) bool {
-	n, err := strconv.ParseUint(value, 10, 64)
+func runHelper() {
+	if len(os.Args) < 5 || !filepath.IsAbs(os.Args[1]) || !helperParent() {
+		return
+	}
+	path, args := os.Args[1], os.Args[4:]
+	dir, epoch := os.Getenv("HOME"), os.Getenv("SOURCE_DATE_EPOCH")
+	memory, memoryErr := strconv.ParseUint(os.Args[2], 10, 64)
+	fileSize, sizeErr := strconv.ParseUint(os.Args[3], 10, 64)
+	if memoryErr != nil || sizeErr != nil || !helperDirectory(dir) || !validHelperArgs(dir, epoch, args, memory, fileSize) {
+		return
+	}
+
+	// no_new_privs is per thread. Exec must use the thread that set it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0)
+	if errno != 0 || !setLimit(syscall.RLIMIT_CORE, 0) ||
+		(memory != 0 && !setLimit(syscall.RLIMIT_AS, memory)) ||
+		(fileSize != 0 && !setLimit(syscall.RLIMIT_FSIZE, fileSize)) {
+		return
+	}
+	// #nosec G204 -- only a re-exec from the application can dispatch its configured executable and validated Typst arguments.
+	_ = syscall.Exec(path, append([]string{path}, args...), childEnvironment(dir, epoch))
+}
+
+func helperParent() bool {
+	if os.Getuid() != os.Geteuid() || os.Getgid() != os.Getegid() {
+		return false
+	}
+	const selfPath = "/proc/self/exe"
+	self, err := os.Stat(selfPath)
+	if err != nil || self.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		return false
+	}
+	if _, xattrErr := syscall.Getxattr(selfPath, "security.capability", nil); xattrErr != syscall.ENODATA && xattrErr != syscall.ENOTSUP {
+		return false
+	}
+	parent, err := os.Stat("/proc/" + strconv.Itoa(os.Getppid()) + "/exe")
+	return err == nil && os.SameFile(self, parent)
+}
+
+func helperDirectory(dir string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
+	}
+	cwd, err := os.Stat(".")
 	if err != nil {
 		return false
 	}
-	if n == 0 {
+	info, err := os.Stat(dir)
+	return err == nil && os.SameFile(cwd, info)
+}
+
+func validHelperArgs(dir, epoch string, args []string, memory, fileSize uint64) bool {
+	if slices.Equal(args, []string{"--version"}) || slices.Equal(args, []string{compileCommand, "--help"}) ||
+		slices.Equal(args, []string{"info", "--format", "json"}) {
 		return true
 	}
+	const fontArg = 4
+	if len(args) <= fontArg || memory == 0 || fileSize == 0 {
+		return false
+	}
+	fonts := args[fontArg]
+	if !filepath.IsAbs(fonts) || strings.ContainsRune(fonts, filepath.ListSeparator) {
+		return false
+	}
+	timestamp, err := strconv.ParseInt(epoch, 10, 64)
+	if err != nil || timestamp < 0 {
+		return false
+	}
+	lastArg := reportSelector
+	switch args[0] {
+	case compileCommand:
+		lastArg = filepath.Join(dir, pdfFile)
+	case "query":
+	default:
+		return false
+	}
+	embeddedFontFlag := slices.Contains(args, "--ignore-embedded-fonts")
+	return slices.Equal(args, renderArgs(dir, fonts, epoch, args[0], lastArg, embeddedFontFlag))
+}
+
+func setLimit(resource int, n uint64) bool {
 	var limit syscall.Rlimit
 	if syscall.Getrlimit(resource, &limit) != nil {
 		return false
