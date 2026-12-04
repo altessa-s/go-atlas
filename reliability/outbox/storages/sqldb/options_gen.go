@@ -38,7 +38,7 @@ func WithListener(v Listener) Option {
 	}
 }
 
-// WithLogger sets the logger for subscription failures and ordering-index warnings.
+// WithLogger sets the logger for subscription failures and predecessor plan check failures.
 // Nothing is logged by default.
 func WithLogger(v *slog.Logger) Option {
 	return func(o *options) {

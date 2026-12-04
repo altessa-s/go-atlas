@@ -40,7 +40,7 @@ type options struct {
 	// one — nil, or a typed nil — the store reports [outbox.ErrWatchUnsupported].
 	// PostgreSQL only: [New] rejects it on MySQL with [ErrNotifyUnsupported].
 	listener Listener
-	// WithLogger sets the logger for subscription failures and ordering-index warnings.
+	// WithLogger sets the logger for subscription failures and predecessor plan check failures.
 	// Nothing is logged by default.
 	logger *slog.Logger `optgen:"default=slog.New(slog.DiscardHandler),notnil"`
 }

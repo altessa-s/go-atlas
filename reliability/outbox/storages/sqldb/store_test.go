@@ -329,14 +329,15 @@ func TestFetchLocksLargeBatchesInChunks(t *testing.T) {
 	require.Equal(t, 2500, total)
 }
 
-func withValidOrderIndex(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
-	return withOrderIndexCatalog(`[{}]`, respond)
-}
+const explainClaim = "EXPLAIN (FORMAT JSON) "
 
-func withOrderIndexCatalog(catalog string, respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
+func withUsableProbe(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
 	return func(query string, args []any) testhelpers.FakeSQLReply {
-		if strings.HasPrefix(query, "SELECT COALESCE(pg_catalog.json_agg(") {
-			return testhelpers.FakeSQLReply{Columns: []string{"indexes"}, Rows: [][]driver.Value{{catalog}}}
+		if strings.HasPrefix(query, explainClaim) {
+			return testhelpers.FakeSQLReply{
+				Columns: []string{"QUERY PLAN"},
+				Rows:    [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Node Type":"Index Scan"}]}]}}]`}},
+			}
 		}
 		return respond(query, args)
 	}
@@ -379,16 +380,25 @@ func TestClaimSQL(t *testing.T) {
 					from += " AS candidate"
 					guard, setup = tc.guard, tc.setup
 				}
-				db, fake := testhelpers.NewFakeSQL(t, withValidOrderIndex(readyRows(nil, 0)))
+				db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(readyRows(nil, 0)))
 				store, err := sqldb.New(db, tc.dialect, opts...)
 				require.NoError(t, err)
 				_, err = store.FetchUnprocessedEvents(t.Context(), 17)
 				require.NoError(t, err)
 				calls := fake.Calls()
 				if ordered && tc.dialect == sqldb.DialectPostgres {
-					require.Contains(t, calls[1].Query, "FROM pg_catalog.pg_index")
-					require.True(t, calls[1].InTx)
-					calls = append(calls[:1], calls[2:]...)
+					settings := []string{"enable_seqscan", "enable_bitmapscan", "enable_tidscan", "enable_sort"}
+					require.Greater(t, len(calls), len(settings)+1)
+					for i, setting := range settings {
+						require.Equal(t, "SET LOCAL "+setting+" = off", calls[i].Query)
+						require.True(t, calls[i].InTx)
+					}
+					probe := calls[len(settings)]
+					require.True(t, probe.InTx)
+					require.Equal(t, explainClaim+calls[len(settings)+2].Query, probe.Query)
+					require.Equal(t, []any{"pending", int64(1)}, probe.Args)
+					require.Equal(t, 1, fake.Rollbacks(), "planner transaction is rolled back")
+					calls = calls[len(settings)+1:]
 				}
 				require.Len(t, calls, len(setup)+2)
 				for i, stmt := range setup {
@@ -420,12 +430,12 @@ func TestClaimSQL(t *testing.T) {
 
 func TestOrderedClaimRollsBackWhenDisablingJITFails(t *testing.T) {
 	t.Parallel()
-	db, fake := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+	db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(func(query string, args []any) testhelpers.FakeSQLReply {
 		if query == "SET LOCAL jit = off" {
 			return testhelpers.FakeSQLReply{Err: errBoom}
 		}
 		return ok(query, args)
-	})
+	}))
 	store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
 	require.NoError(t, err)
 
@@ -433,15 +443,16 @@ func TestOrderedClaimRollsBackWhenDisablingJITFails(t *testing.T) {
 	require.ErrorIs(t, err, errBoom)
 	require.ErrorContains(t, err, "disable JIT for the outbox claim")
 	require.Empty(t, claimed)
-	require.Len(t, fake.Calls(), 1)
-	require.Equal(t, 1, fake.Rollbacks())
+	calls := fake.Calls()
+	require.Equal(t, "SET LOCAL jit = off", calls[len(calls)-1].Query)
+	require.Equal(t, 2, fake.Rollbacks())
 	require.Zero(t, fake.Commits())
 }
 
 func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 	t.Parallel()
 	created := time.Now()
-	db, _ := testhelpers.NewFakeSQL(t, withValidOrderIndex(func(query string, args []any) testhelpers.FakeSQLReply {
+	db, _ := testhelpers.NewFakeSQL(t, withUsableProbe(func(query string, args []any) testhelpers.FakeSQLReply {
 		if !strings.HasPrefix(query, "SELECT") {
 			return testhelpers.FakeSQLReply{Affected: 1}
 		}
@@ -473,14 +484,14 @@ func TestEnsureSchemaKeyOrder(t *testing.T) {
 	t.Parallel()
 	for _, dialect := range []sqldb.Dialect{sqldb.DialectPostgres, sqldb.DialectMySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			db, fake := testhelpers.NewFakeSQL(t, withValidOrderIndex(ok))
+			db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(ok))
 			store, err := sqldb.New(db, dialect, sqldb.WithKeyOrder())
 			require.NoError(t, err)
 			require.NoError(t, store.EnsureSchema(t.Context()))
 			calls := fake.Calls()
 			if dialect == sqldb.DialectPostgres {
-				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-2].Query)
-				require.Contains(t, calls[len(calls)-1].Query, "FROM pg_catalog.pg_index")
+				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-6].Query)
+				require.True(t, strings.HasPrefix(calls[len(calls)-1].Query, explainClaim))
 			} else {
 				require.Len(t, calls, 1)
 				require.Contains(t, calls[0].Query, "INDEX `events_outbox_order_key_idx` (order_key(255), status, seq)")

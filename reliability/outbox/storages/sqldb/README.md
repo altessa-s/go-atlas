@@ -47,7 +47,7 @@ A zero threshold checks every reused connection and adds a round trip per checko
 | `WithNotify`        | off                    | Every save runs `pg_notify` on the notification channel in its transaction (PostgreSQL only) |
 | `WithNotifyChannel` | derived from the table | Enables `WithNotify` on the given channel: a plain identifier of at most 63 characters       |
 | `WithListener`      | none                   | `Listener` that `Watch` subscribes through (PostgreSQL only); nil or a typed nil is none     |
-| `WithLogger`        | discard                | Logger for subscription failures and ordering-index warnings                                               |
+| `WithLogger`        | discard                | Logger for subscription and predecessor plan check failures                                               |
 
 On MySQL `WithNotify`, `WithNotifyChannel` and `WithListener` fail `New` with `ErrNotifyUnsupported`; an invalid channel fails with
 `ErrInvalidNotifyChannel`.
@@ -213,16 +213,18 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS events_outbox_order_key_idx
 ALTER TABLE events_outbox ADD INDEX events_outbox_order_key_idx (order_key(255), status, seq);
 ```
 
-Use the partial B-tree above for ordered PostgreSQL claims. The index can have a different name, additional trailing keys, or
-`INCLUDE` columns. `EnsureSchema` checks the catalog after applying DDL and retries the catalog read once if the driver can confirm
-the connection failed before sending it. With migration-managed schemas, including the default `ensureSchema: false`, the first
-ordered claim performs the check.
+After applying PostgreSQL DDL, `EnsureSchema` checks that the planner can use an index for the ordered predecessor probe.
+The first ordered claim runs the same check for migration-managed schemas, including the default `ensureSchema: false`.
+The check uses `EXPLAIN (FORMAT JSON)` on the production claim SQL. A read-only transaction on the store's pool locally discourages
+sequential, bitmap, and TID scans and sorts. A remaining scan of one of those types on the outbox or a sort in the predecessor subplan
+returns a configuration error with repair SQL. The ordinary status index can filter rows and still require a sort to find the nearest predecessor.
+Index names, trailing keys, and `INCLUDE` columns are decided by the planner.
 
-The check returns a configuration error with repair SQL if every candidate is missing, unusable, or has incompatible leading keys.
-A failed concurrent build can leave an invalid index behind, which `IF NOT EXISTS` skips. Rebuild it or remove it and rerun the migration.
-If an index passes the catalog checks but the store cannot verify its key expression or partial predicate, ordered claims proceed and
-`WithLogger` receives one warning per store. Slow claims can indicate that PostgreSQL cannot use the index for the predecessor probe.
-Schema setup and claims both cache an accepted check. Failed checks can be retried after repair. Restart dispatchers after index changes.
+A failed concurrent build can leave an invalid index behind. PostgreSQL ignores it when planning and `CREATE INDEX IF NOT EXISTS` skips it.
+Rebuild it or remove it and rerun the migration. The store caches a successful plan check. Restart dispatchers to check subsequent index changes.
+The pool retries driver-confirmed pre-send connection loss in a fresh read-only transaction. `EnsureSchema` returns other check failures.
+Claims give the check at most one second and at most half the remaining claim deadline, log a check failure once per store through
+`WithLogger`, and proceed with dispatch. The next claim retries the check.
 
 Upgrade all ordered dispatchers before producers start using aggregate keys. Drain any topic-keyed events that must precede the first
 aggregate-keyed events. An older `key_order` index on `topic` can be removed once its dispatchers have stopped.
