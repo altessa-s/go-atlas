@@ -85,6 +85,8 @@ func TestReject(t *testing.T) {
 		{name: "undeclared prefix", src: svg(`<f:rect/>`), want: svgsanitize.ErrMalformed},
 		{name: "unbound prefix resembles namespace", src: svg(`<f:rect xmlns:f="f" g:x="1"/>`), want: svgsanitize.ErrMalformed},
 		{name: "trailing content", src: svg(`<rect/>`) + `<![CDATA[ ]]>`, want: svgsanitize.ErrMalformed},
+		{name: "surrogate attribute reference", src: svg(`<rect fill="&#xD800;"/>`), want: svgsanitize.ErrMalformed},
+		{name: "surrogate text reference", src: svg(`<rect/>&#57343;`), want: svgsanitize.ErrMalformed},
 		{name: "invalid character", src: svg("<rect/>\x01"), want: svgsanitize.ErrMalformed},
 		{name: "directive", src: `<!DOCTYPE svg [<!ENTITY x SYSTEM "https://example.com/entity">]>` + svg(`<rect/>`), want: svgsanitize.ErrDirective},
 		{name: "entity", src: svg(`<rect x="&external;"/>`), want: svgsanitize.ErrMalformed},
@@ -138,5 +140,51 @@ func TestNumbers(t *testing.T) {
 				t.Errorf("invalid %s: root viewBox = %v", invalid, err)
 			}
 		})
+	}
+}
+
+func TestRemoveUnboundedDashPatterns(t *testing.T) {
+	t.Parallel()
+	const decl = `<?xml version="1.0" encoding="UTF-8"?>`
+	const path = `<path d="M0 0H10" stroke="red"/>`
+	for _, tc := range []struct{ name, in, want string }{
+		{"direct", `<path d="M0 0H10" stroke="red" stroke-dasharray="1e-20 1e-20"/>`, path},
+		{"inherited", `<g stroke-dasharray="1e-20 1e-20">` + path + `</g>`, `<g>` + path + `</g>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := []byte(decl + svg(tc.in))
+			if err := svgsanitize.Verify(in, svgsanitize.Limits{}); !errors.Is(err, svgsanitize.ErrNotCanonical) {
+				t.Errorf("Verify = %v, want ErrNotCanonical", err)
+			}
+			got, report, err := svgsanitize.Sanitize(in, svgsanitize.Limits{})
+			if want := decl + svg(tc.want); err != nil || string(got) != want || report.RemovedAttributes != 1 {
+				t.Errorf("Sanitize = %q, %+v, %v, want %q with one removed attribute", got, report, err, want)
+			}
+		})
+	}
+}
+
+func TestClipPathPaintReferences(t *testing.T) {
+	t.Parallel()
+	const prefix = `<?xml version="1.0" encoding="UTF-8"?>` + openSVG + `<defs><linearGradient id="paint"/>`
+	const suffix = `<rect fill="url(#paint)" clip-path="url(#clip)"/></svg>`
+	in := []byte(prefix + `<clipPath id="clip" fill="url(#paint)" stroke="url(#paint)"><rect fill="red"/></clipPath></defs>` + suffix)
+	if err := svgsanitize.Verify(in, svgsanitize.Limits{}); !errors.Is(err, svgsanitize.ErrNotCanonical) {
+		t.Errorf("Verify = %v, want ErrNotCanonical", err)
+	}
+	got, report, err := svgsanitize.Sanitize(in, svgsanitize.Limits{})
+	want := prefix + `<clipPath id="clip"><rect fill="red"/></clipPath></defs>` + suffix
+	if err != nil || string(got) != want || report.RemovedAttributes != 2 {
+		t.Errorf("Sanitize = %q, %+v, %v, want %q with two removed attributes", got, report, err, want)
+	}
+}
+
+func TestLiteralAndValidXMLReferences(t *testing.T) {
+	t.Parallel()
+	in := svg(`<rect fill="r&#x65;&#100;"/><!-- &#xD800; --><![CDATA[&#55296;]]>&amp;#xD800;&#xFFFD;&#x10000;`)
+	got, _, err := svgsanitize.Sanitize([]byte(in), svgsanitize.Limits{})
+	if err != nil || !strings.HasSuffix(string(got), svg(`<rect fill="red"/>`)) {
+		t.Errorf("Sanitize = %q, %v", got, err)
 	}
 }

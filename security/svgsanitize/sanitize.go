@@ -145,11 +145,15 @@ func Verify(src []byte, limits Limits) error {
 
 func validXMLCharacters(src []byte) bool {
 	for _, r := range string(src) {
-		if (r < ' ' && r != '\t' && r != '\n' && r != '\r') || r == '\ufffe' || r == '\uffff' {
+		if !validXMLCharacter(r) {
 			return false
 		}
 	}
 	return true
+}
+
+func validXMLCharacter(r rune) bool {
+	return (r >= ' ' || r == '\t' || r == '\n' || r == '\r') && r != '\ufffe' && r != '\uffff' && utf8.ValidRune(r)
 }
 
 func (n *node) write(out *bytes.Buffer, limit int, root bool) error {

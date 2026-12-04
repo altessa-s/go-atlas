@@ -79,12 +79,12 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 		"stroke-opacity", "stroke-miterlimit", "stroke-dashoffset", "opacity", "offset", "stop-opacity":
 		return validLength(value)
 	case "viewBox":
-		v, ok := numberList(value, false)
+		v, ok := numberList(value)
 		return ok && len(v) == 4 && v[2] > 0 && v[2] <= maxViewBoxSide && v[3] > 0 && v[3] <= maxViewBoxSide
 	case "preserveAspectRatio":
 		return aspectPattern.MatchString(value)
 	case attrFill, attrStroke:
-		return validColor(value) || (!isGradient(n.name) && n.name != tagStop && reference(value) != "")
+		return validColor(value) || (n.name != tagClipPath && !isGradient(n.name) && n.name != tagStop && reference(value) != "")
 	case "stop-color":
 		return validColor(value)
 	case attrClipPath:
@@ -93,13 +93,13 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 		_, ok := pathMetrics(value)
 		return ok
 	case attrPoints:
-		_, ok := numberList(value, false)
+		_, ok := numberList(value)
 		return ok
 	case "transform", "gradientTransform":
 		return validTransform(value)
 	case "stroke-dasharray":
-		_, ok := numberList(value, true)
-		return value == "none" || ok
+		// Dash counts depend on geometry and inherited values.
+		return value == "none"
 	default:
 		return validKeyword(name, value)
 	}
@@ -146,7 +146,7 @@ func validColor(value string) bool {
 	if !ok {
 		return false
 	}
-	values, ok := numberList(args, false)
+	values, ok := numberList(args)
 	return ok && ((name == "rgb" && len(values) == 3) || (name == "rgba" && len(values) == 4))
 }
 
@@ -163,7 +163,7 @@ func validTransform(value string) bool {
 		if !ok {
 			return false
 		}
-		values, ok := numberList(args, false)
+		values, ok := numberList(args)
 		if !ok || !validTransformArity(strings.TrimRight(name, xmlSpace), len(values)) {
 			return false
 		}
@@ -319,7 +319,7 @@ func boundedNumber(value string) (float64, bool) {
 	return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) && math.Abs(n) <= maxNumberValue
 }
 
-func numberList(value string, lengths bool) ([]float64, bool) {
+func numberList(value string) ([]float64, bool) {
 	value = strings.Trim(value, xmlSpace)
 	var numbers []float64
 	for {
@@ -330,13 +330,6 @@ func numberList(value string, lengths bool) ([]float64, bool) {
 		}
 		numbers = append(numbers, n)
 		rest := value[len(token):]
-		if lengths {
-			if withoutPercent, percent := strings.CutPrefix(rest, "%"); percent {
-				rest = withoutPercent
-			} else {
-				rest, _ = strings.CutPrefix(rest, "px")
-			}
-		}
 		if rest == "" {
 			return numbers, true
 		}

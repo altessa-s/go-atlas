@@ -27,4 +27,5 @@ if err != nil {
 
 The root requires a finite, positive-size `viewBox`. Shapes, groups, definitions, gradients and clip paths can survive filtering.
 Scripts, styling, text, and foreign content are discarded. Paint and clip references must point to retained definitions of the appropriate kind
-in the same document. Errors are matchable with `errors.Is`.
+in the same document. A clip path cannot reference a paint server. Dash patterns are discarded because the geometry budget
+does not bound the number of rendered dashes. Errors are matchable with `errors.Is`.

@@ -9,7 +9,9 @@ import (
 	"encoding/xml"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -59,7 +61,8 @@ func (d *document) parse(src []byte) error {
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
-			if !separatedAttributes(src[start:dec.InputOffset()]) {
+			raw := src[start:dec.InputOffset()]
+			if !separatedAttributes(raw) || !validCharacterReferences(raw) {
 				return ErrMalformed
 			}
 			if err := d.start(t, &frames, namespaces); err != nil {
@@ -91,12 +94,36 @@ func checkOtherToken(token xml.Token, raw []byte, first, outsideRoot bool) error
 		if outsideRoot && len(bytes.Trim(raw, xmlSpace)) != 0 {
 			return ErrMalformed
 		}
+		if !bytes.HasPrefix(raw, []byte("<![CDATA[")) && !validCharacterReferences(raw) {
+			return ErrMalformed
+		}
 	case xml.Comment:
 		if bytes.HasSuffix(t, []byte("-")) {
 			return ErrMalformed
 		}
 	}
 	return nil
+}
+
+// encoding/xml can replace a surrogate reference with U+FFFD. Check the raw
+// token so the replacement cannot hide an invalid XML character.
+func validCharacterReferences(src []byte) bool {
+	for {
+		_, rest, found := bytes.Cut(src, []byte("&#"))
+		if !found {
+			return true
+		}
+		digits, rest, terminated := bytes.Cut(rest, []byte(";"))
+		base := 10
+		if hex, ok := bytes.CutPrefix(digits, []byte("x")); ok {
+			digits, base = hex, 16
+		}
+		code, err := strconv.ParseUint(string(digits), base, 32)
+		if !terminated || err != nil || code > utf8.MaxRune || !validXMLCharacter(rune(code)) {
+			return false
+		}
+		src = rest
+	}
 }
 
 // The XML decoder accepts consecutive attributes with no intervening space.
