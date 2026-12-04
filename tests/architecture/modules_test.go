@@ -52,6 +52,7 @@ var baseModules = []targetModule{
 	{root: "service/scheduler/schedule"},
 	{root: "cache/lru", deps: []string{"core"}},
 	{root: "security/secrets/sealbox"},
+	{root: "security/svgsanitize"},
 
 	{root: "config", deps: []string{
 		"core", "net", "service/scheduler/schedule", "internal/sqlident", "internal/retryqueuefields", "internal/transportconfig", "auth/oidc/rules",

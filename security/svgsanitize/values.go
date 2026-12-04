@@ -1,0 +1,356 @@
+// Copyright 2021-2026 ALTESSA SOLUTIONS INC. All rights reserved.
+// Use of this source code is governed by license that can be found in
+// the LICENSE file.
+
+package svgsanitize
+
+import (
+	"encoding/xml"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	attrStroke         = "stroke"
+	attrClipPath       = "clip-path"
+	tagClipPath        = "clipPath"
+	tagStop            = "stop"
+	attrPoints         = "points"
+	attrFill           = "fill"
+	maxNumberChars     = 12
+	maxNumberValue     = 1_000_000
+	maxDecimalExponent = 308
+	minDecimalExponent = -324
+	maxViewBoxSide     = 10_000
+	numberPattern      = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
+	pathLetters        = "MmZzLlHhVvCcSsQqTtAa"
+)
+
+var (
+	numberToken   = regexp.MustCompile(numberPattern)
+	numberPrefix  = regexp.MustCompile("^" + numberPattern)
+	pathCommands  = regexp.MustCompile("[" + pathLetters + "]")
+	idPattern     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
+	colorPattern  = regexp.MustCompile(`^(?:[A-Za-z]+|#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}))$`)
+	aspectPattern = regexp.MustCompile(
+		`^(?:defer[ \t\r\n]+)?(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max))(?:[ \t\r\n]+(?:meet|slice))?$`)
+)
+
+var attributeOrder = [...]string{
+	"id", "viewBox", "preserveAspectRatio", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
+	"width", "height", "d", attrPoints, "transform",
+	attrFill, "fill-opacity", "fill-rule", attrStroke, "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
+	"stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "opacity", attrClipPath, "clip-rule", "clipPathUnits",
+	"offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform", "spreadMethod",
+}
+
+func (d *document) keep(name string, attrs []xml.Attr, root bool, f frame) *node {
+	n := &node{name: name, attrs: make(map[string]string)}
+	if !f.inDefinition && isShape(name) {
+		d.drawable = true
+	}
+	for _, attr := range attrs {
+		value := strings.Trim(attr.Value, xmlSpace)
+		if attr.Name.Space != "" || !keepAttribute(n, attr.Name.Local, value, root, f) {
+			d.report.RemovedAttributes++
+			continue
+		}
+		if attr.Name.Local == "id" {
+			if d.ids[value] != nil {
+				d.report.RemovedAttributes++
+				continue
+			}
+			d.ids[value] = n
+		}
+		n.attrs[attr.Name.Local] = value
+	}
+	return n
+}
+
+func keepAttribute(n *node, name, value string, root bool, f frame) bool {
+	switch name {
+	case "id":
+		return idPattern.MatchString(value)
+	case "width", "height":
+		return !root && validLength(value)
+	case "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "fill-opacity", "stroke-width",
+		"stroke-opacity", "stroke-miterlimit", "stroke-dashoffset", "opacity", "offset", "stop-opacity":
+		return validLength(value)
+	case "viewBox":
+		v, ok := numberList(value, false)
+		return ok && len(v) == 4 && v[2] > 0 && v[2] <= maxViewBoxSide && v[3] > 0 && v[3] <= maxViewBoxSide
+	case "preserveAspectRatio":
+		return aspectPattern.MatchString(value)
+	case attrFill, attrStroke:
+		return validColor(value) || (!isGradient(n.name) && n.name != tagStop && reference(value) != "")
+	case "stop-color":
+		return validColor(value)
+	case attrClipPath:
+		return !f.inClip && !isGradient(n.name) && n.name != tagStop && (value == "none" || reference(value) != "")
+	case "d":
+		_, ok := pathMetrics(value)
+		return ok
+	case attrPoints:
+		_, ok := numberList(value, false)
+		return ok
+	case "transform", "gradientTransform":
+		return validTransform(value)
+	case "stroke-dasharray":
+		_, ok := numberList(value, true)
+		return value == "none" || ok
+	default:
+		return validKeyword(name, value)
+	}
+}
+
+func validKeyword(name, value string) bool {
+	switch name {
+	case "fill-rule", "clip-rule":
+		return value == "nonzero" || value == "evenodd"
+	case "stroke-linecap":
+		return value == "butt" || value == "round" || value == "square"
+	case "stroke-linejoin":
+		return value == "miter" || value == "round" || value == "bevel" || value == "miter-clip" || value == "arcs"
+	case "clipPathUnits", "gradientUnits":
+		return value == "userSpaceOnUse" || value == "objectBoundingBox"
+	case "spreadMethod":
+		return value == "pad" || value == "reflect" || value == "repeat"
+	default:
+		return false
+	}
+}
+
+func reference(value string) string {
+	fragment, ok := strings.CutPrefix(value, "url(#")
+	if !ok {
+		return ""
+	}
+	fragment, ok = strings.CutSuffix(fragment, ")")
+	if ok && idPattern.MatchString(fragment) {
+		return fragment
+	}
+	return ""
+}
+
+func validColor(value string) bool {
+	if colorPattern.MatchString(value) {
+		return true
+	}
+	name, args, ok := strings.Cut(value, "(")
+	if !ok || (name != "rgb" && name != "rgba") {
+		return false
+	}
+	args, ok = strings.CutSuffix(args, ")")
+	if !ok {
+		return false
+	}
+	values, ok := numberList(args, false)
+	return ok && ((name == "rgb" && len(values) == 3) || (name == "rgba" && len(values) == 4))
+}
+
+func validTransform(value string) bool {
+	if value == "" {
+		return false
+	}
+	for {
+		name, rest, ok := strings.Cut(value, "(")
+		if !ok {
+			return false
+		}
+		args, rest, ok := strings.Cut(rest, ")")
+		if !ok {
+			return false
+		}
+		values, ok := numberList(args, false)
+		if !ok || !validTransformArity(strings.TrimRight(name, xmlSpace), len(values)) {
+			return false
+		}
+		if strings.Trim(rest, xmlSpace) == "" {
+			return true
+		}
+		value, ok = afterSeparator(rest)
+		if !ok {
+			return false
+		}
+	}
+}
+
+func validTransformArity(name string, count int) bool {
+	switch name {
+	case "matrix":
+		const matrixArity = 6
+		return count == matrixArity
+	case "translate", "scale":
+		return count == 1 || count == 2
+	case "rotate":
+		return count == 1 || count == 3
+	case "skewX", "skewY":
+		return count == 1
+	default:
+		return false
+	}
+}
+
+// pathMetrics bounds the explicit commands and the implicit commands formed
+// by repeating a command's arguments. Invalid data still consumes the budget.
+func pathMetrics(value string) (int, bool) {
+	var command byte
+	start, items, valid := 0, 0, value != ""
+	for _, span := range pathCommands.FindAllStringIndex(value, -1) {
+		count, ok := pathArguments(command, value[start:span[0]])
+		items, valid = items+count, valid && ok
+		command, start = value[span[0]], span[1]
+	}
+	count, ok := pathArguments(command, value[start:])
+	return items + count, valid && ok
+}
+
+func pathArguments(command byte, value string) (int, bool) {
+	var arcs int
+	valid := true
+	if command == 'A' || command == 'a' {
+		value, arcs, valid = countArcs(value)
+		if value == "" {
+			return max(1, arcs), valid
+		}
+	}
+	start, arguments := 0, 0
+	for _, span := range numberToken.FindAllStringIndex(value, -1) {
+		_, ok := boundedNumber(value[span[0]:span[1]])
+		valid = valid && ok && strings.Trim(value[start:span[0]], xmlSpace+",") == ""
+		start = span[1]
+		arguments++
+	}
+	return arcs + pathSegments(command, arguments), valid && strings.Trim(value[start:], xmlSpace+",") == ""
+}
+
+func countArcs(value string) (rest string, count int, valid bool) {
+	valid = true
+	for {
+		value = strings.TrimLeft(value, xmlSpace+",")
+		if value == "" {
+			return "", count, valid
+		}
+		rest, bounded, ok := scanArc(value)
+		if !ok {
+			return value, count, valid
+		}
+		valid = valid && bounded
+		count++
+		value = rest
+	}
+}
+
+// Arc flags are single digits. In compact path syntax they may touch each
+// other and the following coordinate, so a generic numeric token is too broad.
+const arcSize = 7
+
+func scanArc(value string) (rest string, bounded, complete bool) {
+	bounded = true
+	for i := range arcSize {
+		value = strings.TrimLeft(value, xmlSpace+",")
+		if value == "" {
+			return "", false, false
+		}
+		if i == 3 || i == 4 {
+			if value[0] != '0' && value[0] != '1' {
+				return "", false, false
+			}
+			value = value[1:]
+			continue
+		}
+		token := numberPrefix.FindString(value)
+		if token == "" {
+			return "", false, false
+		}
+		_, ok := boundedNumber(token)
+		bounded = bounded && ok
+		value = value[len(token):]
+	}
+	return value, bounded, true
+}
+
+func pathSegments(command byte, arguments int) int {
+	var arity int
+	switch command {
+	case 'M', 'm', 'L', 'l', 'T', 't':
+		arity = 2
+	case 'S', 's', 'Q', 'q':
+		arity = 4
+	case 'C', 'c':
+		arity = 6
+	case 'A', 'a':
+		arity = arcSize
+	case 'H', 'h', 'V', 'v':
+		arity = 1
+	case 'Z', 'z':
+		return 1
+	default:
+		return 0
+	}
+	return max(1, (arguments+arity-1)/arity)
+}
+
+func validLength(value string) bool {
+	token, _ := strings.CutSuffix(value, "%")
+	if token == value {
+		token, _ = strings.CutSuffix(value, "px")
+	}
+	if numberPrefix.FindString(token) != token {
+		return false
+	}
+	_, ok := boundedNumber(token)
+	return ok
+}
+
+func boundedNumber(value string) (float64, bool) {
+	if len(value) == 0 || len(value) > maxNumberChars {
+		return 0, false
+	}
+	if marker := strings.IndexAny(value, "eE"); marker >= 0 {
+		exponent, err := strconv.Atoi(value[marker+1:])
+		if err != nil || exponent < minDecimalExponent || exponent > maxDecimalExponent {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseFloat(value, 64)
+	return n, err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) && math.Abs(n) <= maxNumberValue
+}
+
+func numberList(value string, lengths bool) ([]float64, bool) {
+	value = strings.Trim(value, xmlSpace)
+	var numbers []float64
+	for {
+		token := numberPrefix.FindString(value)
+		n, ok := boundedNumber(token)
+		if !ok {
+			return nil, false
+		}
+		numbers = append(numbers, n)
+		rest := value[len(token):]
+		if lengths {
+			if withoutPercent, percent := strings.CutPrefix(rest, "%"); percent {
+				rest = withoutPercent
+			} else {
+				rest, _ = strings.CutPrefix(rest, "px")
+			}
+		}
+		if rest == "" {
+			return numbers, true
+		}
+		value, ok = afterSeparator(rest)
+		if !ok {
+			return nil, false
+		}
+	}
+}
+
+func afterSeparator(value string) (string, bool) {
+	rest := strings.TrimLeft(value, xmlSpace)
+	if tail, ok := strings.CutPrefix(rest, ","); ok {
+		return strings.TrimLeft(tail, xmlSpace), true
+	}
+	return rest, len(rest) < len(value)
+}

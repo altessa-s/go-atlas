@@ -133,6 +133,7 @@ proto/scheduler             # Scheduler proto definitions
 
 # Security
 security                    # General security
+security/svgsanitize        # SVG filtering and canonical verification
 security/vault              # HashiCorp Vault
 security/vault/auth         # Vault authentication
 
