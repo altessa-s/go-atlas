@@ -47,7 +47,7 @@ A zero threshold checks every reused connection and adds a round trip per checko
 | `WithNotify`        | off                    | Every save runs `pg_notify` on the notification channel in its transaction (PostgreSQL only) |
 | `WithNotifyChannel` | derived from the table | Enables `WithNotify` on the given channel: a plain identifier of at most 63 characters       |
 | `WithListener`      | none                   | `Listener` that `Watch` subscribes through (PostgreSQL only); nil or a typed nil is none     |
-| `WithLogger`        | discard                | Logger `Watch` reports failed subscriptions on                                               |
+| `WithLogger`        | discard                | Logger for subscription failures and ordering-index warnings                                               |
 
 On MySQL `WithNotify`, `WithNotifyChannel` and `WithListener` fail `New` with `ErrNotifyUnsupported`; an invalid channel fails with
 `ErrInvalidNotifyChannel`.
@@ -213,12 +213,16 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS events_outbox_order_key_idx
 ALTER TABLE events_outbox ADD INDEX events_outbox_order_key_idx (order_key(255), status, seq);
 ```
 
-Ordered PostgreSQL claims require a valid partial B-tree index with the definition above. The index can have a different name.
-`EnsureSchema` checks it after applying DDL. With migration-managed schemas, including the default `ensureSchema: false`, apply the index
-migration before enabling ordered dispatch. The first ordered claim checks the catalog and returns a configuration error if the index
-is absent, invalid, or incompatible. A failed concurrent build can leave an invalid index behind and `IF NOT EXISTS` skips it.
-Rebuild the invalid index or remove it and rerun the migration. Failed checks are retried on later claims. Each store caches a
-successful claim-time check, so restart dispatchers after changing the index.
+Use the partial B-tree above for ordered PostgreSQL claims. The index can have a different name, additional trailing keys, or
+`INCLUDE` columns. `EnsureSchema` checks the catalog after applying DDL and retries the catalog read once if the driver can confirm
+the connection failed before sending it. With migration-managed schemas, including the default `ensureSchema: false`, the first
+ordered claim performs the check.
+
+The check returns a configuration error with repair SQL if every candidate is missing, unusable, or has incompatible leading keys.
+A failed concurrent build can leave an invalid index behind, which `IF NOT EXISTS` skips. Rebuild it or remove it and rerun the migration.
+If an index passes the catalog checks but the store cannot verify its key expression or partial predicate, ordered claims proceed and
+`WithLogger` receives one warning per store. Slow claims can indicate that PostgreSQL cannot use the index for the predecessor probe.
+Schema setup and claims both cache an accepted check. Failed checks can be retried after repair. Restart dispatchers after index changes.
 
 Upgrade all ordered dispatchers before producers start using aggregate keys. Drain any topic-keyed events that must precede the first
 aggregate-keyed events. An older `key_order` index on `topic` can be removed once its dispatchers have stopped.

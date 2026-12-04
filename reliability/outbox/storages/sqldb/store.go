@@ -63,6 +63,7 @@ type Store struct {
 	listener           Listener // nil: Watch is unsupported
 	logger             *slog.Logger
 	keyOrder           bool
+	orderIndexWarned   atomic.Bool
 	orderIndexVerified atomic.Bool // Only successful checks are cached, so a repaired migration can recover.
 }
 
@@ -483,10 +484,9 @@ func (s *Store) claim(ctx context.Context, tx *sql.Tx, batchSize uint32) ([]outb
 			return nil, coreerrs.WrapOperation(err, "disable JIT for the outbox claim")
 		}
 		if !s.orderIndexVerified.Load() {
-			if err := s.checkOrderIndex(tx.QueryRowContext(ctx, orderIndexQuery, s.table, orderIndexExpression, orderIndexPredicate)); err != nil {
+			if err := s.checkOrderIndex(ctx, tx.QueryRowContext(ctx, orderIndexQuery, s.table)); err != nil {
 				return nil, err
 			}
-			s.orderIndexVerified.Store(true)
 		}
 	}
 	events, err := s.selectReady(ctx, tx, batchSize)

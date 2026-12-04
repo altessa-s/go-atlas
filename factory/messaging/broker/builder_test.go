@@ -205,8 +205,8 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 	cfg := outboxConfig()
 	cfg.Outbox.Storage.SQL.KeyOrder = true
 	db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
-		if strings.HasPrefix(query, "SELECT EXISTS (") {
-			return testhelpers.FakeSQLReply{Columns: []string{"exists"}, Rows: [][]driver.Value{{true}}}
+		if strings.HasPrefix(query, "SELECT COALESCE(pg_catalog.json_agg(") {
+			return testhelpers.FakeSQLReply{Columns: []string{"indexes"}, Rows: [][]driver.Value{{`[{}]`}}}
 		}
 		return testhelpers.FakeSQLReply{}
 	})
@@ -217,7 +217,7 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 	calls := fake.Calls()
 	require.Len(t, calls, 4, "the JIT setting, index validation, and one read per ready status")
 	require.Equal(t, "SET LOCAL jit = off", calls[0].Query)
-	require.Contains(t, calls[1].Query, "FROM pg_index")
+	require.Contains(t, calls[1].Query, "FROM pg_catalog.pg_index")
 	require.Contains(t, calls[2].Query, "NOT EXISTS")
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
