@@ -2,10 +2,12 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-package s3probe
+package objectstore
 
 import (
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -31,17 +33,14 @@ func TestVirtualHostedObjectURL(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			u, err := objectURL(PutObjectRequest{
-				Endpoint: tc.endpoint, Bucket: tc.bucket, AccessKey: "test", SecretKey: "test",
-				Key: "/nested+key", VirtualHosted: true,
-			})
+			base, err := bucketURL(tc.endpoint, tc.bucket, true)
 			if tc.want == "" {
 				require.ErrorIs(t, err, ErrInvalidRequest)
 
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, u.String())
+			assert.Equal(t, tc.want, objectURL(base, "/nested+key").String())
 		})
 	}
 }
@@ -49,22 +48,31 @@ func TestVirtualHostedObjectURL(t *testing.T) {
 func FuzzObjectURLKey(f *testing.F) {
 	f.Add("a//../café +%?:#@")
 	f.Add("/start/end/")
+	f.Add("nested/café +%?:#@")
 	f.Add("\x00")
 	f.Add("\xff")
 	f.Add("")
 
 	f.Fuzz(func(t *testing.T, key string) {
-		req := PutObjectRequest{
-			Endpoint: "https://s3.example.com", Bucket: "reports", AccessKey: "test", SecretKey: "test",
-			Key: key,
-		}
-		u, err := objectURL(req)
+		base, err := bucketURL("https://s3.example.com", "reports", false)
+		require.NoError(t, err)
+		client := Client{base: base}
+		target, err := client.objectTarget(key)
 		if key == "" || len(key) > 1024 || !utf8.ValidString(key) {
 			require.ErrorIs(t, err, ErrInvalidRequest)
-
 			return
 		}
-		require.NoError(t, err)
+		// The wire helper preserves the literal key, even when the client
+		// rejects ambiguous segments before constructing an HTTP request.
+		u := objectURL(base, key)
+		segments := strings.Split(key, "/")
+		if slices.Contains(segments, "") || slices.Contains(segments, ".") || slices.Contains(segments, "..") {
+			require.ErrorIs(t, err, ErrInvalidRequest)
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, u, target)
+		}
+
 		roundTrip, err := url.Parse(u.String())
 		require.NoError(t, err)
 		assert.Equal(t, "/reports/"+key, roundTrip.Path)

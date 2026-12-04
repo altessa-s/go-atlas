@@ -6,10 +6,13 @@ package objectstore
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 
 	httpclient "github.com/altessa-s/go-atlas-net/http/client"
@@ -26,6 +29,12 @@ var (
 	ErrNoSuchBucket = errors.New("objectstore: bucket not found")
 	// ErrTooLarge means the object exceeded a byte limit.
 	ErrTooLarge = errors.New("objectstore: object too large")
+	// ErrUnreachable means the endpoint could not be reached.
+	ErrUnreachable = errors.New("objectstore: endpoint unreachable")
+	// ErrTLS means TLS negotiation or verification failed.
+	ErrTLS = errors.New("objectstore: TLS failure")
+	// ErrTimeout means the time limit ran out.
+	ErrTimeout = errors.New("objectstore: timeout")
 	// ErrUnavailable means the endpoint could not complete the operation.
 	ErrUnavailable = errors.New("objectstore: endpoint unavailable")
 	// ErrUncertain means a mutation was sent but its result could not be confirmed.
@@ -36,19 +45,130 @@ var (
 	ErrRejected = errors.New("objectstore: request rejected")
 )
 
+// ResponseError reports an HTTP failure using a safe class and status.
+type ResponseError struct {
+	StatusCode int
+	cause      error
+}
+
+// Error implements error.
+func (e *ResponseError) Error() string { return fmt.Sprintf("%s (HTTP %d)", e.cause, e.StatusCode) }
+
+// Unwrap returns the error class for errors.Is.
+func (e *ResponseError) Unwrap() error { return e.cause }
+
+// Kind classifies a transport failure.
+type Kind int
+
+// Transport failure kinds.
+const (
+	// KindUnreachable is a failure to reach the endpoint.
+	KindUnreachable Kind = iota
+	// KindPolicy is a destination refused by the egress policy before connecting.
+	KindPolicy
+	// KindTLS is a TLS handshake or certificate failure.
+	KindTLS
+	// KindTimeout is an exhausted time limit.
+	KindTimeout
+)
+
+// String returns the lower-case name of the kind.
+func (k Kind) String() string {
+	switch k {
+	case KindUnreachable:
+		return "unreachable"
+	case KindPolicy:
+		return "policy"
+	case KindTLS:
+		return "tls"
+	case KindTimeout:
+		return "timeout"
+	default:
+		return "unknown"
+	}
+}
+
+// TransportError reports that no HTTP response was received.
+type TransportError struct {
+	// Kind tells why the request got no response.
+	Kind Kind
+	// cause holds a safe detail for structured matching.
+	cause error
+}
+
+// Error implements error.
+func (e *TransportError) Error() string {
+	return "objectstore: transport failure (" + e.Kind.String() + ")"
+}
+
+// Unwrap returns the underlying error.
+func (e *TransportError) Unwrap() error { return e.cause }
+
+// Is matches the sentinel of the error's kind.
+func (e *TransportError) Is(target error) bool {
+	if target == ErrUnavailable {
+		return e.Kind != KindPolicy
+	}
+	switch e.Kind {
+	case KindPolicy:
+		return target == ErrPolicyRefused
+	case KindTLS:
+		return target == ErrTLS
+	case KindTimeout:
+		return target == ErrTimeout
+	default:
+		return target == ErrUnreachable
+	}
+}
+
 func transportError(err error, written bool) error {
 	switch {
 	case errors.Is(err, httpclient.ErrSSRFBlocked):
-		return ErrPolicyRefused
+		refusal := &TransportError{Kind: KindPolicy, cause: httpclient.ErrSSRFBlocked}
+		if detail := httpclient.IsSSRFError(err); detail != nil {
+			refusal.cause = detail
+		}
+		return refusal
 	case written:
 		return ErrUncertain
 	case errors.Is(err, context.Canceled):
 		return context.Canceled
+	case isTLS(err):
+		return &TransportError{Kind: KindTLS}
 	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("%w: %w", ErrUnavailable, context.DeadlineExceeded)
+		return &TransportError{Kind: KindTimeout, cause: context.DeadlineExceeded}
 	default:
-		return ErrUnavailable
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+			return &TransportError{Kind: KindTimeout}
+		}
+		return &TransportError{Kind: KindUnreachable}
 	}
+}
+
+func isTLS(err error) bool {
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[x509.UnknownAuthorityError](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[x509.HostnameError](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[x509.CertificateInvalidError](err); ok {
+		return true
+	}
+
+	if _, ok := errors.AsType[tls.RecordHeaderError](err); ok {
+		return true
+	}
+
+	_, ok := errors.AsType[*tls.AlertError](err)
+
+	return ok
 }
 
 const maxErrorBytes = 4 << 10
@@ -118,11 +238,13 @@ func responseError(resp *http.Response, method string, bucketCheck bool) error {
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return ErrAccessDenied
+	case status == http.StatusNotFound && method == http.MethodPut:
+		return ErrNoSuchBucket
 	case status == http.StatusRequestEntityTooLarge:
 		return ErrTooLarge
 	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
 		return ErrUnavailable
 	default:
-		return fmt.Errorf("%w (HTTP %d)", ErrRejected, status)
+		return ErrRejected
 	}
 }

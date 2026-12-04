@@ -8,6 +8,9 @@ import "time"
 
 //go:generate go tool optgen generate
 
+// DefaultRegion is the S3 signing region used by callers with no region configured.
+const DefaultRegion = "us-east-1"
+
 // DefaultTimeout bounds an object or bucket operation.
 const DefaultTimeout = 10 * time.Second
 
@@ -26,4 +29,11 @@ type options struct {
 	pathStyle bool
 	// WithTimeout sets the deadline for a whole operation.
 	timeout time.Duration `optgen:"default=DefaultTimeout"`
+}
+
+//go:generate go tool optgen generate --type=uploadOptions --option-type=UploadOption --output=upload_options_gen.go
+
+type uploadOptions struct {
+	// WithMetadata sets case-insensitive keys without the x-amz-meta- prefix.
+	metadata map[string]string
 }

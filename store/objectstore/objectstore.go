@@ -19,8 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/altessa-s/go-atlas/store/internal/s3request"
-
 	"golang.org/x/net/http/httpguts"
 
 	httpclient "github.com/altessa-s/go-atlas-net/http/client"
@@ -42,9 +40,6 @@ type Client struct {
 // A nil policy allows public destinations.
 func New(policy *httpclient.EgressPolicy, opts ...Option) (*Client, error) {
 	o := newOptions(opts...)
-	if !s3request.ValidObjectBucket(o.bucket) {
-		return nil, fmt.Errorf("%w: invalid bucket", ErrInvalidRequest)
-	}
 	if strings.TrimSpace(o.accessKey) == "" || strings.TrimSpace(o.secretKey) == "" || strings.TrimSpace(o.region) == "" ||
 		!httpguts.ValidHeaderFieldValue(o.accessKey) || !httpguts.ValidHeaderFieldValue(o.region) {
 		return nil, fmt.Errorf("%w: invalid credentials or region", ErrInvalidRequest)
@@ -52,9 +47,9 @@ func New(policy *httpclient.EgressPolicy, opts ...Option) (*Client, error) {
 	if o.timeout <= 0 {
 		return nil, fmt.Errorf("%w: timeout must be positive", ErrInvalidRequest)
 	}
-	base, err := s3request.BucketURL(o.endpoint, o.bucket, !o.pathStyle)
+	base, err := bucketURL(o.endpoint, o.bucket, !o.pathStyle)
 	if err != nil {
-		return nil, ErrInvalidRequest
+		return nil, err
 	}
 	// HTTP/1.1 on fresh connections avoids transport-level replay. Preserve
 	// stored bytes even when an object carries Content-Encoding: gzip.
@@ -71,19 +66,51 @@ func New(policy *httpclient.EgressPolicy, opts ...Option) (*Client, error) {
 			httpclient.WithoutRetry(),
 			httpclient.WithoutRedirects(),
 		),
-		signer:    s3request.NewSigner(),
+		signer:    newSigner(),
 		accessKey: o.accessKey, secretKey: o.secretKey, region: o.region, timeout: o.timeout,
 	}, nil
 }
 
-// Put uploads body with its exact length. The caller must keep body unchanged
-// until Put returns. An empty contentType uses application/octet-stream.
-func (c *Client) Put(ctx context.Context, key string, body []byte, contentType string) error {
+// MaxUploadBytes is the maximum body size accepted by Put.
+const MaxUploadBytes = 64 << 20
+
+// Put uploads body with its exact length. The caller must keep body and any
+// metadata unchanged until Put returns. An empty contentType uses
+// application/octet-stream.
+func (c *Client) Put(ctx context.Context, key string, body []byte, contentType string, opts ...UploadOption) error {
+	if len(body) > MaxUploadBytes {
+		return ErrTooLarge
+	}
+	target, err := c.objectTarget(key)
+	if err != nil {
+		return err
+	}
+	headers, err := uploadHeaders(contentType, newUploadOptions(opts...).metadata)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPut, target, body, headers, nil)
+	return err
+}
+
+func uploadHeaders(contentType string, metadata map[string]string) (http.Header, error) {
 	contentType = cmp.Or(contentType, "application/octet-stream")
 	if !httpguts.ValidHeaderFieldValue(contentType) {
-		return fmt.Errorf("%w: invalid content type", ErrInvalidRequest)
+		return nil, fmt.Errorf("%w: invalid content type", ErrInvalidRequest)
 	}
-	return c.do(ctx, http.MethodPut, key, body, contentType, nil)
+	h := make(http.Header, 1+len(metadata))
+	h.Set("Content-Type", contentType)
+	for key, value := range metadata {
+		name := "X-Amz-Meta-" + key
+		if key == "" || !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(value) {
+			return nil, fmt.Errorf("%w: invalid object metadata", ErrInvalidRequest)
+		}
+		if h.Values(name) != nil {
+			return nil, fmt.Errorf("%w: duplicate object metadata key", ErrInvalidRequest)
+		}
+		h.Set(name, value)
+	}
+	return h, nil
 }
 
 // Get downloads at most maxBytes of object data and returns its Content-Type.
@@ -92,7 +119,11 @@ func (c *Client) Get(ctx context.Context, key string, maxBytes int64) (data []by
 	if maxBytes < 0 {
 		return nil, "", fmt.Errorf("%w: negative byte limit", ErrInvalidRequest)
 	}
-	err = c.do(ctx, http.MethodGet, key, nil, "", func(resp *http.Response) error {
+	target, err := c.objectTarget(key)
+	if err != nil {
+		return nil, "", err
+	}
+	_, err = c.do(ctx, http.MethodGet, target, nil, nil, func(resp *http.Response) error {
 		if resp.ContentLength > maxBytes {
 			return ErrTooLarge
 		}
@@ -113,7 +144,11 @@ func (c *Client) Get(ctx context.Context, key string, maxBytes int64) (data []by
 
 // Delete removes an object. A missing object is treated as success.
 func (c *Client) Delete(ctx context.Context, key string) error {
-	err := c.do(ctx, http.MethodDelete, key, nil, "", nil)
+	target, err := c.objectTarget(key)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodDelete, target, nil, nil, nil)
 	if errors.Is(err, ErrNotFound) {
 		return nil
 	}
@@ -123,23 +158,28 @@ func (c *Client) Delete(ctx context.Context, key string) error {
 // Head checks access to the bucket using GetBucketLocation. It requires
 // s3:GetBucketLocation on the bucket.
 func (c *Client) Head(ctx context.Context) error {
-	return c.do(ctx, http.MethodGet, "", nil, "", nil)
+	target := *c.base
+	target.RawQuery = "location="
+	_, err := c.do(ctx, http.MethodGet, &target, nil, nil, nil)
+	return err
 }
 
-func (c *Client) do(ctx context.Context, method, key string, body []byte, contentType string, receive func(*http.Response) error) error {
-	bucketCheck := method == http.MethodGet && receive == nil
-	target := c.base
-	if bucketCheck {
-		u := *target
-		u.RawQuery = "location="
-		target = &u
-	} else {
-		if !validKey(key) {
-			return fmt.Errorf("%w: invalid object key", ErrInvalidRequest)
-		}
-		target = s3request.ObjectURL(target, key)
-	}
+// HeadBucket sends a signed HEAD and returns the raw HTTP status, including
+// redirects and errors. If no response arrives, it returns zero and an error.
+func (c *Client) HeadBucket(ctx context.Context) (status int, err error) {
+	return c.do(ctx, http.MethodHead, c.base, nil, nil, nil)
+}
 
+func (c *Client) objectTarget(key string) (*url.URL, error) {
+	if !validKey(key) {
+		return nil, fmt.Errorf("%w: invalid object key", ErrInvalidRequest)
+	}
+	return objectURL(c.base, key), nil
+}
+
+func (c *Client) do(
+	ctx context.Context, method string, target *url.URL, body []byte, headers http.Header, receive func(*http.Response) error,
+) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	var written atomic.Bool
@@ -154,29 +194,34 @@ func (c *Client) do(ctx context.Context, method, key string, body []byte, conten
 	}
 	r, err := http.NewRequestWithContext(ctx, method, target.String(), http.NoBody)
 	if err != nil {
-		return ErrInvalidRequest
+		return 0, ErrInvalidRequest
 	}
-	defer s3request.AttachBody(r, body)()
+	defer attachBody(r, body)()
 
-	if contentType != "" {
-		r.Header.Set("Content-Type", contentType)
+	if headers != nil {
+		r.Header = headers
 	}
-	if err = s3request.Sign(c.signer, r, c.accessKey, c.secretKey, c.region, body); err != nil {
-		return ErrInvalidRequest
+	if err = sign(c.signer, r, c.accessKey, c.secretKey, c.region, body); err != nil {
+		return 0, err
 	}
 	resp, err := c.http.Do(r)
 	if err != nil {
-		return transportError(err, written.Load())
+		return 0, transportError(err, written.Load())
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return responseError(resp, method, bucketCheck)
+	status := resp.StatusCode
+	if method == http.MethodHead {
+		return status, nil
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		bucketCheck := method == http.MethodGet && receive == nil
+		return status, &ResponseError{StatusCode: status, cause: responseError(resp, method, bucketCheck)}
 	}
 	if receive != nil {
-		return receive(resp)
+		return status, receive(resp)
 	}
-	return nil
+	return status, nil
 }
 
 func validKey(key string) bool {

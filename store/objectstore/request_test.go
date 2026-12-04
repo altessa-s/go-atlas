@@ -2,7 +2,7 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-package s3request_test
+package objectstore
 
 import (
 	"net/http"
@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-
-	"github.com/altessa-s/go-atlas/store/internal/s3request"
 )
 
 func TestSignUnicodeEndpoint(t *testing.T) {
@@ -25,7 +23,7 @@ func TestSignUnicodeEndpoint(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			u, err := s3request.BucketURL("https://café.example:9000/base", "reports", tc.virtual)
+			u, err := bucketURL("https://café.example:9000/base", "reports", tc.virtual)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -33,9 +31,9 @@ func TestSignUnicodeEndpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			signer := s3request.NewSigner()
+			signer := newSigner()
 			const accessKey, secretKey, region = "test", "test", "us-east-1"
-			if err := s3request.Sign(signer, r, accessKey, secretKey, region, nil); err != nil {
+			if err := sign(signer, r, accessKey, secretKey, region, nil); err != nil {
 				t.Fatal(err)
 			}
 			signingTime, err := time.Parse("20060102T150405Z", r.Header.Get("X-Amz-Date"))

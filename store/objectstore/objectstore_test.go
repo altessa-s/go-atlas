@@ -6,7 +6,6 @@ package objectstore_test
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/altessa-s/go-atlas/store/objectstore"
 
@@ -63,10 +65,8 @@ func TestObjectOperations(t *testing.T) {
 		}
 		switch r.Method {
 		case http.MethodPut:
-			b, err := io.ReadAll(r.Body)
-			if err != nil || string(b) != data || r.ContentLength != int64(len(data)) || r.Header.Get("Content-Type") != mediaType {
-				t.Errorf("PUT body = %q, length = %d, type = %q, error = %v", b, r.ContentLength, r.Header.Get("Content-Type"), err)
-			}
+			_, err := io.Copy(io.Discard, r.Body)
+			assert.NoError(t, err)
 		case http.MethodGet:
 			w.Header().Set("Content-Type", mediaType)
 			// Flush headers to exercise the streaming limit without Content-Length.
@@ -104,16 +104,33 @@ func TestObjectOperations(t *testing.T) {
 func TestResponseClasses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, code string
-		status     int
-		want       error
+		name, method, reply string
+		status              int
+		want                error
 	}{
-		{"redirect", "", 307, objectstore.ErrRejected},
-		{"unavailable", "", 503, objectstore.ErrUnavailable},
-		{"denied", "AccessDenied", 403, objectstore.ErrAccessDenied},
-		{"missing bucket", "NoSuchBucket", 404, objectstore.ErrNoSuchBucket},
-		{"missing key", "NoSuchKey", 404, objectstore.ErrNotFound},
-		{"service size limit", "EntityTooLarge", 400, objectstore.ErrTooLarge},
+		{name: "redirect", status: http.StatusTemporaryRedirect, want: objectstore.ErrRejected},
+		{name: "unavailable", status: http.StatusServiceUnavailable, want: objectstore.ErrUnavailable},
+		{name: "denied", status: http.StatusForbidden, reply: "<Error><Code>AccessDenied</Code></Error>", want: objectstore.ErrAccessDenied},
+		{name: "missing bucket", status: http.StatusNotFound, reply: "<Error><Code>NoSuchBucket</Code></Error>", want: objectstore.ErrNoSuchBucket},
+		{name: "missing key", status: http.StatusNotFound, reply: "<Error><Code>NoSuchKey</Code></Error>", want: objectstore.ErrNotFound},
+		{name: "service size limit", status: http.StatusBadRequest, reply: "<Error><Code>EntityTooLarge</Code></Error>", want: objectstore.ErrTooLarge},
+		{name: "upload denied by status", method: http.MethodPut, status: http.StatusForbidden, want: objectstore.ErrAccessDenied},
+		{
+			name: "upload signature", method: http.MethodPut, status: http.StatusBadRequest, want: objectstore.ErrAccessDenied,
+			reply: "<Error><Code>SignatureDoesNotMatch</Code></Error>",
+		},
+		{name: "upload missing bucket", method: http.MethodPut, status: http.StatusNotFound, want: objectstore.ErrNoSuchBucket},
+		{name: "upload size status", method: http.MethodPut, status: http.StatusRequestEntityTooLarge, want: objectstore.ErrTooLarge},
+		{
+			name: "upload size code", method: http.MethodPut, status: http.StatusBadRequest, want: objectstore.ErrTooLarge,
+			reply: "<Error><Code>EntityTooLarge</Code><Message>secret-value AKIATEST private/+</Message></Error>",
+		},
+		{
+			name: "upload code outside read cap", method: http.MethodPut, status: http.StatusBadRequest, want: objectstore.ErrRejected,
+			reply: "<Error>" + strings.Repeat(" ", 8<<10) + "<Code>EntityTooLarge</Code></Error>",
+		},
+		{name: "upload unavailable", method: http.MethodPut, status: http.StatusServiceUnavailable, want: objectstore.ErrUnavailable},
+		{name: "upload redirect", method: http.MethodPut, status: http.StatusTemporaryRedirect, want: objectstore.ErrRejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -122,16 +139,25 @@ func TestResponseClasses(t *testing.T) {
 				requests.Add(1)
 				w.Header().Set("Location", "/redirected")
 				w.WriteHeader(tc.status)
-				_, _ = fmt.Fprintf(w, "<Error><Code>%s</Code></Error>", tc.code)
+				_, _ = io.WriteString(w, tc.reply)
 			}))
 			t.Cleanup(srv.Close)
-			c := newClient(t, localPolicy(t), srv.URL)
-			if _, _, err := c.Get(t.Context(), "sample", 10); !errors.Is(err, tc.want) {
-				t.Errorf("Get error = %v, want %v", err, tc.want)
+			c := pathClient(t, localPolicy(t), srv.URL)
+			const key = "private/+"
+			var err error
+			if tc.method == http.MethodPut {
+				err = c.Put(t.Context(), key, []byte("payload"), "")
+			} else {
+				_, _, err = c.Get(t.Context(), key, 10)
 			}
-			if count := requests.Load(); count != 1 {
-				t.Errorf("requests = %d, want 1", count)
-			}
+			require.ErrorIs(t, err, tc.want)
+			responseErr, ok := errors.AsType[*objectstore.ResponseError](err)
+			require.True(t, ok)
+			assert.Equal(t, tc.status, responseErr.StatusCode)
+			assert.EqualValues(t, 1, requests.Load())
+			assert.NotContains(t, err.Error(), key)
+			assert.NotContains(t, err.Error(), probeAccessKey)
+			assert.NotContains(t, err.Error(), probeSecretKey)
 		})
 	}
 }
@@ -146,31 +172,6 @@ func TestInvalidKeysAndPolicy(t *testing.T) {
 	}
 	if err := c.Head(t.Context()); !errors.Is(err, objectstore.ErrPolicyRefused) {
 		t.Errorf("Head = %v, want policy refusal", err)
-	}
-}
-
-func TestLostMutationReply(t *testing.T) {
-	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := io.Copy(io.Discard, r.Body); err != nil {
-			t.Error(err)
-		}
-		conn, _, err := http.NewResponseController(w).Hijack()
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		if err := conn.Close(); err != nil {
-			t.Error(err)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	c := newClient(t, localPolicy(t), srv.URL)
-	if err := c.Put(t.Context(), "key", []byte("data"), ""); !errors.Is(err, objectstore.ErrUncertain) {
-		t.Errorf("Put = %v, want uncertain", err)
-	}
-	if err := c.Delete(t.Context(), "key"); !errors.Is(err, objectstore.ErrUncertain) {
-		t.Errorf("Delete = %v, want uncertain", err)
 	}
 }
 

@@ -2,14 +2,12 @@
 // Use of this source code is governed by license that can be found in
 // the LICENSE file.
 
-package s3request
+package objectstore
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,31 +26,25 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
-// DefaultRegion is used when the probe supplies no signing region.
-const DefaultRegion = "us-east-1"
-
-// ErrInvalidRequest identifies an invalid target or signing input.
-var ErrInvalidRequest = errors.New("s3: invalid request")
-
 var (
 	dnsBucketName  = regexp.MustCompile(`^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$`)
 	pathBucketName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 )
 
-// NewSigner returns a SigV4 signer for already escaped S3 paths.
-func NewSigner() *v4.Signer {
+// newSigner returns a SigV4 signer for already escaped S3 paths.
+func newSigner() *v4.Signer {
 	return v4.NewSigner(func(o *v4.SignerOptions) {
 		o.DisableURIPathEscaping = true
 	})
 }
 
-// Sign sets the payload hash and signs the request using static credentials.
-func Sign(signer *v4.Signer, r *http.Request, accessKey, secretKey, region string, body []byte) error {
+// sign sets the payload hash and signs the request using static credentials.
+func sign(signer *v4.Signer, r *http.Request, accessKey, secretKey, region string, body []byte) error {
 	sum := sha256.Sum256(body)
 	payloadHash := hex.EncodeToString(sum[:])
 	r.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	creds := aws.Credentials{AccessKeyID: accessKey, SecretAccessKey: secretKey}
-	if err := signer.SignHTTP(r.Context(), creds, r, payloadHash, "s3", cmp.Or(region, DefaultRegion), time.Now()); err != nil {
+	if err := signer.SignHTTP(r.Context(), creds, r, payloadHash, "s3", region, time.Now()); err != nil {
 		return fmt.Errorf("%w: signing failed", ErrInvalidRequest)
 	}
 	// The signer inserts the access key ID and region into Authorization.
@@ -63,16 +55,10 @@ func Sign(signer *v4.Signer, r *http.Request, accessKey, secretKey, region strin
 	return nil
 }
 
-// ValidObjectBucket reports whether a bucket is a single safe path segment.
-func ValidObjectBucket(bucket string) bool { return pathBucketName.MatchString(bucket) }
-
-// BucketURL constructs the addressed bucket URL.
-func BucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
-	switch {
-	case bucket == "":
-		return nil, fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
-	case bucket == "." || bucket == ".." || strings.ContainsAny(bucket, `/\%?#`):
-		return nil, fmt.Errorf("%w: bucket name must be a single path segment", ErrInvalidRequest)
+// bucketURL constructs the addressed bucket URL.
+func bucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
+	if !pathBucketName.MatchString(bucket) {
+		return nil, fmt.Errorf("%w: invalid bucket name", ErrInvalidRequest)
 	}
 
 	u, err := url.Parse(endpoint)
@@ -100,8 +86,8 @@ func BucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
 	return u.JoinPath(url.PathEscape(bucket)), nil
 }
 
-// ObjectURL appends the literal key without normalizing its path segments.
-func ObjectURL(base *url.URL, key string) *url.URL {
+// objectURL appends the literal key without normalizing its path segments.
+func objectURL(base *url.URL, key string) *url.URL {
 	u := *base
 	// Keep slash and dot segments in the key and encode the other reserved
 	// bytes as SigV4 requires. JoinPath would change the object name.
@@ -116,9 +102,9 @@ func ObjectURL(base *url.URL, key string) *url.URL {
 	return &u
 }
 
-// AttachBody supplies a fixed-length, non-replayable payload. The caller
+// attachBody supplies a fixed-length, non-replayable payload. The caller
 // closes it before returning control of the backing bytes to its caller.
-func AttachBody(r *http.Request, data []byte) func() {
+func attachBody(r *http.Request, data []byte) func() {
 	if len(data) == 0 {
 		return func() {}
 	}
