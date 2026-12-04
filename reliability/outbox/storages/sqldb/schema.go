@@ -6,6 +6,7 @@ package sqldb
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
 	"github.com/altessa-s/go-atlas/internal/sqldialect"
@@ -18,6 +19,39 @@ import (
 // PostgreSQL can match the index even with a generic prepared plan.
 const undeliveredStatuses = "('" + string(outbox.StatusPending) + "', '" +
 	string(outbox.StatusInProgress) + "', '" + string(outbox.StatusFailed) + "')"
+
+const orderIndexExpression = "substr(COALESCE(order_key, topic), 1, 255)"
+
+// Match the catalog representation of the migration DDL, independent of the
+// index name. The two B-tree keys must sort in the same direction.
+const orderIndexPredicate = "((status)::text = ANY ((ARRAY[" +
+	"'" + string(outbox.StatusPending) + "'::character varying, " +
+	"'" + string(outbox.StatusInProgress) + "'::character varying, " +
+	"'" + string(outbox.StatusFailed) + "'::character varying])::text[]))"
+
+const orderIndexQuery = `SELECT EXISTS (
+	SELECT 1
+	FROM pg_index AS i
+	JOIN pg_class AS c ON c.oid = i.indexrelid
+	JOIN pg_am AS am ON am.oid = c.relam
+	WHERE i.indrelid = to_regclass($1) AND i.indisvalid AND i.indisready AND i.indislive
+	  AND am.amname = 'btree' AND i.indnkeyatts = 2 AND i.indoption[0] = i.indoption[1]
+	  AND pg_get_indexdef(i.indexrelid, 1, false) = $2
+	  AND pg_get_indexdef(i.indexrelid, 2, false) = 'seq'
+	  AND pg_get_expr(i.indpred, i.indrelid) = $3
+)`
+
+func (s *Store) checkOrderIndex(row *sql.Row) error {
+	var valid bool
+	if err := row.Scan(&valid); err != nil {
+		return sqldialect.SafeError(nil, "check PostgreSQL outbox ordering index", err)
+	}
+	if !valid {
+		return coreerrs.Wrapf(coreerrs.ErrFailedPrecondition,
+			"outbox table %s requires a valid PostgreSQL ordering index: apply the ordering index migration or rebuild the invalid index", s.table)
+	}
+	return nil
+}
 
 // indexes are the events table's default secondary indexes: the suffix of each name
 // (see [sqldialect.Style.IndexName]) and its columns. Every one leads with
@@ -36,7 +70,8 @@ var indexes = [...]struct{ suffix, columns string }{
 // EnsureSchema creates the events table and its indexes if they do not exist.
 // It is idempotent and safe to run concurrently from several
 // instances; call it once at startup, or apply the same DDL through your
-// migration tool — [New] performs no I/O. ctx bounds the DDL.
+// migration tool — [New] performs no I/O. On PostgreSQL with [WithKeyOrder],
+// it also verifies the ordering index is valid. ctx bounds the operation.
 //
 // On PostgreSQL the DDL runs in one transaction under an advisory lock on the
 // table name, so instances creating the same absent table at once take turns
@@ -45,8 +80,13 @@ var indexes = [...]struct{ suffix, columns string }{
 // indexes are declared inline.
 func (s *Store) EnsureSchema(ctx context.Context) error {
 	if s.dialect.name == DialectPostgres {
-		return coreerrs.WrapOperationWithContext(sqldialect.ExecPostgresDDL(ctx, s.db.DB, []string{s.name}, s.ddl()),
-			"create outbox schema", "table "+s.table)
+		if err := sqldialect.ExecPostgresDDL(ctx, s.db.DB, []string{s.name}, s.ddl()); err != nil {
+			return coreerrs.WrapOperationWithContext(err, "create outbox schema", "table "+s.table)
+		}
+		if s.keyOrder {
+			return s.checkOrderIndex(s.db.DB.QueryRowContext(ctx, orderIndexQuery, s.table, orderIndexExpression, orderIndexPredicate))
+		}
+		return nil
 	}
 	for _, stmt := range s.ddl() {
 		if _, err := s.db.DB.ExecContext(ctx, stmt); err != nil {
@@ -84,7 +124,7 @@ func (s *Store) ddl() []string {
 		}
 		if s.keyOrder {
 			stmts = append(stmts, "CREATE INDEX IF NOT EXISTS "+d.IndexName(s.name, "order_key")+
-				" ON "+t+" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN "+undeliveredStatuses)
+				" ON "+t+" ("+orderIndexExpression+", seq) WHERE status IN "+undeliveredStatuses)
 		}
 		return stmts
 	}

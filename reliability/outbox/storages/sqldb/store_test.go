@@ -329,6 +329,15 @@ func TestFetchLocksLargeBatchesInChunks(t *testing.T) {
 	require.Equal(t, 2500, total)
 }
 
+func withValidOrderIndex(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
+	return func(query string, args []any) testhelpers.FakeSQLReply {
+		if strings.HasPrefix(query, "SELECT EXISTS (") {
+			return testhelpers.FakeSQLReply{Columns: []string{"exists"}, Rows: [][]driver.Value{{true}}}
+		}
+		return respond(query, args)
+	}
+}
+
 func TestClaimSQL(t *testing.T) {
 	t.Parallel()
 
@@ -366,12 +375,17 @@ func TestClaimSQL(t *testing.T) {
 					from += " AS candidate"
 					guard, setup = tc.guard, tc.setup
 				}
-				db, fake := testhelpers.NewFakeSQL(t, readyRows(nil, 0))
+				db, fake := testhelpers.NewFakeSQL(t, withValidOrderIndex(readyRows(nil, 0)))
 				store, err := sqldb.New(db, tc.dialect, opts...)
 				require.NoError(t, err)
 				_, err = store.FetchUnprocessedEvents(t.Context(), 17)
 				require.NoError(t, err)
 				calls := fake.Calls()
+				if ordered && tc.dialect == sqldb.DialectPostgres {
+					require.Contains(t, calls[1].Query, "FROM pg_index")
+					require.True(t, calls[1].InTx)
+					calls = append(calls[:1], calls[2:]...)
+				}
 				require.Len(t, calls, len(setup)+2)
 				for i, stmt := range setup {
 					require.Equal(t, stmt, calls[i].Query)
@@ -400,10 +414,30 @@ func TestClaimSQL(t *testing.T) {
 	}
 }
 
+func TestOrderedClaimRollsBackWhenDisablingJITFails(t *testing.T) {
+	t.Parallel()
+	db, fake := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+		if query == "SET LOCAL jit = off" {
+			return testhelpers.FakeSQLReply{Err: errBoom}
+		}
+		return ok(query, args)
+	})
+	store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
+	require.NoError(t, err)
+
+	claimed, err := store.FetchUnprocessedEvents(t.Context(), 1)
+	require.ErrorIs(t, err, errBoom)
+	require.ErrorContains(t, err, "disable JIT for the outbox claim")
+	require.Empty(t, claimed)
+	require.Len(t, fake.Calls(), 1)
+	require.Equal(t, 1, fake.Rollbacks())
+	require.Zero(t, fake.Commits())
+}
+
 func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 	t.Parallel()
 	created := time.Now()
-	db, _ := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+	db, _ := testhelpers.NewFakeSQL(t, withValidOrderIndex(func(query string, args []any) testhelpers.FakeSQLReply {
 		if !strings.HasPrefix(query, "SELECT") {
 			return testhelpers.FakeSQLReply{Affected: 1}
 		}
@@ -422,7 +456,7 @@ func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 			Columns: []string{"id", "topic", "order_key", "payload", "attempts", "error", "c", "p", "l", "e", "seq"},
 			Rows:    [][]driver.Value{{[]byte(id), []byte("orders"), []byte("key"), nil, int64(0), nil, stamp, nil, nil, nil, seq}},
 		}
-	})
+	}))
 	store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
 	require.NoError(t, err)
 	claimed, err := store.FetchUnprocessedEvents(t.Context(), 2)
@@ -435,13 +469,14 @@ func TestEnsureSchemaKeyOrder(t *testing.T) {
 	t.Parallel()
 	for _, dialect := range []sqldb.Dialect{sqldb.DialectPostgres, sqldb.DialectMySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			db, fake := testhelpers.NewFakeSQL(t, ok)
+			db, fake := testhelpers.NewFakeSQL(t, withValidOrderIndex(ok))
 			store, err := sqldb.New(db, dialect, sqldb.WithKeyOrder())
 			require.NoError(t, err)
 			require.NoError(t, store.EnsureSchema(t.Context()))
 			calls := fake.Calls()
 			if dialect == sqldb.DialectPostgres {
-				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-1].Query)
+				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-2].Query)
+				require.Contains(t, calls[len(calls)-1].Query, "FROM pg_index")
 			} else {
 				require.Len(t, calls, 1)
 				require.Contains(t, calls[0].Query, "INDEX `events_outbox_order_key_idx` (order_key(255), status, seq)")

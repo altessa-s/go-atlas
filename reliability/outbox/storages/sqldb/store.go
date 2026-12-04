@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -62,6 +63,7 @@ type Store struct {
 	listener           Listener // nil: Watch is unsupported
 	logger             *slog.Logger
 	keyOrder           bool
+	orderIndexVerified atomic.Bool // Only successful checks are cached, so a repaired migration can recover.
 }
 
 var (
@@ -231,18 +233,17 @@ func mysqlHeadGuards(t string) (heads, confirm string) {
 
 // postgresHeadGuards renders the PostgreSQL form of [mysqlHeadGuards]. Each
 // candidate runs its own probes as subplans with its key and sequence as
-// parameters, so every probe is an index range scan however stale the
-// statistics are. A NOT EXISTS over the group would be planned as a join, and
-// statistics taken before a backlog can make that join rescan the ordering
-// index for every candidate.
+// parameters. This avoids an anti join that can rescan the ordering index
+// for each candidate when it is planned from statistics taken before a backlog.
 //
 // The first probe walks the ordering index back from the candidate and reads one
 // entry: the nearest undelivered event of the candidate's 255-byte key prefix.
-// It filters nothing outside the index, so under any statistics its LIMIT 1
-// costs that walk below a bitmap scan of the whole prefix. A second probe
+// Its ORDER BY and LIMIT favor a backward scan of the partial ordering index
+// over collecting and sorting all earlier rows with that prefix. A second probe
 // compares complete keys only when the entry belongs to a longer key with the
 // same prefix. A CASE fixes the probe order: the successor probe reads the rest
-// of the group and runs for heads alone.
+// of the matching prefix for candidates that pass the predecessor checks,
+// including heads that may later be skipped because their rows are locked.
 func postgresHeadGuards(t string) (heads, confirm string) {
 	const (
 		candidateKey = "COALESCE(candidate.order_key, candidate.topic)"
@@ -480,6 +481,12 @@ func (s *Store) claim(ctx context.Context, tx *sql.Tx, batchSize uint32) ([]outb
 		// the plan takes longer than running it.
 		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
 			return nil, coreerrs.WrapOperation(err, "disable JIT for the outbox claim")
+		}
+		if !s.orderIndexVerified.Load() {
+			if err := s.checkOrderIndex(tx.QueryRowContext(ctx, orderIndexQuery, s.table, orderIndexExpression, orderIndexPredicate)); err != nil {
+				return nil, err
+			}
+			s.orderIndexVerified.Store(true)
 		}
 	}
 	events, err := s.selectReady(ctx, tx, batchSize)

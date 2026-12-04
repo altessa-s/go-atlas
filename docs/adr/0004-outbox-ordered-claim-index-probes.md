@@ -22,9 +22,9 @@ keys about a second.
 The PostgreSQL claim statements and the re-check of the locked candidates evaluate each candidate through subplans that take the candidate's key
 and sequence as parameters:
 
-1. The first subplan reads one entry: the nearest earlier undelivered event with the same 255-byte key prefix, through
-   `ORDER BY prefix DESC, seq DESC LIMIT 1`. It filters nothing outside the index, so a backward index scan is its cheapest plan under any
-   statistics. A matching complete key blocks the candidate.
+1. The first subplan seeks the nearest earlier undelivered event with the same 255-byte key prefix through
+   `ORDER BY prefix DESC, seq DESC LIMIT 1`. This shape favors a backward scan of the partial index, which can stop at the first qualifying
+   entry. A matching complete key blocks the candidate.
 2. When that entry belongs to a longer key with the same prefix, a second subplan compares complete keys among the earlier events.
 3. Only a candidate with no earlier event looks at its successors: the claim for an in-progress one, the re-check also for one a competing
    claim has locked.
@@ -35,10 +35,17 @@ one. MySQL and MariaDB keep their statements.
 
 ## Consequences
 
-A claim reads one index entry per candidate it passes and the successors of each head it takes, under any statistics. On backlogs of 6,000 to
-100,000 events over 1,500 keys, a claim of 256 events took between 0.5 and 6 ms with stale or fresh statistics.
+On backlogs of 6,000 to 100,000 events over 1,500 keys, a claim of 256 events took between 0.5 and 6 ms with stale or fresh statistics.
+The predecessor probe found at most one row per candidate in the measured plans. On a prefix collision the exact-key fallback can scan
+unrelated entries across the earlier part of that prefix. Successor checks can scan the later part of the prefix and run even for heads
+that `FOR UPDATE SKIP LOCKED` subsequently skips. The number of rows examined can exceed the claim batch size.
+
+A missing or invalid partial B-tree index can cause a scan and sort for each predecessor probe. `EnsureSchema` verifies the index after
+applying DDL. The first ordered claim also verifies it for migration-managed deployments. Validation accepts the documented definition
+under a different name and returns a configuration error if no valid matching index exists. Failed checks can be retried after the index
+is repaired. Each store caches a successful claim-time check, so restart dispatchers after changing the index.
 
 A claim still walks the queued events in `(created_at, seq)` order until it has a batch of heads. A backlog spread over a few keys holds few heads,
 so each claim walks most of it. A single claim over 6,000 events on three keys takes about 20 ms, as before. With eight dispatchers the subplans
 cost more than the old join on that shape: 15 ms instead of 12 ms per claim at the median, and 86 ms instead of 58 ms for 20,000 events on four
-keys. The ordering index and the schema stay unchanged. Each ordered claim on PostgreSQL sends one more statement.
+keys. The ordering index definition and table schema stay unchanged. Each ordered claim on PostgreSQL issues `SET LOCAL jit = off`.

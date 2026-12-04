@@ -143,9 +143,9 @@ transaction ends. When using event deadlines, run the expiry cycle so an overdue
 If you set individual `ExpiresAt` values with the default TTL disabled, arrange to call `RunExpireCycle` or schedule the callback from
 `RegisterExpireSchedulerFunc`. Automatic task registration enables expiry only with a positive default TTL.
 
-On PostgreSQL each candidate checks its group through the ordering index. It reads the nearest earlier undelivered entry of its key prefix and,
-only when it heads the group, the entries after it. The claim plan does not depend on table statistics, and the claim transaction turns JIT
-compilation off. [ADR 0004](../../../../docs/adr/0004-outbox-ordered-claim-index-probes.md) records the measurements behind this shape.
+On PostgreSQL the nearest-predecessor query favors a backward scan of the partial ordering index. The exact-key fallback and the successor
+checks can scan wider ranges within a shared key prefix. The claim transaction turns JIT compilation off.
+[ADR 0004](../../../../docs/adr/0004-outbox-ordered-claim-index-probes.md) records the measured plans and remaining scan costs.
 
 For broker messages, set `msg.MetaKeyOrderKey` to a stable aggregate identifier on each creation, update and deletion. The broker outbox stores
 the value separately from the routing topic. A dispatcher still publishes each event to its original topic.
@@ -212,6 +212,13 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS events_outbox_order_key_idx
 -- MySQL and MariaDB
 ALTER TABLE events_outbox ADD INDEX events_outbox_order_key_idx (order_key(255), status, seq);
 ```
+
+Ordered PostgreSQL claims require a valid partial B-tree index with the definition above. The index can have a different name.
+`EnsureSchema` checks it after applying DDL. With migration-managed schemas, including the default `ensureSchema: false`, apply the index
+migration before enabling ordered dispatch. The first ordered claim checks the catalog and returns a configuration error if the index
+is absent, invalid, or incompatible. A failed concurrent build can leave an invalid index behind and `IF NOT EXISTS` skips it.
+Rebuild the invalid index or remove it and rerun the migration. Failed checks are retried on later claims. Each store caches a
+successful claim-time check, so restart dispatchers after changing the index.
 
 Upgrade all ordered dispatchers before producers start using aggregate keys. Drain any topic-keyed events that must precede the first
 aggregate-keyed events. An older `key_order` index on `topic` can be removed once its dispatchers have stopped.
