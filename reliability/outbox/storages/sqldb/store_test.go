@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -334,23 +335,36 @@ func TestClaimSQL(t *testing.T) {
 	const pgTimes = "created_at, published_at, last_attempt_on, expires_at"
 	const myTimes = "DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s.%f'), DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s.%f'), " +
 		"DATE_FORMAT(last_attempt_on, '%Y-%m-%d %H:%i:%s.%f'), DATE_FORMAT(expires_at, '%Y-%m-%d %H:%i:%s.%f')"
+	const pgPrefix = "substr(COALESCE(%[1]s.order_key, %[1]s.topic), 1, 255) = substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)" +
+		" AND %[1]s.status IN ('pending', 'in-progress', 'failed') AND %[1]s.seq %[2]s candidate.seq"
+	const pgSameKey = "COALESCE(%[1]s.order_key, %[1]s.topic) = COALESCE(candidate.order_key, candidate.topic)"
+	pgLaterInProgress := "NOT EXISTS (SELECT 1 FROM \"app\".\"events\" AS later WHERE " + fmt.Sprintf(pgPrefix, "later", ">") +
+		" AND " + fmt.Sprintf(pgSameKey, "later") + " AND later.status = 'in-progress')"
+	pgGuard := " AND CASE (SELECT " + fmt.Sprintf(pgSameKey, "earlier") + " FROM \"app\".\"events\" AS earlier WHERE " + fmt.Sprintf(pgPrefix, "earlier", "<") +
+		" ORDER BY substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) DESC, earlier.seq DESC LIMIT 1)" +
+		" WHEN true THEN false WHEN false THEN NOT EXISTS (SELECT 1 FROM \"app\".\"events\" AS earlier WHERE " + fmt.Sprintf(pgPrefix, "earlier", "<") +
+		" AND " + fmt.Sprintf(pgSameKey, "earlier") + ") AND " + pgLaterInProgress + " ELSE " + pgLaterInProgress + " END"
+	myGuard := " AND NOT EXISTS (SELECT 1 FROM `app`.`events` AS earlier WHERE " +
+		"(earlier.order_key = COALESCE(candidate.order_key, candidate.topic) OR (earlier.order_key IS NULL AND earlier.topic = COALESCE(candidate.order_key, candidate.topic)))" +
+		" AND earlier.status IN ('pending', 'in-progress', 'failed') AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'))"
 	for _, tc := range []struct {
 		dialect                          sqldb.Dialect
 		table, times, now, status, limit string
-		sameKey                          string
+		guard                            string
+		setup                            []string // statements before the reads of an ordered claim
 	}{
-		{sqldb.DialectPostgres, `"app"."events"`, pgTimes, "now()", "$1", "$2", "COALESCE(earlier.order_key, earlier.topic) = COALESCE(candidate.order_key, candidate.topic) AND substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) = substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)"},
-		{sqldb.DialectMySQL, "`app`.`events`", myTimes, "UTC_TIMESTAMP(6)", "?", "?", "(earlier.order_key = COALESCE(candidate.order_key, candidate.topic) OR (earlier.order_key IS NULL AND earlier.topic = COALESCE(candidate.order_key, candidate.topic)))"},
+		{sqldb.DialectPostgres, `"app"."events"`, pgTimes, "now()", "$1", "$2", pgGuard, []string{"SET LOCAL jit = off"}},
+		{sqldb.DialectMySQL, "`app`.`events`", myTimes, "UTC_TIMESTAMP(6)", "?", "?", myGuard, nil},
 	} {
 		for _, ordered := range []bool{false, true} {
 			t.Run(string(tc.dialect)+"/ordered="+strconv.FormatBool(ordered), func(t *testing.T) {
 				opts := []sqldb.Option{sqldb.WithTableName("app.events")}
 				from, guard := tc.table, ""
+				var setup []string
 				if ordered {
 					opts = append(opts, sqldb.WithKeyOrder())
 					from += " AS candidate"
-					guard = " AND NOT EXISTS (SELECT 1 FROM " + tc.table + " AS earlier WHERE " +
-						tc.sameKey + " AND earlier.status IN ('pending', 'in-progress', 'failed') AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'))"
+					guard, setup = tc.guard, tc.setup
 				}
 				db, fake := testhelpers.NewFakeSQL(t, readyRows(nil, 0))
 				store, err := sqldb.New(db, tc.dialect, opts...)
@@ -358,7 +372,11 @@ func TestClaimSQL(t *testing.T) {
 				_, err = store.FetchUnprocessedEvents(t.Context(), 17)
 				require.NoError(t, err)
 				calls := fake.Calls()
-				require.Len(t, calls, 2)
+				require.Len(t, calls, len(setup)+2)
+				for i, stmt := range setup {
+					require.Equal(t, stmt, calls[i].Query)
+					require.True(t, calls[i].InTx)
+				}
 				for i, status := range []outbox.Status{outbox.StatusPending, outbox.StatusFailed} {
 					cols := "id, topic, COALESCE(order_key, topic), payload, attempts, error, " + tc.times + ", seq"
 					backoff := ""
@@ -373,8 +391,9 @@ func TestClaimSQL(t *testing.T) {
 							") AS heads STRAIGHT_JOIN " + tc.table + " FORCE INDEX (PRIMARY) ON id = heads.head_id" +
 							" WHERE status = heads.head_status" + backoff + unexpired + " FOR UPDATE SKIP LOCKED"
 					}
-					require.Equal(t, query, calls[i].Query)
-					require.Equal(t, []any{string(status), int64(17)}, calls[i].Args)
+					call := calls[len(setup)+i]
+					require.Equal(t, query, call.Query)
+					require.Equal(t, []any{string(status), int64(17)}, call.Args)
 				}
 			})
 		}
@@ -391,7 +410,7 @@ func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 		if strings.HasPrefix(query, "SELECT candidate.id") {
 			require.ElementsMatch(t, []any{"high", "low"}, args)
 			require.Contains(t, query, "COALESCE((SELECT peer.status")
-			require.Contains(t, query, "peer.id = earlier.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress'")
+			require.Contains(t, query, "peer.id = later.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress'")
 			return testhelpers.FakeSQLReply{Columns: []string{"id"}, Rows: [][]driver.Value{{"low"}}}
 		}
 		// The lower sequence becomes visible only to the second SELECT.

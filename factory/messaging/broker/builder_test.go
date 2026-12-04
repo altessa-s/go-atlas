@@ -210,8 +210,9 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
 	calls := fake.Calls()
-	require.NotEmpty(t, calls)
-	require.Contains(t, calls[0].Query, "NOT EXISTS")
+	require.Len(t, calls, 3, "the JIT setting and one read per ready status")
+	require.Equal(t, "SET LOCAL jit = off", calls[0].Query)
+	require.Contains(t, calls[1].Query, "NOT EXISTS")
 }
 
 func TestCreateOutbox_SQLDB(t *testing.T) {
