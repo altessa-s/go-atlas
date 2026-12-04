@@ -329,14 +329,16 @@ func TestFetchLocksLargeBatchesInChunks(t *testing.T) {
 	require.Equal(t, 2500, total)
 }
 
-const explainClaim = "EXPLAIN (FORMAT JSON) "
+const explainClaim = "EXPLAIN (VERBOSE, FORMAT JSON) "
 
 func withUsableProbe(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
 	return func(query string, args []any) testhelpers.FakeSQLReply {
 		if strings.HasPrefix(query, explainClaim) {
 			return testhelpers.FakeSQLReply{
 				Columns: []string{"QUERY PLAN"},
-				Rows:    [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Node Type":"Index Scan"}]}]}}]`}},
+				Rows: [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[` +
+					`{"Node Type":"Index Scan","Alias":"earlier","Index Cond":"((substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) = ` +
+					`substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)) AND (earlier.seq < candidate.seq))"}]}]}}]`}},
 			}
 		}
 		return respond(query, args)
