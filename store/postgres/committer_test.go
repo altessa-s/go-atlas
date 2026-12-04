@@ -585,6 +585,8 @@ func TestCommitterOptions(t *testing.T) {
 		{"nil pool", nil, nil}, {"negative retries", db, []postgres.CommitterOption{postgres.WithTxRetries(-1)}},
 		{"negative delay", db, []postgres.CommitterOption{postgres.WithTxRetryDelay(-1)}}, {"negative timeout", db, []postgres.CommitterOption{postgres.WithTxTimeout(-1)}},
 		{"zero delay with replay", db, []postgres.CommitterOption{postgres.WithTxRetries(1), postgres.WithTxRetryDelay(0)}},
+		{"linearizable isolation", db, []postgres.CommitterOption{postgres.WithTxIsolation(sql.LevelLinearizable)}},
+		{"write-committed isolation", db, []postgres.CommitterOption{postgres.WithTxIsolation(sql.LevelWriteCommitted)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

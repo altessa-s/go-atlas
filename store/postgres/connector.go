@@ -231,21 +231,30 @@ func (c *connection) statementError(ctx context.Context, err error) error {
 	return sqldialect.DriverError(ctx, err)
 }
 
+func postgresIsoLevel(level sql.IsolationLevel) (pgx.TxIsoLevel, error) {
+	switch level {
+	case sql.LevelDefault:
+		return "", nil
+	case sql.LevelReadUncommitted:
+		return pgx.ReadUncommitted, nil
+	case sql.LevelReadCommitted:
+		return pgx.ReadCommitted, nil
+	case sql.LevelRepeatableRead, sql.LevelSnapshot:
+		return pgx.RepeatableRead, nil
+	case sql.LevelSerializable:
+		return pgx.Serializable, nil
+	default:
+		return "", fmt.Errorf("unsupported isolation: %v", level)
+	}
+}
+
 func beginOptions(ctx context.Context, opts driver.TxOptions, settings string) (pgx.TxOptions, error) {
 	var tx pgx.TxOptions
-	switch sql.IsolationLevel(opts.Isolation) {
-	case sql.LevelDefault:
-	case sql.LevelReadUncommitted:
-		tx.IsoLevel = pgx.ReadUncommitted
-	case sql.LevelReadCommitted:
-		tx.IsoLevel = pgx.ReadCommitted
-	case sql.LevelRepeatableRead, sql.LevelSnapshot:
-		tx.IsoLevel = pgx.RepeatableRead
-	case sql.LevelSerializable:
-		tx.IsoLevel = pgx.Serializable
-	default:
-		return tx, fmt.Errorf("unsupported isolation: %v", opts.Isolation)
+	iso, err := postgresIsoLevel(sql.IsolationLevel(opts.Isolation))
+	if err != nil {
+		return tx, err
 	}
+	tx.IsoLevel = iso
 	begin := "BEGIN"
 	if tx.IsoLevel != "" {
 		begin += " ISOLATION LEVEL " + string(tx.IsoLevel)

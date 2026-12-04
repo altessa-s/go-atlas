@@ -56,6 +56,9 @@ func NewCommitter(db *sql.DB, opts ...CommitterOption) (*Committer, error) {
 	if o.txRetries < 0 || o.txTimeout < 0 || o.txRetryDelay < 0 {
 		return nil, coreerrs.WrapOperation(coreerrs.ErrInvalidArgument, "negative transaction retries, delay or timeout")
 	}
+	if _, err := postgresIsoLevel(o.txIsolation); err != nil {
+		return nil, coreerrs.WrapOperation(coreerrs.ErrInvalidArgument, "unsupported transaction isolation")
+	}
 	c := &Committer{db: db, timeout: o.txTimeout, isolation: o.txIsolation}
 	if o.txRetries > 0 {
 		if o.txRetryDelay == 0 {
