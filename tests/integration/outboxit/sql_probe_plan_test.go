@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,110 @@ const (
 	orderPrefix    = "substr(COALESCE(order_key, topic), 1, 255)"
 	orderPredicate = " WHERE status IN ('pending', 'in-progress', 'failed')"
 )
+
+func TestPostgresProbePlanRejectsSequenceLeadingIndexes(t *testing.T) {
+	t.Parallel()
+	for name, index := range map[string][2]string{
+		"unique sequence":  {"UNIQUE ", "(seq)"},
+		"plain sequence":   {"", "(seq)"},
+		"partial sequence": {"", "(seq)" + orderPredicate},
+		"reversed keys":    {"", "(seq, " + orderPrefix + ")" + orderPredicate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := newSQLFixture(t, sqlSpecs()[0]).sql
+			b.exec(t, "CREATE "+index[0]+"INDEX ON "+b.events+" "+index[1])
+			store := newOrderedPostgresStore(t, b.db, b.events)
+			_, err := store.FetchUnprocessedEvents(t.Context(), 1)
+			requireProbeConfigurationError(t, b.events, err)
+		})
+	}
+}
+
+func TestPostgresProbePlanPolicySubquery(t *testing.T) {
+	t.Parallel()
+	b, db, trace := postgresProbePolicyFixture(t)
+	b.exec(t, "INSERT INTO "+b.orders+" VALUES ('probe-first', 1), ('probe-second', 1)")
+	b.exec(t, "CREATE POLICY probe ON "+b.events+" USING ((SELECT total > 0 FROM "+b.orders+
+		" WHERE id = "+b.events+".id LIMIT 1))")
+	cleanupProbePolicy(t, b, "DROP POLICY probe ON "+b.events)
+	b.exec(t, "CREATE INDEX ON "+b.events+" ("+orderPrefix+", seq)"+orderPredicate)
+	var logs bytes.Buffer
+	store := newOrderedPostgresStore(t, db, b.events, outboxsql.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	roundTripOrderedClaim(t, store)
+	require.Equal(t, 1, strings.Count(logs.String(), "outbox predecessor index verification inconclusive"))
+	require.Equal(t, 1, trace.explains)
+}
+
+func TestPostgresProbePlanClaimRetry(t *testing.T) {
+	t.Parallel()
+	b, db, trace := postgresProbePolicyFixture(t)
+	check := b.events + "_policy_check"
+	b.exec(t, "CREATE FUNCTION "+check+"() RETURNS boolean LANGUAGE plpgsql IMMUTABLE AS $$ BEGIN "+
+		"IF current_setting('transaction_read_only') = 'on' THEN RAISE EXCEPTION 'probe test rejects read-only planning'; END IF; "+
+		"RETURN true; END $$")
+	cleanupProbePolicy(t, b, "DROP FUNCTION "+check+"() CASCADE")
+	b.exec(t, "CREATE POLICY probe ON "+b.events+" USING ("+check+"())")
+	var logs bytes.Buffer
+	store := newOrderedPostgresStore(t, db, b.events, outboxsql.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	roundTripOrderedClaim(t, store)
+	require.Contains(t, logs.String(), "probe test rejects read-only planning")
+	require.Equal(t, 1, trace.explains)
+}
+
+func cleanupProbePolicy(t testing.TB, b *sqlBackend, query string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_, err := b.db.ExecContext(ctx, query)
+		require.NoError(t, err)
+	})
+}
+
+func postgresProbePolicyFixture(t *testing.T) (*sqlBackend, *sql.DB, *probeExplainTrace) {
+	t.Helper()
+	spec := sqlSpecs()[0]
+	b := newSQLFixture(t, spec).sql
+	role := b.events + "_role"
+	b.exec(t, "CREATE ROLE "+role)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_, err := b.db.ExecContext(ctx, "DROP OWNED BY "+role)
+		require.NoError(t, err)
+		_, err = b.db.ExecContext(ctx, "DROP ROLE "+role)
+		require.NoError(t, err)
+	})
+	b.exec(t, "GRANT "+role+" TO CURRENT_USER")
+	b.exec(t, "GRANT SELECT, INSERT, UPDATE ON "+b.events+" TO "+role)
+	b.exec(t, "GRANT SELECT ON "+b.orders+" TO "+role)
+	b.exec(t, "ALTER TABLE "+b.events+" ENABLE ROW LEVEL SECURITY")
+	cfg, err := pgx.ParseConfig(spec.DSN())
+	require.NoError(t, err)
+	cfg.RuntimeParams["role"] = role
+	trace := &probeExplainTrace{}
+	cfg.Tracer = trace
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	var active bool
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT row_security_active($1::regclass)", b.events).Scan(&active))
+	require.True(t, active)
+	return b, db, trace
+}
+
+type probeExplainTrace struct {
+	explains int
+}
+
+func (p *probeExplainTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "EXPLAIN ") {
+		p.explains++
+	}
+	return ctx
+}
+
+func (*probeExplainTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestPostgresProbePlanRejectsMissingAccessPath(t *testing.T) {
 	t.Parallel()
