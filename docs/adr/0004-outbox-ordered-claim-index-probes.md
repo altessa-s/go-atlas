@@ -48,16 +48,19 @@ condition and produce rows in probe order. A sequence-first index can return row
 all prefixes. A prefix applied as a filter or as an index condition after the sequence bound is insufficient and returns a configuration
 error with repair SQL.
 
-Both entry points cache success per store. PostgreSQL ignores invalid indexes left by failed concurrent builds. Rebuild an invalid index or
-create a usable index, then retry. Restart dispatchers to check subsequent index changes. The pool retries a driver-confirmed pre-send
-connection loss with a fresh read-only transaction. Other failures to obtain or decode the plan are returned by `EnsureSchema`. Claims
-reserve part of their deadline for dispatch, log a check failure once per store, and proceed. Claim-time retries are spaced at least one
-minute apart after these failures.
+Both entry points cache successful and inconclusive checks per store. PostgreSQL ignores invalid indexes left by failed concurrent builds.
+Rebuild an invalid index or create a usable index, then retry. Restart dispatchers to check subsequent index changes. The pool retries a
+driver-confirmed pre-send connection loss with a fresh read-only transaction. Other failures to obtain or decode the plan are returned by
+`EnsureSchema`. Claims reserve part of their deadline for dispatch, log a check failure once per store, and proceed. Claim-time retries
+are spaced at least one minute apart after these failures. Cancellation or expiration of the caller's context leaves the next claim eligible to check again.
 
 Correlated row-level security subqueries folded into the same plan are a known limit of this check. If the walk cannot isolate one
 nearest-predecessor subplan, schema setup and claims proceed with one inconclusive-verification warning per store. This keeps valid
 deployments running while making the lack of verification visible. When the walk identifies the probe and its access path is unsuitable,
 schema setup and claims still return the configuration error.
+
+On declaratively partitioned tables, every partition scan in the identified predecessor subplan must satisfy the same index condition.
+The walk checks all copies when the plan attaches the same named subplan to several candidate scans.
 
 A claim still walks the queued events in `(created_at, seq)` order until it has a batch of heads. A backlog spread over a few keys holds few heads,
 so each claim walks most of it. A single claim over 6,000 events on three keys takes about 20 ms, as before. With eight dispatchers the subplans
