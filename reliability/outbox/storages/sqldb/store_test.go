@@ -330,9 +330,13 @@ func TestFetchLocksLargeBatchesInChunks(t *testing.T) {
 }
 
 func withValidOrderIndex(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
+	return withOrderIndexCatalog(`[{}]`, respond)
+}
+
+func withOrderIndexCatalog(catalog string, respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
 	return func(query string, args []any) testhelpers.FakeSQLReply {
-		if strings.HasPrefix(query, "SELECT EXISTS (") {
-			return testhelpers.FakeSQLReply{Columns: []string{"exists"}, Rows: [][]driver.Value{{true}}}
+		if strings.HasPrefix(query, "SELECT COALESCE(pg_catalog.json_agg(") {
+			return testhelpers.FakeSQLReply{Columns: []string{"indexes"}, Rows: [][]driver.Value{{catalog}}}
 		}
 		return respond(query, args)
 	}
@@ -382,7 +386,7 @@ func TestClaimSQL(t *testing.T) {
 				require.NoError(t, err)
 				calls := fake.Calls()
 				if ordered && tc.dialect == sqldb.DialectPostgres {
-					require.Contains(t, calls[1].Query, "FROM pg_index")
+					require.Contains(t, calls[1].Query, "FROM pg_catalog.pg_index")
 					require.True(t, calls[1].InTx)
 					calls = append(calls[:1], calls[2:]...)
 				}
@@ -476,7 +480,7 @@ func TestEnsureSchemaKeyOrder(t *testing.T) {
 			calls := fake.Calls()
 			if dialect == sqldb.DialectPostgres {
 				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-2].Query)
-				require.Contains(t, calls[len(calls)-1].Query, "FROM pg_index")
+				require.Contains(t, calls[len(calls)-1].Query, "FROM pg_catalog.pg_index")
 			} else {
 				require.Len(t, calls, 1)
 				require.Contains(t, calls[0].Query, "INDEX `events_outbox_order_key_idx` (order_key(255), status, seq)")

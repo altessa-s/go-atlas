@@ -40,10 +40,21 @@ The predecessor probe found at most one row per candidate in the measured plans.
 unrelated entries across the earlier part of that prefix. Successor checks can scan the later part of the prefix and run even for heads
 that `FOR UPDATE SKIP LOCKED` subsequently skips. The number of rows examined can exceed the claim batch size.
 
-A missing or invalid partial B-tree index can cause a scan and sort for each predecessor probe. `EnsureSchema` verifies the index after
-applying DDL. The first ordered claim also verifies it for migration-managed deployments. Validation accepts the documented definition
-under a different name and returns a configuration error if no valid matching index exists. Failed checks can be retried after the index
-is repaired. Each store caches a successful claim-time check, so restart dispatchers after changing the index.
+A missing or invalid ordering index can cause a scan and sort for each predecessor probe. `EnsureSchema` checks the catalog after
+applying DDL and uses the pool's retry for a connection loss before the catalog query is sent. The first ordered claim checks the catalog
+for migration-managed deployments. Both entry points cache acceptance per store.
+
+The catalog check resolves the outbox relation, requires a valid, ready, live B-tree, and checks the first and second key slots for a
+noncollatable byte expression and the `seq` attribute, in ascending order with default null ordering and operator classes.
+Trailing keys are accepted because the leading two still provide the required order and range. `INCLUDE` columns store values without
+participating in the ordering. The check works with different index names and qualified table names.
+
+The stored PostgreSQL expression tree identifies the documented prefix by function and attribute numbers and the documented
+partial predicate by its `status` attribute, collation, equality operator, and status constants. This avoids the session-specific
+SQL rendering. PostgreSQL's internal node format can change between versions, and custom predicates can be equivalent without
+sharing the documented tree. If the shape is unrecognized, including a candidate with no partial predicate, warn once per store
+about possible slow claims and allow dispatch. If every index is certainly incompatible, return a configuration error with the
+recommended index definition. Failed checks can be retried after repair. Restart dispatchers after index changes.
 
 A claim still walks the queued events in `(created_at, seq)` order until it has a batch of heads. A backlog spread over a few keys holds few heads,
 so each claim walks most of it. A single claim over 6,000 events on three keys takes about 20 ms, as before. With eight dispatchers the subplans
