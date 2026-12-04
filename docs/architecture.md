@@ -36,6 +36,10 @@ adapters intentionally connect capabilities. Go rejects actual import cycles; a 
 | `transport/*`, `auth/*`, `security/*`                          | Runtime capabilities assembled from interfaces, go-atlas-core helpers and required integrations. The gRPC adapter of the go-horai scheduler, `transport/grpc/handlers/scheduler`, is the only transport package that reaches go-horai beyond its `task` and `schedule` contracts.                                                                                                                                                                                                                                                                                                                                            |
 | `internal/*`                                                   | Module-wide internals: `internal/{nats,redis,memcleanup,sqldialect,sqlident}` hold backend bases and validation shared by storages and their factories; `internal/transport/*` holds the transport internals. They import other internal packages and external modules only; the sole allowlisted capability import (`internal/transport/authprincipal` → `auth/principal`) is listed in `tests/architecture` (`internalCapabilityImports`).                                                                                                                                                                                                                                                   |
 
+[Object storage](../store/objectstore/) uses one guarded S3 client for bucket checks and object operations. The calling application chooses
+the egress policy when it constructs the client. Draft targets use `policy.ForUntrustedTargets()` to honor deny rules and admit only public
+destinations. Bucket URL construction, SigV4 signing, and failure classification live in the object store package.
+
 ### AIP request contracts
 
 The AIP request contracts live in [go-aip](https://github.com/altessa-s/go-aip): `filter` (+ `parser`, `evaluator`, `functions`), `orderby`,
