@@ -27,8 +27,13 @@ const (
 	minDecimalExponent    = -324
 	maxViewBoxSide        = 10_000
 	minViewBoxSide        = 1e-3
-	numberPattern         = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
-	pathLetters           = "MmZzLlHhVvCcSsQqTtAa"
+	maxMiterLimit         = 100
+	// maxStrokeWidth keeps stroke-width * maxMiterLimit within maxNumberValue.
+	maxStrokeWidth  = maxViewBoxSide
+	maxUnitInterval = 1
+	maxPercentage   = 100
+	numberPattern   = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
+	pathLetters     = "MmZzLlHhVvCcSsQqTtAa"
 )
 
 var (
@@ -113,11 +118,6 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 	switch name {
 	case "id":
 		return idPattern.MatchString(value)
-	case "width", "height":
-		return !root && validLength(value)
-	case "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy", "fill-opacity", "stroke-width",
-		"stroke-opacity", "stroke-miterlimit", "stroke-dashoffset", "opacity", "offset", "stop-opacity":
-		return validLength(value)
 	case "viewBox":
 		v, ok := numberList(value)
 		return ok && len(v) == 4 && v[2] >= minViewBoxSide && v[2] <= maxViewBoxSide && v[3] >= minViewBoxSide && v[3] <= maxViewBoxSide
@@ -140,7 +140,29 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 		// Dash counts depend on geometry and inherited values.
 		return value == "none"
 	default:
+		if ok, matched := validPresentation(name, value, root); matched {
+			return ok
+		}
 		return validKeyword(name, value)
+	}
+}
+
+func validPresentation(name, value string, root bool) (bool, bool) {
+	switch name {
+	case "width", "height":
+		return !root && validNonNegativeMeasure(value), true
+	case "r", "rx", "ry":
+		return validNonNegativeMeasure(value), true
+	case "stroke-width":
+		return validStrokeWidth(value), true
+	case "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "fx", "fy", "stroke-dashoffset":
+		return validCoordinate(value), true
+	case "fill-opacity", "stroke-opacity", "opacity", "stop-opacity", "offset":
+		return validUnitInterval(value), true
+	case "stroke-miterlimit":
+		return validMiterLimit(value), true
+	default:
+		return false, false
 	}
 }
 
@@ -333,16 +355,57 @@ func validPoints(value string) bool {
 	return ok && len(numbers) >= dimensions && len(numbers)%dimensions == 0
 }
 
-func validLength(value string) bool {
-	token, _ := strings.CutSuffix(value, "%")
-	if token == value {
-		token, _ = strings.CutSuffix(value, "px")
+func validCoordinate(value string) bool {
+	return validMeasure(value, -maxNumberValue, maxNumberValue)
+}
+
+func validNonNegativeMeasure(value string) bool {
+	return validMeasure(value, 0, maxNumberValue)
+}
+
+func validStrokeWidth(value string) bool {
+	return validMeasure(value, 0, maxStrokeWidth)
+}
+
+func validMeasure(value string, low, high float64) bool {
+	token := value
+	if t, ok := strings.CutSuffix(value, "%"); ok {
+		token = t
+	} else if t, ok := strings.CutSuffix(value, "px"); ok {
+		token = t
 	}
 	if numberPrefix.FindString(token) != token {
 		return false
 	}
-	_, ok := boundedNumber(token)
-	return ok
+	n, ok := boundedNumber(token)
+	return ok && n >= low && n <= high
+}
+
+func validUnitInterval(value string) bool {
+	token := value
+	percent := false
+	if t, ok := strings.CutSuffix(value, "%"); ok {
+		token, percent = t, true
+	}
+	if numberPrefix.FindString(token) != token {
+		return false
+	}
+	n, ok := boundedNumber(token)
+	if !ok {
+		return false
+	}
+	if percent {
+		return n >= 0 && n <= maxPercentage
+	}
+	return n >= 0 && n <= maxUnitInterval
+}
+
+func validMiterLimit(value string) bool {
+	if numberPrefix.FindString(value) != value {
+		return false
+	}
+	n, ok := boundedNumber(value)
+	return ok && n >= 1 && n <= maxMiterLimit
 }
 
 func boundedNumber(value string) (float64, bool) {
