@@ -80,6 +80,10 @@ func bucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: invalid endpoint host", ErrInvalidRequest)
 	}
 	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
+	// Reject dot segments before path-style JoinPath resolves them away.
+	if err = rejectEndpointDotSegments(u.EscapedPath()); err != nil {
+		return nil, err
+	}
 
 	if virtualHosted {
 		if len(bucket) < minVirtualHostedBucketBytes || len(bucket) > maxVirtualHostedBucketBytes ||
@@ -89,11 +93,54 @@ func bucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
 		}
 
 		u.Host = bucket + "." + u.Host
-
-		return u, nil
+	} else {
+		// PathEscape keeps the validated bucket a single segment for the transport and for gosec.
+		u = u.JoinPath(url.PathEscape(bucket))
 	}
 
-	return u.JoinPath(url.PathEscape(bucket)), nil
+	// Work on escaped path segments so an encoded slash stays in its segment.
+	rawPath, err := sigV4RawPath(u.EscapedPath())
+	if err != nil {
+		return nil, err
+	}
+	u.RawPath = rawPath
+
+	return u, nil
+}
+
+// rejectEndpointDotSegments rejects "." and ".." after one URL unescape, whether
+// the endpoint wrote them literally or as percent-encoding.
+func rejectEndpointDotSegments(escaped string) error {
+	for segment := range strings.SplitSeq(escaped, "/") {
+		if _, err := decodeEndpointSegment(segment); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sigV4RawPath(escaped string) (string, error) {
+	var path strings.Builder
+	for i, segment := range strings.Split(escaped, "/") {
+		decoded, err := decodeEndpointSegment(segment)
+		if err != nil {
+			return "", err
+		}
+		if i > 0 {
+			path.WriteByte('/')
+		}
+		// encodeSep keeps a decoded "%2F" inside its original segment.
+		path.WriteString(httpbinding.EscapePath(decoded, true))
+	}
+	return path.String(), nil
+}
+
+func decodeEndpointSegment(segment string) (string, error) {
+	decoded, err := url.PathUnescape(segment)
+	if err != nil || decoded == "." || decoded == ".." {
+		return "", fmt.Errorf("%w: invalid endpoint path segment", ErrInvalidRequest)
+	}
+	return decoded, nil
 }
 
 // objectURL appends the literal key without normalizing its path segments.

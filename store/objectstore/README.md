@@ -20,6 +20,7 @@ and sends requests with the circuit breaker, retries, and redirects disabled.
 Configure the endpoint, bucket, signing region, and static access keys with options or the [factory](../../factory/store/objectstore/).
 Addressing defaults to virtual-hosted style. Use `WithPathStyle()` for path-style bucket checks or endpoints such as local MinIO.
 Virtual-hosted bucket names must be 3–63 ASCII bytes, use lowercase DNS labels, and cannot resemble an IPv4 address.
+Endpoint prefixes use SigV4 path encoding and reject `.` and `..` segments, including percent-encoded ones.
 Requests default to a ten-second timeout. Zero keeps the current timeout, and negative timeouts return `ErrInvalidRequest`.
 Use literal UTF-8 keys up to 1024 bytes, with nonempty segments other than `.` and `..`.
 
