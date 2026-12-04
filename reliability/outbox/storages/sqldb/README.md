@@ -222,14 +222,19 @@ after the sequence condition returns a configuration error with repair SQL. Inde
 decided by the planner.
 
 A failed concurrent build can leave an invalid index behind. PostgreSQL ignores it when planning and `CREATE INDEX IF NOT EXISTS` skips it.
-Rebuild it or remove it and rerun the migration. The store caches a successful plan check. Restart dispatchers to check subsequent index changes.
+Rebuild it or remove it and rerun the migration. The store caches successful and inconclusive plan checks. Restart dispatchers to check
+subsequent index changes.
 The pool retries driver-confirmed pre-send connection loss in a fresh read-only transaction. `EnsureSchema` returns other check failures.
 Claims give the check at most one second and at most half the remaining claim deadline, log a check failure once per store through
-`WithLogger`, and proceed with dispatch. Claim-time retries are spaced at least one minute apart after these failures.
+`WithLogger`, and proceed with dispatch. Claim-time retries are spaced at least one minute apart after these failures. Cancellation or
+expiration of the caller's context leaves the next claim eligible to check again.
 
 Correlated row-level security subqueries folded into the same plan can make the predecessor probe ambiguous. In that case, schema setup and
 claims proceed and the store logs one inconclusive-verification warning. An identifiable probe with an unsuitable access path still returns the
 configuration error.
+
+On declaratively partitioned tables, the check requires the same index condition on every partition scan in the predecessor subplan.
+It checks all copies of the same named subplan when PostgreSQL attaches it to multiple candidate scans.
 
 Upgrade all ordered dispatchers before producers start using aggregate keys. Drain any topic-keyed events that must precede the first
 aggregate-keyed events. An older `key_order` index on `topic` can be removed once its dispatchers have stopped.

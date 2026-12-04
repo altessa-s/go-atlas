@@ -64,10 +64,9 @@ type Store struct {
 	logger             *slog.Logger
 	keyOrder           bool
 	probeCheck         chan struct{}
-	probeReady         atomic.Bool
+	probeChecked       atomic.Bool
 	probeRetryAt       atomic.Pointer[time.Time]
 	probeErrorLogged   atomic.Bool
-	probeUnknownLogged atomic.Bool
 }
 
 var (

@@ -32,18 +32,10 @@ var (
 )
 
 func (s *Store) checkProbeForClaim(ctx context.Context) error {
-	if s.probeReady.Load() || s.probeCoolingDown() {
+	if ctx.Err() != nil || s.probeChecked.Load() || s.probeCoolingDown() {
 		return nil
 	}
-	// Reserve part of the claim's deadline for the real claim even if
-	// validation stalls. Schema setup uses its caller's context directly.
-	budget := claimProbeBudget
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = min(budget, time.Until(deadline)/2) //nolint:mnd // Reserve half the remaining deadline for dispatch.
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	err := s.checkPredecessorPlan(checkCtx, true)
+	err := s.checkPredecessorPlan(ctx, true)
 	switch {
 	case errors.Is(err, errProbeScan):
 		return err
@@ -58,9 +50,21 @@ func (s *Store) probeCoolingDown() bool {
 	return retryAt != nil && time.Now().Before(*retryAt)
 }
 
-func (s *Store) checkPredecessorPlan(ctx context.Context, claim bool) error {
-	if s.probeReady.Load() {
+func (s *Store) checkPredecessorPlan(callerCtx context.Context, claim bool) error {
+	if s.probeChecked.Load() {
 		return nil
+	}
+	ctx := callerCtx
+	if claim {
+		// Reserve part of the claim's deadline for dispatch. Schema setup
+		// uses its caller's context directly.
+		budget := claimProbeBudget
+		if deadline, ok := callerCtx.Deadline(); ok {
+			budget = min(budget, time.Until(deadline)/2) //nolint:mnd // Reserve half the remaining deadline for dispatch.
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(callerCtx, budget)
+		defer cancel()
 	}
 	select {
 	case s.probeCheck <- struct{}{}:
@@ -68,22 +72,21 @@ func (s *Store) checkPredecessorPlan(ctx context.Context, claim bool) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if s.probeReady.Load() || (claim && s.probeCoolingDown()) {
+	if s.probeChecked.Load() || (claim && s.probeCoolingDown()) {
 		return nil
 	}
 
 	err := s.explainPredecessorPlan(ctx)
-	if err == nil {
-		s.probeReady.Store(true)
-	} else if claim && !errors.Is(err, errProbeScan) {
-		// Set the retry time before releasing the check to waiting claims.
-		s.probeRetryAt.Store(new(time.Now().Add(claimProbeInterval)))
-	}
-	if errors.Is(err, errProbeUnknown) {
-		if s.probeUnknownLogged.CompareAndSwap(false, true) {
+	if err == nil || errors.Is(err, errProbeUnknown) {
+		if err != nil {
 			s.logger.WarnContext(ctx, "outbox predecessor index verification inconclusive", "table", s.table, "reason", err.Error())
 		}
+		s.probeChecked.Store(true)
 		return nil
+	}
+	if claim && callerCtx.Err() == nil && !errors.Is(err, errProbeScan) {
+		// Set the retry time before releasing the check to waiting claims.
+		s.probeRetryAt.Store(new(time.Now().Add(claimProbeInterval)))
 	}
 	return err
 }
@@ -114,8 +117,8 @@ func (s *Store) explainPredecessorPlan(ctx context.Context) error {
 	if len(result) != 1 {
 		return errors.New("expected one plan for the outbox predecessor probe")
 	}
-	matches, access := result[0].Plan.predecessorAccess(s.stmts.predecessorAlias)
-	if matches != 1 || access == probeInconclusive {
+	_, access := result[0].Plan.predecessorAccess(s.stmts.predecessorAlias)
+	if access == probeUnrelated || access == probeInconclusive {
 		return errProbeUnknown
 	}
 	if access == probeUnusable {
@@ -129,6 +132,7 @@ func (s *Store) explainPredecessorPlan(ctx context.Context) error {
 type probePlanNode struct {
 	NodeType     string          `json:"Node Type"`
 	Relationship string          `json:"Parent Relationship"`
+	SubplanName  string          `json:"Subplan Name"`
 	Relation     string          `json:"Relation Name"`
 	Alias        string          `json:"Alias"`
 	IndexCond    string          `json:"Index Cond"`
@@ -144,29 +148,37 @@ const (
 	probeInconclusive
 )
 
-func (p *probePlanNode) predecessorAccess(alias string) (matches int, access probeAccess) {
+func (p *probePlanNode) predecessorAccess(alias string) (name string, access probeAccess) {
 	switch p.Relationship {
 	case "InitPlan":
-		return 0, probeUnrelated
+		return "", probeUnrelated
 	case "SubPlan":
 		if p.NodeType == "Limit" {
 			if branchAccess, extra := p.probeAccess(alias); branchAccess != probeUnrelated {
 				if branchAccess == probeUnusable && extra {
 					// The probe SQL has no nested queries or other relations.
 					// A policy can keep the prefix equality out of the Index Cond.
-					return 1, probeInconclusive
+					return p.SubplanName, probeInconclusive
 				}
-				return 1, branchAccess
+				return p.SubplanName, branchAccess
 			}
 		}
-		return 0, probeUnrelated
+		return "", probeUnrelated
 	}
 	for i := range p.Plans {
-		count, childAccess := p.Plans[i].predecessorAccess(alias)
-		matches += count
+		childName, childAccess := p.Plans[i].predecessorAccess(alias)
+		if childAccess == probeUnrelated {
+			continue
+		}
+		// The same named subplan can be attached to several candidate
+		// scans. Check every copy and treat distinct matches as ambiguous.
+		if access != probeUnrelated && (name == "" || name != childName) {
+			return "", probeInconclusive
+		}
+		name = childName
 		access = max(access, childAccess)
 	}
-	return matches, access
+	return name, access
 }
 
 func (p *probePlanNode) probeAccess(alias string) (access probeAccess, extra bool) {

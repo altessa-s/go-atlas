@@ -6,6 +6,7 @@ package sqldb_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql/driver"
 	"log/slog"
 	"strings"
@@ -21,6 +22,58 @@ import (
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 )
+
+func TestCanceledClaimDoesNotDelayProbe(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var explains int
+		db, _ := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+			if strings.HasPrefix(query, explainClaim) {
+				explains++
+			}
+			return withUsableProbe(readyRows(nil, 0))(query, args)
+		})
+		// Reuse the canceled context on fresh stores to exercise both ready
+		// arms of a select between the verification slot and cancellation.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for range 32 {
+			store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
+			require.NoError(t, err)
+			_, err = store.FetchUnprocessedEvents(ctx, 1)
+			require.ErrorIs(t, err, context.Canceled)
+			_, err = store.FetchUnprocessedEvents(t.Context(), 1)
+			require.NoError(t, err)
+		}
+		require.Equal(t, 32, explains, "each healthy claim probes immediately")
+	})
+}
+
+func TestInconclusiveProbeIsCached(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		var explains int
+		respond := readyRows(nil, 0)
+		db, _ := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+			if strings.HasPrefix(query, explainClaim) {
+				explains++
+				return testhelpers.FakeSQLReply{Columns: []string{"QUERY PLAN"}, Rows: [][]driver.Value{{`[{"Plan":{}}]`}}}
+			}
+			return respond(query, args)
+		})
+		store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder(),
+			sqldb.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+		require.NoError(t, err)
+		_, err = store.FetchUnprocessedEvents(t.Context(), 1)
+		require.NoError(t, err)
+		time.Sleep(time.Minute)
+		_, err = store.FetchUnprocessedEvents(t.Context(), 1)
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(logs.String(), "outbox predecessor index verification inconclusive"))
+		require.Equal(t, 1, explains)
+	})
+}
 
 func TestProbePlanFailureDoesNotMaskClaims(t *testing.T) {
 	t.Parallel()
