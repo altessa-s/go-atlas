@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"slices"
 	"sort"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -119,9 +120,23 @@ func (s *sourceSpans) issues(errs []*common.Error, info *ast.SourceInfo) []Issue
 			}
 			span = s.span(start, end)
 		}
-		issues = append(issues, Issue{Message: err.Message, Span: span})
+		issues = append(issues, Issue{Message: issueMessage(err.Message), Span: span})
 	}
 	return issues
+}
+
+const maxIssueBytes = 512
+
+func issueMessage(message string) string {
+	if len(message) <= maxIssueBytes {
+		return strings.ToValidUTF8(message, "?")
+	}
+	const marker = "..."
+	end := maxIssueBytes - len(marker)
+	for end > 0 && !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return strings.ToValidUTF8(message[:end], "?") + marker
 }
 
 func (s *sourceSpans) literals(tree *ast.AST) []Literal {
