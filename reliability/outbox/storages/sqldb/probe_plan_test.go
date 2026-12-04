@@ -49,6 +49,33 @@ func TestCanceledClaimDoesNotDelayProbe(t *testing.T) {
 	})
 }
 
+func TestCancellationDuringExplainDoesNotDelayProbe(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var explains int
+		respond := withUsableProbe(readyRows(nil, 0))
+		db, _ := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+			if strings.HasPrefix(query, explainClaim) {
+				explains++
+				if explains == 1 {
+					cancel()
+					return testhelpers.FakeSQLReply{Err: ctx.Err()}
+				}
+			}
+			return respond(query, args)
+		})
+		store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
+		require.NoError(t, err)
+		_, err = store.FetchUnprocessedEvents(ctx, 1)
+		require.ErrorIs(t, err, context.Canceled)
+		_, err = store.FetchUnprocessedEvents(t.Context(), 1)
+		require.NoError(t, err)
+		require.Equal(t, 2, explains, "the next claim must verify immediately")
+	})
+}
+
 func TestInconclusiveProbeIsCached(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
