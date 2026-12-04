@@ -37,8 +37,12 @@ type frame struct {
 	inClip, inDefinition bool
 	// ctm is the transform inherited from ancestors. hasCTM distinguishes an
 	// explicit matrix, including scale(0), from the zero frame value.
-	ctm    matrix
-	hasCTM bool
+	// amp and translation are non-decreasing budgets. A zero or tiny scale
+	// does not reset them.
+	ctm         matrix
+	hasCTM      bool
+	amp         float64
+	translation float64
 }
 
 type binding struct {
@@ -193,9 +197,12 @@ func (d *document) start(start xml.StartElement, frames *[]frame, namespaces map
 	if depth == 0 {
 		next.ctm = identityMatrix()
 		next.hasCTM = true
+		next.amp = 1
 	} else {
 		next.ctm = parent.ctm
 		next.hasCTM = parent.hasCTM
+		next.amp = parent.amp
+		next.translation = parent.translation
 	}
 	if err := d.countGeometry(name, attrs, &next); err != nil {
 		return err
@@ -203,7 +210,12 @@ func (d *document) start(start xml.StartElement, frames *[]frame, namespaces map
 	if depth == 0 || canKeep(parent, name) {
 		next.kept = d.keep(name.Local, attrs, depth == 0, next)
 		if local, ok := parseTransform(next.kept.attrs[attrTransform]); ok {
-			next.ctm = next.ctm.mul(local)
+			if composed, ok := next.inherited().compose(local); ok {
+				next.ctm = composed.matrix
+				next.hasCTM = true
+				next.amp = composed.amp
+				next.translation = composed.translation
+			}
 		}
 		if depth == 0 {
 			d.root = next.kept

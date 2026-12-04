@@ -32,6 +32,7 @@ const (
 	maxStrokeWidth  = maxViewBoxSide
 	maxUnitInterval = 1
 	maxPercentage   = 100
+	keywordNone     = "none"
 	numberPattern   = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
 	pathLetters     = "MmZzLlHhVvCcSsQqTtAa"
 )
@@ -41,7 +42,7 @@ var (
 	numberPrefix  = regexp.MustCompile("^" + numberPattern)
 	pathCommands  = regexp.MustCompile("[" + pathLetters + "]")
 	idPattern     = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
-	colorPattern  = regexp.MustCompile(`^(?:[A-Za-z]+|#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}))$`)
+	hexColor      = regexp.MustCompile(`^#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$`)
 	aspectPattern = regexp.MustCompile(
 		`^(?:defer[ \t\r\n]+)?(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max))(?:[ \t\r\n]+(?:meet|slice))?$`)
 )
@@ -104,8 +105,12 @@ func (d *document) keepTransforms(n *node, transformValue string, sawTransform b
 	}
 	gradientFrame := f
 	if local, ok := parseTransform(n.attrs[attrTransform]); ok {
-		gradientFrame.ctm = f.coordinateTransform().mul(local)
-		gradientFrame.hasCTM = true
+		if composed, ok := f.inherited().compose(local); ok {
+			gradientFrame.ctm = composed.matrix
+			gradientFrame.hasCTM = true
+			gradientFrame.amp = composed.amp
+			gradientFrame.translation = composed.translation
+		}
 	}
 	if keepAttribute(n, attrGradientTransform, gradientValue, root, gradientFrame) {
 		n.attrs[attrGradientTransform] = gradientValue
@@ -128,17 +133,17 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 	case "stop-color":
 		return validColor(value)
 	case attrClipPath:
-		return !f.inClip && !isGradient(n.name) && n.name != tagStop && (value == "none" || reference(value) != "")
+		return !f.inClip && !isGradient(n.name) && n.name != tagStop && (value == keywordNone || reference(value) != "")
 	case "d":
 		_, ok := pathMetrics(value)
 		return ok
 	case attrPoints:
 		return validPoints(value)
 	case attrTransform, attrGradientTransform:
-		return acceptTransform(value, f.coordinateTransform())
+		return acceptTransform(value, f.inherited())
 	case "stroke-dasharray":
 		// Dash counts depend on geometry and inherited values.
-		return value == "none"
+		return value == keywordNone
 	default:
 		if ok, matched := validPresentation(name, value, root); matched {
 			return ok
@@ -196,7 +201,7 @@ func reference(value string) string {
 }
 
 func validColor(value string) bool {
-	if colorPattern.MatchString(value) {
+	if hexColor.MatchString(value) || namedColor(value) {
 		return true
 	}
 	name, args, ok := strings.Cut(value, "(")
@@ -209,6 +214,46 @@ func validColor(value string) bool {
 	}
 	values, ok := numberList(args)
 	return ok && ((name == "rgb" && len(values) == 3) || (name == "rgba" && len(values) == 4))
+}
+
+func namedColor(value string) bool {
+	_, ok := cssColors[strings.ToLower(value)]
+	return ok
+}
+
+// cssColors is the CSS Color Level 4 named colors plus the SVG paint keywords
+// none and currentColor. CSS2 system colors are intentionally absent.
+var cssColors = map[string]struct{}{
+	"aliceblue": {}, "antiquewhite": {}, "aqua": {}, "aquamarine": {}, "azure": {},
+	"beige": {}, "bisque": {}, "black": {}, "blanchedalmond": {}, "blue": {},
+	"blueviolet": {}, "brown": {}, "burlywood": {}, "cadetblue": {}, "chartreuse": {},
+	"chocolate": {}, "coral": {}, "cornflowerblue": {}, "cornsilk": {}, "crimson": {},
+	"currentcolor": {}, "cyan": {}, "darkblue": {}, "darkcyan": {}, "darkgoldenrod": {},
+	"darkgray": {}, "darkgreen": {}, "darkgrey": {}, "darkkhaki": {}, "darkmagenta": {},
+	"darkolivegreen": {}, "darkorange": {}, "darkorchid": {}, "darkred": {}, "darksalmon": {},
+	"darkseagreen": {}, "darkslateblue": {}, "darkslategray": {}, "darkslategrey": {}, "darkturquoise": {},
+	"darkviolet": {}, "deeppink": {}, "deepskyblue": {}, "dimgray": {}, "dimgrey": {},
+	"dodgerblue": {}, "firebrick": {}, "floralwhite": {}, "forestgreen": {}, "fuchsia": {},
+	"gainsboro": {}, "ghostwhite": {}, "gold": {}, "goldenrod": {}, "gray": {},
+	"green": {}, "greenyellow": {}, "grey": {}, "honeydew": {}, "hotpink": {},
+	"indianred": {}, "indigo": {}, "ivory": {}, "khaki": {}, "lavender": {},
+	"lavenderblush": {}, "lemonchiffon": {}, "lightblue": {}, "lightcoral": {}, "lightcyan": {},
+	"lightgoldenrodyellow": {}, "lightgray": {}, "lightgreen": {}, "lightgrey": {}, "lightpink": {},
+	"lightsalmon": {}, "lightseagreen": {}, "lightskyblue": {}, "lightslategray": {}, "lightslategrey": {},
+	"lightsteelblue": {}, "lightyellow": {}, "lime": {}, "limegreen": {}, "linen": {},
+	"magenta": {}, "maroon": {}, "mediumaquamarine": {}, "mediumblue": {}, "mediumorchid": {},
+	"mediumpurple": {}, "mediumseagreen": {}, "mediumslateblue": {}, "mediumspringgreen": {}, "mediumturquoise": {},
+	"mediumvioletred": {}, "midnightblue": {}, "mintcream": {}, "mistyrose": {}, "moccasin": {},
+	"navajowhite": {}, "navy": {}, keywordNone: {}, "oldlace": {}, "olive": {},
+	"olivedrab": {}, "orange": {}, "orangered": {}, "orchid": {}, "palegoldenrod": {},
+	"palegreen": {}, "paleturquoise": {}, "palevioletred": {}, "papayawhip": {}, "peachpuff": {},
+	"peru": {}, "pink": {}, "plum": {}, "powderblue": {}, "purple": {},
+	"rebeccapurple": {}, "red": {}, "rosybrown": {}, "royalblue": {}, "saddlebrown": {},
+	"salmon": {}, "sandybrown": {}, "seagreen": {}, "seashell": {}, "sienna": {},
+	"silver": {}, "skyblue": {}, "slateblue": {}, "slategray": {}, "slategrey": {},
+	"snow": {}, "springgreen": {}, "steelblue": {}, "tan": {}, "teal": {},
+	"thistle": {}, "tomato": {}, "transparent": {}, "turquoise": {}, "violet": {},
+	"wheat": {}, "white": {}, "whitesmoke": {}, "yellow": {}, "yellowgreen": {},
 }
 
 // pathMetrics bounds the explicit commands and the implicit commands formed
@@ -369,8 +414,9 @@ func validStrokeWidth(value string) bool {
 
 func validMeasure(value string, low, high float64) bool {
 	token := value
+	percent := false
 	if t, ok := strings.CutSuffix(value, "%"); ok {
-		token = t
+		token, percent = t, true
 	} else if t, ok := strings.CutSuffix(value, "px"); ok {
 		token = t
 	}
@@ -378,7 +424,20 @@ func validMeasure(value string, low, high float64) bool {
 		return false
 	}
 	n, ok := boundedNumber(token)
-	return ok && n >= low && n <= high
+	if !ok {
+		return false
+	}
+	if percent {
+		// Resolve against the largest legal viewBox side, not the raw percentage.
+		low, high = percentLimit(low), percentLimit(high)
+	}
+	return n >= low && n <= high
+}
+
+// percentLimit converts a user-unit ceiling into the percentage that reaches
+// it on a viewBox side of maxViewBoxSide.
+func percentLimit(bound float64) float64 {
+	return bound * maxPercentage / maxViewBoxSide
 }
 
 func validUnitInterval(value string) bool {

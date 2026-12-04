@@ -31,6 +31,10 @@ func FuzzSanitize(f *testing.F) {
 	f.Add([]byte(open + `<path d="M0 0 Z 1 1 1"/><path d="M0 0 A1 2 3 2 1 4 5"/><rect width="1" height="1"/></svg>`))
 	f.Add([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g xmlns="http://www.w3.org/1999/xhtml"><rect onclick="alert(1)"/></g><rect width="1" height="1"/></svg>`))
 	f.Add([]byte(open + `<style>@import "http://evil.example/a";</style><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(open + `<rect width="1" height="1" transform="scale(1e-37) ` + strings.Repeat("scale(1000000) ", 7) + `"/></svg>`))
+	f.Add([]byte(open + `<g transform="scale(0)">` + strings.Repeat(`<g transform="scale(1000000)">`, 8) + `<rect width="1" height="1"/>` + strings.Repeat("</g>", 9) + `</svg>`))
+	f.Add([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10000 10000"><rect stroke-width="10000%" width="1000000%" height="100%" fill="style"/></svg>`))
+	f.Add([]byte(open + `<rect fill="http" stroke="href" width="1" height="1"/><linearGradient><stop stop-color="red"/></linearGradient></svg>`))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		out, _, err := Sanitize(src, Limits{})
 		if err != nil {
@@ -53,9 +57,19 @@ func checkOutput(t *testing.T, out []byte) {
 type outputRef struct{ attr, id string }
 
 type outputLevel struct {
-	name   xml.Name
-	inClip bool
-	ctm    matrix
+	name        xml.Name
+	inClip      bool
+	ctm         matrix
+	amp         float64
+	translation float64
+}
+
+func (l outputLevel) budget() transformValue {
+	amp := l.amp
+	if amp < 1 {
+		amp = 1
+	}
+	return transformValue{matrix: l.ctm, amp: amp, translation: l.translation}
 }
 
 func validateOutput(out []byte) error {
@@ -118,16 +132,19 @@ func checkStart(start xml.StartElement, stack []outputLevel, names map[string]st
 		[]string{"svg", "g", "defs", "linearGradient", "radialGradient", "stop", tagClipPath}, tag)) {
 		return outputLevel{}, nil, fmt.Errorf("element %v", start.Name)
 	}
-	parent := outputLevel{ctm: identityMatrix()}
+	parent := outputLevel{ctm: identityMatrix(), amp: 1}
 	if len(stack) > 0 {
 		parent = stack[len(stack)-1]
 	}
 	inClip := parent.inClip || tag == tagClipPath
-	local, hasLocal, err := elementTransform(start.Attr, parent.ctm)
+	local, hasLocal, err := elementTransform(start.Attr, parent.budget())
 	if err != nil {
 		return outputLevel{}, nil, err
 	}
-	element := frame{inClip: inClip, ctm: parent.ctm, hasCTM: true}
+	element := frame{
+		inClip: inClip, ctm: parent.ctm, hasCTM: true,
+		amp: parent.amp, translation: parent.translation,
+	}
 	var refs []outputRef
 	for _, a := range start.Attr {
 		name, value := a.Name.Local, a.Value
@@ -136,7 +153,9 @@ func checkStart(start xml.StartElement, stack []outputLevel, names map[string]st
 		}
 		attrFrame := element
 		if name == attrGradientTransform && hasLocal {
-			attrFrame.ctm = parent.ctm.mul(local)
+			attrFrame.ctm = local.matrix
+			attrFrame.amp = local.amp
+			attrFrame.translation = local.translation
 		}
 		if err := checkAttribute(&node{name: tag}, name, value, tag == "svg", attrFrame, a); err != nil {
 			return outputLevel{}, nil, err
@@ -156,25 +175,34 @@ func checkStart(start xml.StartElement, stack []outputLevel, names map[string]st
 			return outputLevel{}, nil, err
 		}
 	}
-	level := outputLevel{name: start.Name, inClip: inClip, ctm: parent.ctm}
+	level := outputLevel{
+		name: start.Name, inClip: inClip, ctm: parent.ctm,
+		amp: parent.amp, translation: parent.translation,
+	}
 	if hasLocal {
-		level.ctm = parent.ctm.mul(local)
+		level.ctm = local.matrix
+		level.amp = local.amp
+		level.translation = local.translation
 	}
 	return level, refs, nil
 }
 
-func elementTransform(attrs []xml.Attr, parent matrix) (matrix, bool, error) {
+func elementTransform(attrs []xml.Attr, parent transformValue) (transformValue, bool, error) {
 	for _, a := range attrs {
 		if a.Name.Space != "" || a.Name.Local != attrTransform {
 			continue
 		}
 		local, ok := parseTransform(a.Value)
-		if !ok || !parent.mul(local).bounded() {
-			return matrix{}, false, fmt.Errorf("transform %q", a.Value)
+		if !ok {
+			return transformValue{}, false, fmt.Errorf("transform %q", a.Value)
 		}
-		return local, true, nil
+		composed, ok := parent.compose(local)
+		if !ok {
+			return transformValue{}, false, fmt.Errorf("transform %q", a.Value)
+		}
+		return composed, true, nil
 	}
-	return matrix{}, false, nil
+	return transformValue{}, false, nil
 }
 
 func checkAttribute(n *node, name, value string, root bool, f frame, a xml.Attr) error {
@@ -185,16 +213,53 @@ func checkAttribute(n *node, name, value string, root bool, f frame, a xml.Attr)
 }
 
 func forbiddenMarkup(out []byte) error {
-	lower := bytes.ToLower(out)
-	stripped := bytes.ReplaceAll(lower, []byte(strings.ToLower(svgNamespace)), nil)
-	for _, token := range [][]byte{
-		[]byte("javascript:"), []byte("data:"), []byte("http"), []byte("href"), []byte("style"), []byte(" on"),
-	} {
-		if bytes.Contains(stripped, token) {
-			return fmt.Errorf("forbidden markup %q", token)
+	decoder := xml.NewDecoder(bytes.NewReader(out))
+	for {
+		tok, err := decoder.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		start, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		for _, attr := range start.Attr {
+			if err := forbiddenAttribute(attr); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func forbiddenAttribute(attr xml.Attr) error {
+	name := strings.ToLower(attr.Name.Local)
+	if forbiddenAttributeName(name) {
+		return fmt.Errorf("forbidden markup %q", attr.Name.Local)
+	}
+	if name == "xmlns" && attr.Name.Space == "" && attr.Value == svgNamespace {
+		return nil
+	}
+	value := strings.ToLower(attr.Value)
+	for _, scheme := range [...]string{"javascript:", "data:", "https:", "http:"} {
+		if strings.Contains(value, scheme) {
+			return fmt.Errorf("forbidden markup %q", scheme)
 		}
 	}
 	return nil
+}
+
+func forbiddenAttributeName(name string) bool {
+	switch name {
+	case "href", "style":
+		return true
+	case "opacity":
+		return false
+	default:
+		return strings.HasPrefix(name, "on")
+	}
 }
 
 func numberError(name, value string) error {
@@ -209,7 +274,7 @@ func numberError(name, value string) error {
 	case "preserveAspectRatio":
 		return nil
 	case attrFill, attrStroke, "stop-color":
-		if colorPattern.MatchString(value) {
+		if validColor(value) {
 			return nil
 		}
 	}

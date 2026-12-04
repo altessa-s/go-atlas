@@ -30,6 +30,61 @@ func TestLengthValidation(t *testing.T) {
 	}
 }
 
+func TestPercentageResolution(t *testing.T) {
+	t.Parallel()
+	const open = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10000 10000">`
+	attack := open + `<path d="M0 0 L1 0 L0 0.0001" stroke="black" stroke-width="10000%" stroke-linejoin="miter" stroke-miterlimit="100"/>` +
+		`<rect width="1000000%" height="1000000%"/></svg>`
+	got, _, err := svgsanitize.Sanitize([]byte(attack), svgsanitize.Limits{})
+	if err != nil {
+		t.Fatalf("Sanitize = %v", err)
+	}
+	for _, gone := range []string{`stroke-width=`, `width=`, `height=`} {
+		if strings.Contains(string(got), gone) {
+			t.Errorf("kept %s in %s", gone, got)
+		}
+	}
+	for _, kept := range []string{`stroke="black"`, `stroke-linejoin="miter"`, `stroke-miterlimit="100"`} {
+		if !strings.Contains(string(got), kept) {
+			t.Errorf("missing %s in %s", kept, got)
+		}
+	}
+	for _, tc := range []struct {
+		name, body, needle string
+		keep               bool
+	}{
+		{name: "stroke width percent ceiling", body: `<rect stroke-width="100%" width="1" height="1"/>`, needle: `stroke-width="100%"`, keep: true},
+		{name: "stroke width percent over ceiling", body: `<rect stroke-width="101%" width="1" height="1"/>`, needle: "stroke-width", keep: false},
+		{name: "stroke width user ceiling", body: `<rect stroke-width="10000" width="1" height="1"/>`, needle: `stroke-width="10000"`, keep: true},
+		{name: "stroke width px ceiling", body: `<rect stroke-width="10000px" width="1" height="1"/>`, needle: `stroke-width="10000px"`, keep: true},
+		{name: "width percent ceiling", body: `<rect width="10000%" height="1"/>`, needle: `width="10000%"`, keep: true},
+		{name: "width percent over ceiling", body: `<rect width="10001%" height="1"/>`, needle: `width=`, keep: false},
+		{name: "height percent over ceiling", body: `<rect width="1" height="1000000%"/>`, needle: `height=`, keep: false},
+		{name: "radius percent ceiling", body: `<circle r="10000%"/>`, needle: `r="10000%"`, keep: true},
+		{name: "radius percent over ceiling", body: `<circle r="10001%"/>`, needle: `r=`, keep: false},
+		{name: "rx percent over ceiling", body: `<rect rx="1000000%" width="1" height="1"/>`, needle: `rx=`, keep: false},
+		{name: "ry percent over ceiling", body: `<ellipse ry="1000000%" rx="1"/>`, needle: `ry=`, keep: false},
+		{name: "negative coordinate percent ceiling", body: `<rect x="-10000%" width="1" height="1"/>`, needle: `x="-10000%"`, keep: true},
+		{name: "negative coordinate percent over ceiling", body: `<rect x="-10001%" width="1" height="1"/>`, needle: `x="-10001%"`, keep: false},
+		{name: "dash offset percent over ceiling", body: `<path d="M0 0 H1" stroke-dashoffset="1000000%"/>`, needle: "stroke-dashoffset", keep: false},
+		{name: "dash offset percent ceiling", body: `<path d="M0 0 H1" stroke-dashoffset="-10000%"/>`, needle: `stroke-dashoffset="-10000%"`, keep: true},
+		{name: "gradient focal percent", body: `<radialGradient fx="1000000%" fy="10000%"/><rect width="1" height="1"/>`, needle: `fx=`, keep: false},
+		{name: "gradient end percent ceiling", body: `<linearGradient x2="10000%" y2="-10000%"/><rect width="1" height="1"/>`, needle: `x2="10000%"`, keep: true},
+		{name: "opacity percent stays unitless", body: `<rect opacity="100%" width="1" height="1"/>`, needle: `opacity="100%"`, keep: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, _, err := svgsanitize.Sanitize([]byte(open+tc.body+"</svg>"), svgsanitize.Limits{})
+			if err != nil {
+				t.Fatalf("Sanitize = %v", err)
+			}
+			if strings.Contains(string(got), tc.needle) != tc.keep {
+				t.Fatalf("keep %v, output %s", tc.keep, got)
+			}
+		})
+	}
+}
+
 func TestLengthClasses(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

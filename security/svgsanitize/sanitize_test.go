@@ -18,6 +18,36 @@ const openSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">`
 
 func svg(contents string) string { return openSVG + contents + "</svg>" }
 
+func TestNamedColorAllowlist(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"red", "black", "none", "currentColor", "transparent", "rebeccapurple", "Red"} {
+		t.Run("keep "+name, func(t *testing.T) {
+			t.Parallel()
+			got, _, err := svgsanitize.Sanitize([]byte(svg(`<rect fill="`+name+`" width="1" height="1"/>`)), svgsanitize.Limits{})
+			if err != nil || !bytes.Contains(got, []byte(`fill="`+name+`"`)) {
+				t.Fatalf("Sanitize = %s, %v", got, err)
+			}
+		})
+	}
+	for _, name := range []string{"style", "http", "href", "javascript", "expression", "ActiveBorder"} {
+		t.Run("drop "+name, func(t *testing.T) {
+			t.Parallel()
+			raw := svg(`<rect fill="` + name + `" stroke="` + name + `" width="1" height="1"/>` +
+				`<linearGradient><stop stop-color="` + name + `"/></linearGradient>`)
+			got, _, err := svgsanitize.Sanitize([]byte(raw), svgsanitize.Limits{})
+			if err != nil {
+				t.Fatalf("Sanitize = %v", err)
+			}
+			if bytes.Contains(got, []byte(`="`+name+`"`)) {
+				t.Fatalf("kept %q in %s", name, got)
+			}
+			if err := svgsanitize.Verify(got, svgsanitize.Limits{}); err != nil {
+				t.Fatalf("Verify(output) = %v", err)
+			}
+		})
+	}
+}
+
 func TestFilterAndVerify(t *testing.T) {
 	t.Parallel()
 	input := `<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:f="urn:foreign" height="10" viewBox="0 0 10 10" width="10">

@@ -11,17 +11,20 @@ import (
 
 func TestTransformApplyOrder(t *testing.T) {
 	t.Parallel()
-	m, ok := parseTransform("translate(10) scale(2)")
+	got, ok := parseTransform("translate(10) scale(2)")
+	m := got.matrix
 	if !ok || m.a != 2 || m.d != 2 || m.e != 10 || m.b != 0 || m.c != 0 || m.f != 0 {
-		t.Fatalf("translate then scale = %+v, %v", m, ok)
+		t.Fatalf("translate then scale = %+v, %v", got, ok)
 	}
-	m, ok = parseTransform("scale(2) translate(10)")
+	got, ok = parseTransform("scale(2) translate(10)")
+	m = got.matrix
 	if !ok || m.a != 2 || m.d != 2 || m.e != 20 {
-		t.Fatalf("scale then translate = %+v, %v", m, ok)
+		t.Fatalf("scale then translate = %+v, %v", got, ok)
 	}
-	m, ok = parseTransform("skewX(45)")
+	got, ok = parseTransform("skewX(45)")
+	m = got.matrix
 	if !ok || m.a != 1 || math.Abs(m.c-1) > 1e-12 || m.d != 1 || m.b != 0 {
-		t.Fatalf("skewX(45) = %+v, %v", m, ok)
+		t.Fatalf("skewX(45) = %+v, %v", got, ok)
 	}
 	if _, ok = parseTransform("skewY(90)"); ok {
 		t.Fatal("accepted singular skewY")

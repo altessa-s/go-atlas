@@ -6,6 +6,7 @@ package svgsanitize
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -46,64 +47,187 @@ func finiteBound(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && math.Abs(v) <= maxNumberValue
 }
 
-func (f frame) coordinateTransform() matrix {
+// transformValue is a matrix plus two budgets that a zero or tiny scale cannot
+// reset. amp bounds linear expansion. translation bounds translation length
+// after that expansion has magnified it.
+type transformValue struct {
+	matrix      matrix
+	amp         float64
+	translation float64
+}
+
+func (f frame) inherited() transformValue {
 	if !f.hasCTM {
-		return identityMatrix()
+		return transformValue{matrix: identityMatrix(), amp: 1}
 	}
-	return f.ctm
+	amp := f.amp
+	if amp < 1 {
+		amp = 1
+	}
+	return transformValue{matrix: f.ctm, amp: amp, translation: f.translation}
+}
+
+// compose applies local after v. Amplification multiplies and never shrinks.
+// Translation length accumulates after magnification by the amplification seen
+// so far, so a leading zero scale cannot hide a later offset or expansion.
+func (v transformValue) compose(local transformValue) (transformValue, bool) {
+	baseAmp, ok := normalizeAmp(v.amp)
+	if !ok {
+		return transformValue{}, false
+	}
+	localAmp, ok := normalizeAmp(local.amp)
+	if !ok {
+		return transformValue{}, false
+	}
+	amp := baseAmp * localAmp
+	translation := v.translation + baseAmp*local.translation
+	product := v.matrix.mul(local.matrix)
+	if !product.bounded() || !finiteBudget(amp, translation) {
+		return transformValue{}, false
+	}
+	return transformValue{matrix: product, amp: amp, translation: translation}, true
+}
+
+func normalizeAmp(v float64) (float64, bool) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, false
+	}
+	if v < 1 {
+		return 1, true
+	}
+	return v, true
+}
+
+func finiteBudget(amp, translation float64) bool {
+	return !math.IsNaN(amp) && !math.IsNaN(translation) && !math.IsInf(amp, 0) && !math.IsInf(translation, 0) &&
+		amp <= maxNumberValue && translation >= 0 && translation <= maxNumberValue
 }
 
 // parseTransform reads one transform list. Functions apply from last to first,
-// matching nested groups. Every partial product must stay inside the same
-// coefficient ceiling as a literal number, which is below the overflow point
-// of float32 and float64 renderers.
-func parseTransform(value string) (matrix, bool) {
-	if value == "" {
-		return matrix{}, false
+// matching nested groups. Every prefix and suffix product must stay inside the
+// same coefficient ceiling as a literal number, and the monotonic amplification
+// and translation budgets must stay inside that ceiling too.
+func parseTransform(value string) (transformValue, bool) {
+	steps, ok := transformSteps(value)
+	if !ok {
+		return transformValue{}, false
 	}
-	acc := identityMatrix()
-	count := 0
+	folded, ok := foldTransform(steps)
+	if !ok || !suffixesBounded(steps) {
+		return transformValue{}, false
+	}
+	return folded, true
+}
+
+func transformSteps(value string) ([]matrix, bool) {
+	if value == "" {
+		return nil, false
+	}
+	steps := make([]matrix, 0, maxTransformFunctions)
 	for {
-		name, rest, ok := strings.Cut(value, "(")
-		if !ok {
-			return matrix{}, false
+		name, rest, found := strings.Cut(value, "(")
+		if !found {
+			return nil, false
 		}
-		args, rest, ok := strings.Cut(rest, ")")
-		if !ok {
-			return matrix{}, false
+		args, rest, found := strings.Cut(rest, ")")
+		if !found {
+			return nil, false
 		}
-		count++
-		if count > maxTransformFunctions {
-			return matrix{}, false
+		if len(steps) == maxTransformFunctions {
+			return nil, false
 		}
 		values, ok := numberList(args)
 		if !ok {
-			return matrix{}, false
+			return nil, false
 		}
 		step, ok := transformStep(strings.Trim(name, xmlSpace), values)
 		if !ok {
-			return matrix{}, false
+			return nil, false
 		}
-		acc = acc.mul(step)
-		if !acc.bounded() {
-			return matrix{}, false
-		}
+		steps = append(steps, step)
 		if strings.Trim(rest, xmlSpace) == "" {
-			return acc, true
+			return steps, true
 		}
 		value, ok = afterSeparator(rest)
 		if !ok {
-			return matrix{}, false
+			return nil, false
 		}
 	}
 }
 
-func acceptTransform(value string, base matrix) bool {
+func foldTransform(steps []matrix) (transformValue, bool) {
+	current := transformValue{matrix: identityMatrix(), amp: 1}
+	for _, step := range steps {
+		next, ok := current.compose(transformValue{
+			matrix:      step,
+			amp:         linearFactor(step),
+			translation: math.Hypot(step.e, step.f),
+		})
+		if !ok {
+			return transformValue{}, false
+		}
+		current = next
+	}
+	return current, true
+}
+
+// suffixesBounded rejects a leading zero or tiny scale that hides a large
+// product of the functions a renderer applies first.
+func suffixesBounded(steps []matrix) bool {
+	acc := identityMatrix()
+	for _, step := range slices.Backward(steps) {
+		acc = step.mul(acc)
+		if !acc.bounded() {
+			return false
+		}
+	}
+	return true
+}
+
+// linearFactor is at least 1, so a shrinking scale cannot reduce the running
+// amplification. It is an upper bound on the linear map, capped at the
+// coefficient ceiling when the function's own entries already sit on it.
+func linearFactor(m matrix) float64 {
+	peak := maxAbs(m.a, m.b, m.c, m.d)
+	bound := operatorBound(m)
+	if math.IsNaN(bound) || math.IsInf(bound, 0) {
+		return math.Inf(1)
+	}
+	if bound > maxNumberValue && peak <= maxNumberValue {
+		bound = maxNumberValue
+	}
+	if bound < peak {
+		bound = peak
+	}
+	if bound < 1 {
+		return 1
+	}
+	return bound
+}
+
+func operatorBound(m matrix) float64 {
+	row := math.Max(math.Abs(m.a)+math.Abs(m.c), math.Abs(m.b)+math.Abs(m.d))
+	col := math.Max(math.Abs(m.a)+math.Abs(m.b), math.Abs(m.c)+math.Abs(m.d))
+	return math.Sqrt(row * col)
+}
+
+func maxAbs(values ...float64) float64 {
+	var peak float64
+	for _, v := range values {
+		if a := math.Abs(v); a > peak {
+			peak = a
+		}
+	}
+	return peak
+}
+
+func acceptTransform(value string, base transformValue) bool {
 	local, ok := parseTransform(value)
 	if !ok {
 		return false
 	}
-	return base.mul(local).bounded()
+	_, ok = base.compose(local)
+	return ok
 }
 
 func transformStep(name string, v []float64) (matrix, bool) {
