@@ -30,7 +30,8 @@ The affine product of that list, including ancestor `transform` attributes, must
 `gradientTransform` is included in the same product. Singular skews (an odd multiple of 90 degrees, and angles whose tangent exceeds that ceiling) are removed.
 Stroke width is non-negative and at most 10000. `stroke-miterlimit` is a unitless number from 1 to 100.
 Opacity and gradient offsets are a unitless number from 0 to 1 or a percentage from 0% to 100%. Width, height, and radii are non-negative.
-Coordinates may be negative. Shapes, groups, definitions, gradients and clip paths can survive filtering.
+Coordinates may be negative. `id` is kept only on gradients and clip paths, then rewritten to `atlas-svg-N` in document order, and `url(#...)` references are rewritten to match.
+Shapes, groups, definitions, gradients and clip paths can survive filtering.
 Scripts, styling, text, and foreign content are discarded. Paint and clip references must point to retained definitions of the appropriate kind
 in the same document. A clip path cannot reference a paint server. Dash patterns are discarded because the geometry budget
 does not bound the number of rendered dashes. Errors are matchable with `errors.Is`.

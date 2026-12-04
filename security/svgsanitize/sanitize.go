@@ -123,6 +123,7 @@ func Sanitize(src []byte, limits Limits) ([]byte, Report, error) {
 	if err := d.resolveReferences(); err != nil {
 		return nil, Report{}, err
 	}
+	d.rewriteIDs()
 	var out bytes.Buffer
 	out.WriteString(xmlDeclaration)
 	if err := d.root.write(&out, limits.MaxBytes, true); err != nil {

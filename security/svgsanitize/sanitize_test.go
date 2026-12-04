@@ -60,9 +60,9 @@ func TestReferences(t *testing.T) {
  <rect id="box" fill="url(#g)" clip-path="url(#c)"/>
  <rect fill="url(#c)" stroke="url(#missing)" clip-path="url(#g)"/>
  <rect clip-path="url(#missing)"/>`)
-	want := svg(`<defs><linearGradient id="g"><stop offset="50%" stop-color="rgb(1,2,3)"/></linearGradient>` +
-		`<clipPath id="c"><rect fill="url(#g)"/></clipPath><radialGradient/></defs>` +
-		`<rect id="box" fill="url(#g)" clip-path="url(#c)"/><rect/><rect/>`)
+	want := svg(`<defs><linearGradient id="atlas-svg-1"><stop offset="50%" stop-color="rgb(1,2,3)"/></linearGradient>` +
+		`<clipPath id="atlas-svg-2"><rect fill="url(#atlas-svg-1)"/></clipPath><radialGradient/></defs>` +
+		`<rect fill="url(#atlas-svg-1)" clip-path="url(#atlas-svg-2)"/><rect/><rect/>`)
 	clean, _, err := svgsanitize.Sanitize([]byte(in), svgsanitize.Limits{})
 	if err != nil || !strings.HasSuffix(string(clean), want) {
 		t.Fatalf("Sanitize = %s, %v\nwant suffix %s", clean, err, want)
@@ -167,14 +167,17 @@ func TestRemoveUnboundedDashPatterns(t *testing.T) {
 
 func TestClipPathPaintReferences(t *testing.T) {
 	t.Parallel()
-	const prefix = `<?xml version="1.0" encoding="UTF-8"?>` + openSVG + `<defs><linearGradient id="paint"/>`
-	const suffix = `<rect fill="url(#paint)" clip-path="url(#clip)"/></svg>`
-	in := []byte(prefix + `<clipPath id="clip" fill="url(#paint)" stroke="url(#paint)"><rect fill="red"/></clipPath></defs>` + suffix)
+	const decl = `<?xml version="1.0" encoding="UTF-8"?>`
+	in := []byte(decl + openSVG + `<defs><linearGradient id="paint"/>` +
+		`<clipPath id="clip" fill="url(#paint)" stroke="url(#paint)"><rect fill="red"/></clipPath></defs>` +
+		`<rect fill="url(#paint)" clip-path="url(#clip)"/></svg>`)
 	if err := svgsanitize.Verify(in, svgsanitize.Limits{}); !errors.Is(err, svgsanitize.ErrNotCanonical) {
 		t.Errorf("Verify = %v, want ErrNotCanonical", err)
 	}
 	got, report, err := svgsanitize.Sanitize(in, svgsanitize.Limits{})
-	want := prefix + `<clipPath id="clip"><rect fill="red"/></clipPath></defs>` + suffix
+	want := decl + openSVG + `<defs><linearGradient id="atlas-svg-1"/>` +
+		`<clipPath id="atlas-svg-2"><rect fill="red"/></clipPath></defs>` +
+		`<rect fill="url(#atlas-svg-1)" clip-path="url(#atlas-svg-2)"/></svg>`
 	if err != nil || string(got) != want || report.RemovedAttributes != 2 {
 		t.Errorf("Sanitize = %q, %+v, %v, want %q with two removed attributes", got, report, err, want)
 	}

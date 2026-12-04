@@ -4,6 +4,8 @@
 
 package svgsanitize
 
+import "strconv"
+
 func (d *document) resolveReferences() error {
 	edges := make(map[*node][]*node)
 	pending := []*node{d.root}
@@ -63,4 +65,42 @@ func checkCycles(edges map[*node][]*node) error {
 		}
 	}
 	return nil
+}
+
+const idPrefix = "atlas-svg-"
+
+// rewriteIDs replaces attacker-chosen identifiers with deterministic names.
+// Only gradients and clip paths keep an id, and those names are what a
+// sanitized document is allowed to introduce into a host page.
+func (d *document) rewriteIDs() {
+	defined := make([]*node, 0)
+	var collect func(*node)
+	collect = func(n *node) {
+		if _, ok := n.attrs["id"]; ok {
+			defined = append(defined, n)
+		}
+		for _, child := range n.children {
+			collect(child)
+		}
+	}
+	collect(d.root)
+	mapping := make(map[string]string, len(defined))
+	for i, n := range defined {
+		next := idPrefix + strconv.Itoa(i+1)
+		mapping[n.attrs["id"]] = next
+		n.attrs["id"] = next
+	}
+	var rewrite func(*node)
+	rewrite = func(n *node) {
+		for _, name := range [...]string{attrFill, attrStroke, attrClipPath} {
+			id := reference(n.attrs[name])
+			if next, ok := mapping[id]; ok && id != "" {
+				n.attrs[name] = "url(#" + next + ")"
+			}
+		}
+		for _, child := range n.children {
+			rewrite(child)
+		}
+	}
+	rewrite(d.root)
 }

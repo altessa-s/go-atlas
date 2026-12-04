@@ -117,7 +117,7 @@ func (d *document) keepTransforms(n *node, transformValue string, sawTransform b
 func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 	switch name {
 	case "id":
-		return idPattern.MatchString(value)
+		return idPattern.MatchString(value) && (isGradient(n.name) || n.name == tagClipPath)
 	case "viewBox":
 		v, ok := numberList(value)
 		return ok && len(v) == 4 && v[2] >= minViewBoxSide && v[2] <= maxViewBoxSide && v[3] >= minViewBoxSide && v[3] <= maxViewBoxSide
