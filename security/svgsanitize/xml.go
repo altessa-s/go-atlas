@@ -35,6 +35,10 @@ type frame struct {
 	namespaces           []binding
 	gradientStops        *int
 	inClip, inDefinition bool
+	// ctm is the transform inherited from ancestors. hasCTM distinguishes an
+	// explicit matrix, including scale(0), from the zero frame value.
+	ctm    matrix
+	hasCTM bool
 }
 
 type binding struct {
@@ -186,11 +190,21 @@ func (d *document) start(start xml.StartElement, frames *[]frame, namespaces map
 	next.inDefinition = parent.inDefinition || next.inClip ||
 		name == svgName("defs") || name == svgName(tagStop) || (name.Space == svgNamespace && isGradient(name.Local))
 	next.gradientStops = parent.gradientStops
+	if depth == 0 {
+		next.ctm = identityMatrix()
+		next.hasCTM = true
+	} else {
+		next.ctm = parent.ctm
+		next.hasCTM = parent.hasCTM
+	}
 	if err := d.countGeometry(name, attrs, &next); err != nil {
 		return err
 	}
 	if depth == 0 || canKeep(parent, name) {
 		next.kept = d.keep(name.Local, attrs, depth == 0, next)
+		if local, ok := parseTransform(next.kept.attrs[attrTransform]); ok {
+			next.ctm = next.ctm.mul(local)
+		}
 		if depth == 0 {
 			d.root = next.kept
 		} else {

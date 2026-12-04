@@ -13,19 +13,21 @@ import (
 )
 
 const (
-	attrStroke         = "stroke"
-	attrClipPath       = "clip-path"
-	tagClipPath        = "clipPath"
-	tagStop            = "stop"
-	attrPoints         = "points"
-	attrFill           = "fill"
-	maxNumberChars     = 12
-	maxNumberValue     = 1_000_000
-	maxDecimalExponent = 308
-	minDecimalExponent = -324
-	maxViewBoxSide     = 10_000
-	numberPattern      = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
-	pathLetters        = "MmZzLlHhVvCcSsQqTtAa"
+	attrStroke            = "stroke"
+	attrClipPath          = "clip-path"
+	attrTransform         = "transform"
+	attrGradientTransform = "gradientTransform"
+	tagClipPath           = "clipPath"
+	tagStop               = "stop"
+	attrPoints            = "points"
+	attrFill              = "fill"
+	maxNumberChars        = 12
+	maxNumberValue        = 1_000_000
+	maxDecimalExponent    = 308
+	minDecimalExponent    = -324
+	maxViewBoxSide        = 10_000
+	numberPattern         = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
+	pathLetters           = "MmZzLlHhVvCcSsQqTtAa"
 )
 
 var (
@@ -40,10 +42,10 @@ var (
 
 var attributeOrder = [...]string{
 	"id", "viewBox", "preserveAspectRatio", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
-	"width", "height", "d", attrPoints, "transform",
+	"width", "height", "d", attrPoints, attrTransform,
 	attrFill, "fill-opacity", "fill-rule", attrStroke, "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin",
 	"stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "opacity", attrClipPath, "clip-rule", "clipPathUnits",
-	"offset", "stop-color", "stop-opacity", "gradientUnits", "gradientTransform", "spreadMethod",
+	"offset", "stop-color", "stop-opacity", "gradientUnits", attrGradientTransform, "spreadMethod",
 }
 
 func (d *document) keep(name string, attrs []xml.Attr, root bool, f frame) *node {
@@ -51,7 +53,18 @@ func (d *document) keep(name string, attrs []xml.Attr, root bool, f frame) *node
 	if !f.inDefinition && isShape(name) {
 		d.drawable = true
 	}
+	var transformValue, gradientValue string
+	sawTransform, sawGradient := false, false
 	for _, attr := range attrs {
+		if attr.Name.Space == "" && (attr.Name.Local == attrTransform || attr.Name.Local == attrGradientTransform) {
+			value := strings.Trim(attr.Value, xmlSpace)
+			if attr.Name.Local == attrTransform {
+				sawTransform, transformValue = true, value
+			} else {
+				sawGradient, gradientValue = true, value
+			}
+			continue
+		}
 		value := strings.Trim(attr.Value, xmlSpace)
 		if attr.Name.Space != "" || !keepAttribute(n, attr.Name.Local, value, root, f) {
 			d.report.RemovedAttributes++
@@ -66,7 +79,33 @@ func (d *document) keep(name string, attrs []xml.Attr, root bool, f frame) *node
 		}
 		n.attrs[attr.Name.Local] = value
 	}
+	d.keepTransforms(n, transformValue, sawTransform, gradientValue, sawGradient, root, f)
 	return n
+}
+
+// gradientTransform is composed with the element's own transform so the two
+// lists cannot overflow together when each list is legal on its own.
+func (d *document) keepTransforms(n *node, transformValue string, sawTransform bool, gradientValue string, sawGradient, root bool, f frame) {
+	if sawTransform {
+		if keepAttribute(n, attrTransform, transformValue, root, f) {
+			n.attrs[attrTransform] = transformValue
+		} else {
+			d.report.RemovedAttributes++
+		}
+	}
+	if !sawGradient {
+		return
+	}
+	gradientFrame := f
+	if local, ok := parseTransform(n.attrs[attrTransform]); ok {
+		gradientFrame.ctm = f.coordinateTransform().mul(local)
+		gradientFrame.hasCTM = true
+	}
+	if keepAttribute(n, attrGradientTransform, gradientValue, root, gradientFrame) {
+		n.attrs[attrGradientTransform] = gradientValue
+		return
+	}
+	d.report.RemovedAttributes++
 }
 
 func keepAttribute(n *node, name, value string, root bool, f frame) bool {
@@ -95,8 +134,8 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 	case attrPoints:
 		_, ok := numberList(value)
 		return ok
-	case "transform", "gradientTransform":
-		return validTransform(value)
+	case attrTransform, attrGradientTransform:
+		return acceptTransform(value, f.coordinateTransform())
 	case "stroke-dasharray":
 		// Dash counts depend on geometry and inherited values.
 		return value == "none"
@@ -148,49 +187,6 @@ func validColor(value string) bool {
 	}
 	values, ok := numberList(args)
 	return ok && ((name == "rgb" && len(values) == 3) || (name == "rgba" && len(values) == 4))
-}
-
-func validTransform(value string) bool {
-	if value == "" {
-		return false
-	}
-	for {
-		name, rest, ok := strings.Cut(value, "(")
-		if !ok {
-			return false
-		}
-		args, rest, ok := strings.Cut(rest, ")")
-		if !ok {
-			return false
-		}
-		values, ok := numberList(args)
-		if !ok || !validTransformArity(strings.TrimRight(name, xmlSpace), len(values)) {
-			return false
-		}
-		if strings.Trim(rest, xmlSpace) == "" {
-			return true
-		}
-		value, ok = afterSeparator(rest)
-		if !ok {
-			return false
-		}
-	}
-}
-
-func validTransformArity(name string, count int) bool {
-	switch name {
-	case "matrix":
-		const matrixArity = 6
-		return count == matrixArity
-	case "translate", "scale":
-		return count == 1 || count == 2
-	case "rotate":
-		return count == 1 || count == 3
-	case "skewX", "skewY":
-		return count == 1
-	default:
-		return false
-	}
 }
 
 // pathMetrics bounds the explicit commands and the implicit commands formed

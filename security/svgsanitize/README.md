@@ -25,7 +25,10 @@ if err != nil {
 | Geometry | 20,000 path commands and polygon points in aggregate and 256 KiB of `d` and `points` data. |
 | Definitions | 64 gradients, 32 stops per gradient, and 64 clip paths. |
 
-The root requires a finite, positive-size `viewBox`. Shapes, groups, definitions, gradients and clip paths can survive filtering.
+The root requires a finite, positive-size `viewBox`. A transform list contains at most 16 functions.
+The affine product of that list, including ancestor `transform` attributes, must stay finite, and every coefficient must stay within ±1,000,000.
+`gradientTransform` is included in the same product. Singular skews (an odd multiple of 90 degrees, and angles whose tangent exceeds that ceiling) are removed.
+Shapes, groups, definitions, gradients and clip paths can survive filtering.
 Scripts, styling, text, and foreign content are discarded. Paint and clip references must point to retained definitions of the appropriate kind
 in the same document. A clip path cannot reference a paint server. Dash patterns are discarded because the geometry budget
 does not bound the number of rendered dashes. Errors are matchable with `errors.Is`.
