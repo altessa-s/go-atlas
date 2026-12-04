@@ -139,7 +139,7 @@ func (r *Renderer) Availability() Status { return r.status }
 
 func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag bool, err error) {
 	status = Status{Reason: Missing}
-	if r.opts.binaryPath == "" || !platformSupported {
+	if r.opts.binaryPath == "" || !platformSupported || os.Getenv(helperEnv) == helperValue {
 		return status, false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)

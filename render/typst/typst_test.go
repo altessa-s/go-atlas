@@ -236,6 +236,17 @@ func TestStartupTemporaryParent(t *testing.T) {
 	}
 }
 
+func TestStartupDoesNotProbeFromHelper(t *testing.T) {
+	t.Setenv(helperEnv, helperValue)
+	r := testRenderer(t, func(context.Context, command) ([]byte, error) {
+		t.Fatal("a helper process must not start another probe")
+		return nil, nil
+	})
+	if got := r.Availability(); got != (Status{Reason: Missing}) {
+		t.Errorf("Availability() = %+v, want missing", got)
+	}
+}
+
 func TestStartupCanceledProcess(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
