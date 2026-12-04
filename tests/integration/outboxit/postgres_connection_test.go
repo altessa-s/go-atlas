@@ -168,7 +168,7 @@ type probeConnectionTrace struct {
 }
 
 func (t *probeConnectionTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, "EXPLAIN (FORMAT JSON)") {
+	if strings.HasPrefix(data.SQL, "EXPLAIN ") {
 		if conn := t.drop.Swap(nil); conn != nil {
 			conn.drop.Store(true)
 		}
