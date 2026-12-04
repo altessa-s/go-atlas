@@ -19,10 +19,42 @@ import (
 
 const (
 	platformSupported = true
+	pdfOpenFlags      = syscall.O_NONBLOCK
 	pipeWaitDelay     = 100 * time.Millisecond
 	// Typst 0.15.1 emits this detached diagnostic when PDF writing returns EFBIG.
 	fileSizeDiagnostic = "error: failed to write PDF file (File too large (os error 27))\n"
 )
+
+// processStderr recognizes Typst's detached diagnostic without retaining document text.
+type processStderr struct {
+	count    int64
+	matched  int
+	fileSize bool
+}
+
+func (s *processStderr) Write(p []byte) (int, error) {
+	n := len(p)
+	s.count += int64(n)
+	for len(p) > 0 && !s.fileSize {
+		if s.matched >= 0 {
+			prefix := fileSizeDiagnostic[s.matched:]
+			size := min(len(p), len(prefix))
+			if bytes.Equal(p[:size], []byte(prefix[:size])) {
+				s.matched += size
+				s.fileSize = s.matched == len(fileSizeDiagnostic)
+				break
+			}
+			s.matched = -1
+		}
+		end := bytes.IndexByte(p, '\n')
+		if end < 0 {
+			break
+		}
+		s.matched = 0
+		p = p[end+1:]
+	}
+	return n, nil
+}
 
 func runCommand(ctx context.Context, spec command) ([]byte, error) {
 	path, args, err := childCommand(spec)
@@ -32,9 +64,7 @@ func runCommand(ctx context.Context, spec command) ([]byte, error) {
 	// #nosec G204 -- operator-configured absolute executable and fixed internal arguments.
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = spec.dir
-	cmd.Env = []string{"HOME=" + spec.dir, "SOURCE_DATE_EPOCH=" + spec.epoch,
-		// In pinned Typst, an unreadable custom CA aborts downloads before connecting.
-		"TYPST_CERT=" + filepath.Join(spec.dir, "disabled-network.pem")}
+	cmd.Env = childEnvironment(spec.dir, spec.epoch)
 	if useHelper {
 		cmd.Env = append(cmd.Env, helperEnv+"="+helperValue)
 	}
@@ -47,9 +77,13 @@ func runCommand(ctx context.Context, spec command) ([]byte, error) {
 		return killErr
 	}
 	cmd.WaitDelay = pipeWaitDelay
-	var stdout, stderr boundedOutput
+	var stdout boundedOutput
+	var stderr processStderr
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if err == nil && stdout.count <= outputLimit {
 		return stdout.buffer.Bytes(), nil
 	}
@@ -60,9 +94,17 @@ func runCommand(ctx context.Context, spec command) ([]byte, error) {
 			failure.cause = errFileSize
 		}
 	}
-	if errors.Is(err, syscall.EFBIG) || (err != nil && spec.args[0] == "compile" &&
-		bytes.HasPrefix(stderr.buffer.Bytes(), []byte(fileSizeDiagnostic))) {
+	// Typst uses status 1 for a reported compiler error. A signal or a failure
+	// draining the pipes must not inherit a diagnostic written before that failure.
+	if errors.Is(err, syscall.EFBIG) || (failure.exitCode == 1 && len(spec.args) > 0 &&
+		spec.args[0] == "compile" && stderr.fileSize) {
 		failure.cause = errFileSize
 	}
 	return nil, failure
+}
+
+func childEnvironment(dir, epoch string) []string {
+	return []string{"HOME=" + dir, "SOURCE_DATE_EPOCH=" + epoch,
+		// In pinned Typst, an unreadable custom CA aborts downloads before connecting.
+		"TYPST_CERT=" + filepath.Join(dir, "disabled-network.pem")}
 }

@@ -28,7 +28,7 @@ type options struct {
 	// tempDir is the absolute parent directory for working directories.
 	tempDir string
 	// timeout bounds a render, including time waiting for a process slot.
-	timeout time.Duration `optgen:"default=defaultTimeout"`
+	timeout time.Duration `optgen:"default=defaultTimeout" optval:"nonpositive"`
 	// maxPDFBytes bounds the returned PDF size.
 	maxPDFBytes int64 `opt:"MaxPDFBytes" optgen:"default=defaultMaxPDFBytes"`
 	// maxPages bounds the physical page count.

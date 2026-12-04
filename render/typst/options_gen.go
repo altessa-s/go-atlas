@@ -137,9 +137,6 @@ func WithTempDir[T interface{ string | *string }](v T) Option {
 // timeout bounds a render, including time waiting for a process slot.
 func WithTimeout(v time.Duration) Option {
 	return func(o *options) {
-		if v <= 0 {
-			return
-		}
 		o.timeout = v
 	}
 }

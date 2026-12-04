@@ -159,9 +159,20 @@ func TestRenderFailures(t *testing.T) {
 		{name: "byte limit", opts: []Option{WithMaxPDFBytes(3)}, want: ErrTooLarge},
 		{name: "page limit uses end label", opts: []Option{WithMaxPages(2)}, want: ErrTooManyPages},
 		{name: "asset traversal", input: Input{Assets: map[string][]byte{"../out.pdf": nil}}, want: ErrCompile},
+		{name: "asset dot", input: Input{Assets: map[string][]byte{".": nil}}, want: ErrCompile},
+		{name: "asset empty", input: Input{Assets: map[string][]byte{"": nil}}, want: ErrCompile},
+		{name: "asset backslash", input: Input{Assets: map[string][]byte{`a\b`: nil}}, want: ErrCompile},
+		{name: "asset absolute", input: Input{Assets: map[string][]byte{"/abs": nil}}, want: ErrCompile},
+		{name: "time before epoch", input: Input{CreationTime: time.Unix(-1, 0)}, want: ErrCompile},
 		{name: "JSON failure", input: Input{Data: make(chan int)}, want: ErrCompile},
 		{name: "file size signal", run: func(context.Context, command) ([]byte, error) {
 			return nil, &processError{cause: errFileSize}
+		}, want: ErrTooLarge},
+		{name: "query file size signal", run: func(_ context.Context, cmd command) ([]byte, error) {
+			if cmd.args[0] == "query" {
+				return nil, &processError{cause: errFileSize}
+			}
+			return fakeRender(cmd)
 		}, want: ErrTooLarge},
 		{name: "private diagnostics", run: func(context.Context, command) ([]byte, error) {
 			return nil, fmt.Errorf("secret document data in child diagnostic")
@@ -188,6 +199,52 @@ func TestRenderFailures(t *testing.T) {
 				t.Errorf("temporary directories after failure: %v, %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  Option
+	}{
+		{"relative temporary path", WithTempDir("render-tmp")},
+		{"relative binary path", WithBinaryPath("typst")},
+		{"relative font path", WithFontPath("fonts")},
+		{"font path list", WithFontPath("/opt/fonts" + string(filepath.ListSeparator) + "/extra/fonts")},
+		{"zero timeout", WithTimeout(0)},
+		{"negative timeout", WithTimeout(-1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := newRenderer(t.Context(), withProbe(nil),
+				WithBinaryPath("/usr/local/bin/typst"), WithFontPath("/opt/fonts"), WithTempDir(t.TempDir()), tc.opt)
+			if r != nil || err == nil {
+				t.Errorf("New() = %v, %v, want invalid configuration", r, err)
+			}
+		})
+	}
+}
+
+func TestStartupTemporaryParent(t *testing.T) {
+	if !platformSupported {
+		t.Skip("Typst runner is unavailable on this platform")
+	}
+	parent := filepath.Join(t.TempDir(), "missing")
+	r, err := newRenderer(t.Context(), withProbe(nil),
+		WithBinaryPath("/usr/local/bin/typst"), WithFontPath("/opt/fonts"), WithTempDir(parent))
+	if r != nil || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("New() = %v, %v, want missing temporary parent error", r, err)
+	}
+}
+
+func TestStartupCanceledProcess(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r, err := newRenderer(ctx, func(context.Context, command) ([]byte, error) {
+		cancel()
+		return nil, context.Canceled
+	}, WithBinaryPath("/usr/local/bin/typst"), WithFontPath("/opt/fonts"), WithTempDir(t.TempDir()))
+	if platformSupported && (r != nil || !errors.Is(err, context.Canceled)) {
+		t.Errorf("New() = %v, %v, want canceled startup", r, err)
 	}
 }
 

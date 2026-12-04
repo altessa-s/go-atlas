@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -37,7 +38,7 @@ const (
 )
 
 var (
-	// ErrTooLarge indicates the compiled PDF exceeded its byte limit.
+	// ErrTooLarge indicates an oversized PDF or a child hitting its file-size limit.
 	ErrTooLarge = errors.New("typst PDF exceeds byte limit")
 	// ErrTooManyPages indicates the report exceeded its physical page limit.
 	ErrTooManyPages = errors.New("typst PDF exceeds page limit")
@@ -101,8 +102,8 @@ type Renderer struct {
 }
 
 // New checks the configured executable. Missing and incompatible executables
-// produce an unavailable renderer. Invalid options, process slot wait failures,
-// and probe cleanup failures return an error.
+// produce an unavailable renderer. Invalid options, context errors, and
+// failures creating or cleaning up the probe directory return an error.
 func New(ctx context.Context, opts ...Option) (*Renderer, error) {
 	return newRenderer(ctx, runCommand, opts...)
 }
@@ -138,7 +139,7 @@ func (r *Renderer) Availability() Status { return r.status }
 
 func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag bool, err error) {
 	status = Status{Reason: Missing}
-	if r.opts.binaryPath == "" || !platformSupported || os.Getenv(helperEnv) == helperValue {
+	if r.opts.binaryPath == "" || !platformSupported {
 		return status, false, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -150,15 +151,23 @@ func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag b
 
 	dir, err := os.MkdirTemp(r.opts.tempDir, "atlas-typst-")
 	if err != nil {
-		return status, false, nil
+		if pathErr, ok := errors.AsType[*os.PathError](err); ok {
+			err = pathErr.Err
+		}
+		return status, false, fmt.Errorf("typst temporary parent: %w", err)
 	}
 	defer func() {
-		if !r.cleanup(ctx, dir, "probe") {
+		if !r.cleanup(ctx, dir, "probe") && err == nil {
 			err = ErrCompile
 		}
 	}()
-	cmd := command{path: r.opts.binaryPath, dir: dir, args: []string{"--version"}}
-	output, err := r.run(ctx, cmd)
+	run := func(args ...string) ([]byte, error) {
+		return r.run(ctx, command{path: r.opts.binaryPath, dir: dir, args: args})
+	}
+	output, err := run("--version")
+	if ctx.Err() != nil {
+		return status, false, ctx.Err()
+	}
 	if err != nil {
 		return status, false, nil
 	}
@@ -169,15 +178,19 @@ func (r *Renderer) probe(ctx context.Context) (status Status, embeddedFontFlag b
 	if status.FoundVersion != PinnedVersion {
 		return status, false, nil
 	}
-	cmd.args = []string{"compile", "--help"}
-	help, err := r.run(ctx, cmd)
+	help, err := run("compile", "--help")
+	if ctx.Err() != nil {
+		return status, false, ctx.Err()
+	}
 	if err != nil {
 		return status, false, nil
 	}
 	hasFlag := bytes.Contains(help, []byte("--ignore-embedded-fonts"))
 	if !hasFlag {
-		cmd.args = []string{"info", "--format", "json"}
-		info, err := r.run(ctx, cmd)
+		info, err := run("info", "--format", "json")
+		if ctx.Err() != nil {
+			return status, false, ctx.Err()
+		}
 		var build struct {
 			Fonts struct {
 				Embedded *bool `json:"embedded"`
@@ -225,7 +238,12 @@ func (r *Renderer) render(ctx context.Context, input Input) (result Result, err 
 			result, err = Result{}, ErrCompile
 		}
 	}()
-	if err = prepare(ctx, dir, input); err != nil {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Result{}, ErrCompile
+	}
+	defer func() { _ = root.Close() }()
+	if err = prepare(ctx, root, input); err != nil {
 		return Result{}, ErrCompile
 	}
 	timestamp := int64(0)
@@ -239,11 +257,11 @@ func (r *Renderer) render(ctx context.Context, input Input) (result Result, err 
 	pdf := filepath.Join(dir, pdfFile)
 	_, err = r.invoke(ctx, dir, timestamp, "compile", pdf)
 	// A write at RLIMIT_FSIZE can leave a partial file before returning EFBIG.
-	size, statErr := os.Stat(pdf)
-	if errors.Is(err, errFileSize) || (statErr == nil && size.Size() > r.opts.maxPDFBytes) {
+	info, statErr := root.Lstat(pdfFile)
+	if errors.Is(err, errFileSize) || (statErr == nil && info.Mode().IsRegular() && info.Size() > r.opts.maxPDFBytes) {
 		return Result{}, ErrTooLarge
 	}
-	if err != nil || statErr != nil || !size.Mode().IsRegular() || size.Size() == 0 {
+	if err != nil || statErr != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return Result{}, ErrCompile
 	}
 	report, err := r.invoke(ctx, dir, timestamp, "query", reportSelector)
@@ -257,19 +275,40 @@ func (r *Renderer) render(ctx context.Context, input Input) (result Result, err 
 	if err != nil {
 		return Result{}, err
 	}
-	file, err := os.Open(pdf)
+	result.PDF, err = readPDF(root, info, r.opts.maxPDFBytes)
 	if err != nil {
-		return Result{}, ErrCompile
-	}
-	defer func() { _ = file.Close() }()
-	result.PDF, err = io.ReadAll(io.LimitReader(file, r.opts.maxPDFBytes+1))
-	if err != nil {
-		return Result{}, ErrCompile
-	}
-	if int64(len(result.PDF)) > r.opts.maxPDFBytes {
-		return Result{}, ErrTooLarge
+		return Result{}, err
 	}
 	return result, nil
+}
+
+func readPDF(root *os.Root, original os.FileInfo, limit int64) ([]byte, error) {
+	file, err := root.OpenFile(pdfFile, pdfOpenFlags, 0)
+	if err != nil {
+		return nil, ErrCompile
+	}
+	defer func() { _ = file.Close() }()
+	// Use the opened file and verify that the path still names the original
+	// regular file directly after query.
+	current, err := root.Lstat(pdfFile)
+	if err != nil || !os.SameFile(original, current) {
+		return nil, ErrCompile
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(current, opened) {
+		return nil, ErrCompile
+	}
+	pdf, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, ErrCompile
+	}
+	if int64(len(pdf)) > limit {
+		return nil, ErrTooLarge
+	}
+	if len(pdf) == 0 {
+		return nil, ErrCompile
+	}
+	return pdf, nil
 }
 
 func (r *Renderer) cleanup(ctx context.Context, dir, operation string) bool {
@@ -280,13 +319,13 @@ func (r *Renderer) cleanup(ctx context.Context, dir, operation string) bool {
 	return true
 }
 
-func prepare(ctx context.Context, dir string, input Input) error {
+func prepare(ctx context.Context, root *os.Root, input Input) error {
 	data, err := json.Marshal(input.Data, json.Deterministic(true))
 	if err != nil {
 		return err
 	}
 	for _, name := range []string{"packages", "package-cache"} {
-		if err := os.Mkdir(filepath.Join(dir, name), privateDirMode); err != nil {
+		if err := root.Mkdir(name, privateDirMode); err != nil {
 			return err
 		}
 	}
@@ -301,11 +340,10 @@ func prepare(ctx context.Context, dir string, input Input) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), privateDirMode); err != nil {
+		if err := root.MkdirAll(filepath.Dir(name), privateDirMode); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, files[name], privateFileMode); err != nil {
+		if err := root.WriteFile(name, files[name], privateFileMode); err != nil {
 			return err
 		}
 	}
@@ -314,15 +352,9 @@ func prepare(ctx context.Context, dir string, input Input) error {
 
 func (r *Renderer) invoke(ctx context.Context, dir string, timestamp int64, action, lastArg string) ([]byte, error) {
 	epoch := strconv.FormatInt(timestamp, 10)
-	args := []string{action, "--root", dir, "--font-path", r.opts.fontPath, "--ignore-system-fonts"}
-	if r.embeddedFontFlag {
-		args = append(args, "--ignore-embedded-fonts")
-	}
-	args = append(args, "--package-path", filepath.Join(dir, "packages"),
-		"--package-cache-path", filepath.Join(dir, "package-cache"),
-		"--creation-timestamp", epoch, filepath.Join(dir, mainFile), lastArg)
 	cmd := command{
-		path: r.opts.binaryPath, dir: dir, args: args, epoch: epoch,
+		path: r.opts.binaryPath, dir: dir, epoch: epoch,
+		args:        renderArgs(dir, r.opts.fontPath, epoch, action, lastArg, r.embeddedFontFlag),
 		memoryBytes: r.opts.memoryBytes, fileBytes: uint64(r.opts.maxPDFBytes + outputLimit),
 	}
 	output, err := r.run(ctx, cmd)
@@ -333,6 +365,16 @@ func (r *Renderer) invoke(ctx context.Context, dir string, timestamp int64, acti
 		}
 	}
 	return output, err
+}
+
+func renderArgs(dir, fonts, epoch, action, lastArg string, embeddedFontFlag bool) []string {
+	args := []string{action, "--root", dir, "--font-path", fonts, "--ignore-system-fonts"}
+	if embeddedFontFlag {
+		args = append(args, "--ignore-embedded-fonts")
+	}
+	return append(args, "--package-path", filepath.Join(dir, "packages"),
+		"--package-cache-path", filepath.Join(dir, "package-cache"),
+		"--creation-timestamp", epoch, filepath.Join(dir, mainFile), lastArg)
 }
 
 // slots enforces the lowest limit of the active renders and the incoming render.

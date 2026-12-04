@@ -8,7 +8,10 @@ package typst
 
 import "context"
 
-const platformSupported = false
+const (
+	platformSupported = false
+	pdfOpenFlags      = 0
+)
 
 func runCommand(context.Context, command) ([]byte, error) { return nil, ErrUnavailable }
 
