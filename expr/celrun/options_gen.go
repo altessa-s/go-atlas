@@ -18,6 +18,18 @@ func WithCostLimit(v uint64) Option {
 	}
 }
 
+// WithInputLimit sets the inputLimit option.
+//
+// inputLimit bounds the aggregate size of activation values before evaluation.
+func WithInputLimit(v uint64) Option {
+	return func(o *options) {
+		if v < (1) {
+			return
+		}
+		o.inputLimit = v
+	}
+}
+
 // WithInterruptCheckFrequency sets the interruptCheckFrequency option.
 //
 // interruptCheckFrequency controls how often comprehensions check the evaluation context.
@@ -34,6 +46,7 @@ func WithInterruptCheckFrequency(v uint) Option {
 func defaultOptions() *options {
 	return &options{
 		costLimit:               DefaultCostLimit,
+		inputLimit:              DefaultInputLimit,
 		interruptCheckFrequency: DefaultInterruptCheckFrequency,
 	}
 }

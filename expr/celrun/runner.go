@@ -8,14 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"sync"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common"
-	"cel.dev/cel-go/common/ast"
-	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 
 	"github.com/altessa-s/go-atlas/cache/lru"
@@ -98,7 +95,13 @@ func New(opts ...Option) (*Runner, error) {
 // Check parses and checks an expression using the given declarations and limits.
 // Expression failures are returned in Checked.Issues. A Go error indicates a
 // configuration or program construction failure.
-func (r *Runner) Check(variables []Variable, expression string, limits Limits) (Checked, error) {
+func (r *Runner) Check(variables []Variable, expression string, limits Limits) (result Checked, err error) {
+	defer func() {
+		if recover() != nil {
+			result, err = Checked{}, errors.New("CEL check failed internally")
+		}
+	}()
+
 	cached, err := r.environment(variables, limits)
 	if err != nil {
 		return Checked{}, err
@@ -112,13 +115,14 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	if errs := issues.Errors(); len(errs) != 0 {
 		return Checked{Issues: spans.issues(errs, nil)}, nil
 	}
-	result := Checked{Literals: spans.literals(parsed.NativeRep())}
+	result = Checked{Literals: spans.literals(parsed.NativeRep())}
 	checked, issues := cached.check(parsed)
 	if errs := issues.Errors(); len(errs) != 0 {
 		result.Issues = spans.issues(errs, parsed.NativeRep().SourceInfo())
 		return result, nil
 	}
 	program, err := cached.env.Program(checked,
+		cel.CustomDecoratorV2(planMatches),
 		cel.CostLimit(r.options.costLimit),
 		cel.InterruptCheckFrequency(r.options.interruptCheckFrequency),
 	)
@@ -129,7 +133,7 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	result.CELType = output.String()
 	result.ResultKind = resultKind(output)
 	result.ResultType = displayType(output)
-	result.Program = &Program{program: program, costLimit: r.options.costLimit}
+	result.Program = &Program{program: program, costLimit: r.options.costLimit, inputLimit: r.options.inputLimit}
 	return result, nil
 }
 
@@ -144,7 +148,7 @@ func (r *Runner) environment(variables []Variable, limits Limits) (*environment,
 		key = strconv.AppendQuote(key, variable.Type)
 	}
 	return r.envs.GetOrCompute(context.Background(), envKey{declarations: string(key), limits: limits}, func(context.Context) (*environment, error) {
-		env, err := newEnvironment(variables, limits)
+		env, err := newEnvironment(variables, limits, r.options.costLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -152,8 +156,11 @@ func (r *Runner) environment(variables []Variable, limits Limits) (*environment,
 	})
 }
 
-func newEnvironment(variables []Variable, limits Limits) (*cel.Env, error) {
+func newEnvironment(variables []Variable, limits Limits, costLimit uint64) (*cel.Env, error) {
 	opts := []cel.EnvOption{
+		func(env *cel.Env) (*cel.Env, error) {
+			return cel.CustomTypeProvider(boundedObjectProvider{Provider: env.CELTypeProvider(), limit: costLimit})(env)
+		},
 		cel.CrossTypeNumericComparisons(true),
 		cel.DefaultUTCTimeZone(true),
 		cel.EagerlyValidateDeclarations(true),
@@ -174,31 +181,6 @@ func newEnvironment(variables []Variable, limits Limits) (*cel.Env, error) {
 	}
 	env, err := cel.NewEnv(opts...)
 	return env, coreerrs.Wrap(err, "create CEL environment")
-}
-
-type regexLiteralValidator struct{}
-
-func (regexLiteralValidator) Name() string { return "celrun.matches" }
-
-func (regexLiteralValidator) Validate(_ *cel.Env, _ cel.ValidatorConfig, tree *ast.AST, issues *cel.Issues) {
-	for _, expr := range ast.MatchDescendants(ast.NavigateAST(tree), ast.FunctionMatcher(overloads.Matches)) {
-		call := expr.AsCall()
-		index := 1
-		if call.IsMemberFunction() {
-			index = 0
-		}
-		args := call.Args()
-		if len(args) <= index || args[index].Kind() != ast.LiteralKind {
-			continue
-		}
-		pattern, ok := args[index].AsLiteral().(types.String)
-		if !ok {
-			continue
-		}
-		if _, err := regexp.Compile(string(pattern)); err != nil {
-			issues.ReportErrorAtID(args[index].ID(), "invalid matches argument")
-		}
-	}
 }
 
 func resultKind(typ *cel.Type) ResultKind {
