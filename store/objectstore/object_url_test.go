@@ -6,6 +6,7 @@ package objectstore
 
 import (
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,11 @@ func TestVirtualHostedObjectURL(t *testing.T) {
 			bucket: "daily.reports", want: "https://daily.reports.s3.example.com:9443/base//nested%2Bkey",
 		},
 		{name: "invalid DNS label", endpoint: "https://s3.example.com", bucket: "daily_reports"},
+		{name: "IPv4 bucket", endpoint: "https://s3.example.com", bucket: "192.168.1.1"},
+		{name: "zero-padded IPv4 bucket", endpoint: "https://s3.example.com", bucket: "192.168.001.001"},
+		{name: "long DNS label", endpoint: "https://s3.example.com", bucket: strings.Repeat("a", 70)},
+		{name: "long dotted bucket", endpoint: "https://s3.example.com", bucket: strings.Repeat("a", 33) + "." + strings.Repeat("b", 30)},
+		{name: "short bucket", endpoint: "https://s3.example.com", bucket: "ab"},
 		{name: "IP endpoint", endpoint: "https://127.0.0.1:9000", bucket: "reports"},
 	}
 
@@ -79,5 +85,45 @@ func FuzzObjectURLKey(f *testing.F) {
 		assert.Equal(t, "s3.example.com", roundTrip.Host)
 		assert.Empty(t, roundTrip.RawQuery)
 		assert.Empty(t, roundTrip.Fragment)
+	})
+}
+
+func FuzzBucketURL(f *testing.F) {
+	for _, bucket := range []string{
+		"daily.reports", "abc", "ab", strings.Repeat("a", 63), strings.Repeat("a", 70),
+		strings.Repeat("a", 33) + "." + strings.Repeat("b", 30),
+		"192.168.1.1", "192.168.001.001", "bucket.", "a..b", "a.-b", "a-.b",
+		"a/b", `a\b`, "a\x08", "%2e%2e%2fother", "a?b", "a#b",
+	} {
+		f.Add(bucket)
+	}
+	label := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	octet := regexp.MustCompile(`^[0-9]{1,3}$`)
+	pathName := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+	const endpoint = "https://s3.example.com:9443/gateway"
+
+	f.Fuzz(func(t *testing.T, bucket string) {
+		target, err := bucketURL(endpoint, bucket, false)
+		if pathName.MatchString(bucket) {
+			require.NoError(t, err)
+			assert.Equal(t, endpoint+"/"+bucket, target.String())
+		} else {
+			require.ErrorIs(t, err, ErrInvalidRequest)
+		}
+
+		labels := strings.Split(bucket, ".")
+		ipLike := len(labels) == 4
+		valid := len(bucket) >= 3 && len(bucket) <= 63
+		for _, part := range labels {
+			ipLike = ipLike && octet.MatchString(part)
+			valid = valid && label.MatchString(part)
+		}
+		target, err = bucketURL(endpoint, bucket, true)
+		if !valid || ipLike {
+			require.ErrorIs(t, err, ErrInvalidRequest)
+			return
+		}
+		require.NoError(t, err)
+		assert.Equal(t, "https://"+bucket+".s3.example.com:9443/gateway", target.String())
 	})
 }

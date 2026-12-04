@@ -26,7 +26,15 @@ import (
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 )
 
+const (
+	// Virtual-hosted names follow S3 DNS rules. Sixty-three bytes is also the
+	// maximum DNS label, so the name limit bounds every dot-separated label.
+	minVirtualHostedBucketBytes = 3
+	maxVirtualHostedBucketBytes = 63
+)
+
 var (
+	ipv4LikeBucket = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3}){3}$`)
 	dnsBucketName  = regexp.MustCompile(`^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$`)
 	pathBucketName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 )
@@ -74,7 +82,9 @@ func bucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
 	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
 
 	if virtualHosted {
-		if !dnsBucketName.MatchString(bucket) || net.ParseIP(u.Hostname()) != nil || strings.Contains(u.Hostname(), ":") {
+		if len(bucket) < minVirtualHostedBucketBytes || len(bucket) > maxVirtualHostedBucketBytes ||
+			ipv4LikeBucket.MatchString(bucket) || !dnsBucketName.MatchString(bucket) ||
+			net.ParseIP(u.Hostname()) != nil || strings.Contains(u.Hostname(), ":") {
 			return nil, fmt.Errorf("%w: virtual-hosted addressing requires DNS names", ErrInvalidRequest)
 		}
 
