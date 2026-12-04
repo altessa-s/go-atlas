@@ -73,6 +73,9 @@ type committerOptions struct {
 	txRetries int
 	// WithTxRetryDelay sets the initial exponential backoff between transaction attempts.
 	txRetryDelay time.Duration `optgen:"default=10*time.Millisecond"`
+	// WithTxRetryLockTimeout allows replay after LockTimeout when WithTxRetries enables it.
+	// Each attempt may spend a fresh lock timeout. Enable only for replay-safe bodies.
+	txRetryLockTimeout bool
 	// WithTxTimeout caps the total time for the transaction and all retries. Zero uses the caller's deadline.
 	txTimeout time.Duration
 	// WithTxIsolation sets the isolation level for write transactions started by the committer.

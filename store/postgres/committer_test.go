@@ -347,6 +347,84 @@ func TestWithTransaction_RetryClassification(t *testing.T) {
 	}
 }
 
+func TestLockTimeoutReplay(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const delay = 20 * time.Millisecond
+		db, fake := testhelpers.NewFakeSQL(t, nil)
+		c, err := postgres.NewCommitter(db, postgres.WithTxRetries(2), postgres.WithTxRetryDelay(delay), postgres.WithTxRetryLockTimeout())
+		require.NoError(t, err)
+
+		lockErr := &pgconn.PgError{Code: "55P03"}
+		start := time.Now()
+		var attempts []time.Duration
+		err = c.WithTransaction(t.Context(), func(context.Context) error {
+			attempts = append(attempts, time.Since(start))
+			return lockErr
+		})
+		require.ErrorIs(t, err, postgres.LockTimeout)
+		require.Equal(t, []time.Duration{0, delay, 50 * time.Millisecond}, attempts)
+		require.Equal(t, 50*time.Millisecond, time.Since(start))
+		require.Equal(t, 3, fake.Rollbacks())
+		require.Zero(t, fake.Commits())
+
+		calls := 0
+		require.NoError(t, c.WithTransaction(t.Context(), func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return lockErr
+			}
+			return nil
+		}))
+		require.Equal(t, 2, calls)
+		require.Equal(t, 1, fake.Commits())
+	})
+}
+
+func TestLockTimeoutReplayRequiresReplaySafeRoot(t *testing.T) {
+	t.Parallel()
+	db, fake := testhelpers.NewFakeSQL(t, nil)
+	lockErr := &pgconn.PgError{Code: "55P03"}
+	once, err := postgres.NewCommitter(db, postgres.WithTxRetryLockTimeout())
+	require.NoError(t, err)
+	calls := 0
+	err = once.WithTransaction(t.Context(), func(context.Context) error {
+		calls++
+		return lockErr
+	})
+	require.ErrorIs(t, err, postgres.LockTimeout)
+	require.Equal(t, 1, calls)
+
+	replay, err := postgres.NewCommitter(db, postgres.WithTxRetries(1), postgres.WithTxRetryLockTimeout())
+	require.NoError(t, err)
+	err = postgres.WithTransaction(t.Context(), db, func(ctx context.Context) error {
+		return replay.WithTransaction(ctx, func(context.Context) error {
+			t.Fatal("callback ran in an existing transaction")
+			return lockErr
+		})
+	})
+	require.ErrorIs(t, err, postgres.ErrUnsafeReplay)
+	require.Equal(t, 2, fake.Rollbacks())
+	require.Zero(t, fake.Commits())
+}
+
+func TestLockTimeoutReplayRejectsUncertainCommit(t *testing.T) {
+	t.Parallel()
+	// The commit diagnostic reports an indeterminate SQLSTATE. A secondary lock error must not trigger replay.
+	unknown := postgres.Diagnostic("commit", &pgconn.PgError{Code: "40003"})
+	commitErr := errors.Join(unknown, &pgconn.PgError{Code: "55P03"})
+	r := newRunner(t, &protocol{commit: func() error { return commitErr }},
+		postgres.WithTxRetries(2), postgres.WithTxRetryLockTimeout())
+	attempts := 0
+	err := r.Run(t.Context(), func(ctx context.Context) error {
+		attempts++
+		return r.AfterCommit(ctx, func(context.Context) { t.Error("hook applied after uncertain commit") })
+	})
+	require.ErrorIs(t, err, uow.ErrUnknownOutcome)
+	require.ErrorIs(t, err, postgres.LockTimeout)
+	require.Equal(t, 1, attempts)
+}
+
 func TestWithTransaction_TimeoutCapsTheTransaction(t *testing.T) {
 	t.Parallel()
 	db, _ := testhelpers.NewFakeSQL(t, nil)

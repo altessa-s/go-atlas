@@ -130,6 +130,10 @@ registrations. A replay-enabled committer rejects a join with `ErrUnsafeReplay`;
 nesting returns `ErrDatabaseMismatch`. Use the supplied context and enlisted repositories throughout a replayable body. Independent writes through a
 raw pool, detached roots and external effects are the caller's responsibility.
 
+`WithTxRetryLockTimeout()` also permits replay after `LockTimeout` when `WithTxRetries(n)` is positive. It is disabled by default. Each attempt may
+wait for the full lock timeout again, so replay can exceed the caller's per-attempt lock-wait budget. Use `WithTxTimeout` or a context deadline to
+bound total time, including backoff.
+
 A server-rejected commit discards registrations and preserves the database error for inspection. An ambiguous commit yields `uow.ErrUnknownOutcome`. A
 joined panic poisons the root even if the caller recovers. Use a savepoint to recover from a statement error before continuing the transaction.
 
@@ -176,7 +180,8 @@ unrecognized 57014 text matches `Canceled` for callers checking the SQLSTATE cla
 
 A lock acquisition failure under `lock_timeout` or `NOWAIT` (SQLSTATE 55P03) is `LockTimeout`. An explicit transaction enters a failed state.
 Inside `WithSavepoint`, a successful rollback to the savepoint lets the outer transaction continue.
-`RetryableTransaction()` returns false for `LockTimeout`, so automatic transaction retries skip it. Startup failures reported as a pgx
+`RetryableTransaction()` and `IsRetryable` return false for `LockTimeout`. The committer retries it only with `WithTxRetryLockTimeout()`.
+Startup failures reported as a pgx
 connection error are `ConnectionBeforeSend`. For example, PostgreSQL can refuse a new session with SQLSTATE 53300 (`too_many_connections`).
 A statement on a closed `*sql.DB` is `PoolClosed`.
 

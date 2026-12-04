@@ -33,6 +33,15 @@ func WithTxRetryDelay(v time.Duration) CommitterOption {
 	}
 }
 
+// WithTxRetryLockTimeout allows replay after LockTimeout when WithTxRetries enables it.
+// Each attempt may spend a fresh lock timeout. Enable only for replay-safe bodies.
+func WithTxRetryLockTimeout() CommitterOption {
+	return func(o *committerOptions) {
+		value := true
+		o.txRetryLockTimeout = value
+	}
+}
+
 // WithTxTimeout caps the total time for the transaction and all retries. Zero uses the caller's deadline.
 func WithTxTimeout(v time.Duration) CommitterOption {
 	return func(o *committerOptions) {

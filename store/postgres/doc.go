@@ -9,6 +9,9 @@
 // identifies the selected pool's open write transaction. [WithTxIsolation] sets the
 // committer's default for write transactions it starts. [WithTxRetries] enables whole-body
 // replay for replay-safe roots after serialization failures or deadlocks.
+// [WithTxRetryLockTimeout] also permits replay after [LockTimeout] when retries
+// are enabled. Each attempt may wait for the full lock timeout again.
+// Use [WithTxTimeout] or a context deadline to bound the total time.
 // Cross-pool nesting and independent commits in replayable
 // bodies are rejected. Transaction completion belongs to the owner.
 // Prepare [Pools.Binding] during construction to reuse group transactions without

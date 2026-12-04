@@ -59,7 +59,11 @@ func NewCommitter(db *sql.DB, opts ...CommitterOption) (*Committer, error) {
 		c.policy = retry.NewPolicy(
 			retry.WithMaxAttempts(o.txRetries),
 			retry.WithShouldRetry(func(err error) bool {
-				return IsRetryable(err) && !errors.Is(err, ErrTransactionPanicked)
+				if c.CommitOutcomeUnknown(err) || errors.Is(err, ErrTransactionPanicked) {
+					return false
+				}
+				kind, _ := Classify(err)
+				return kind.RetryableTransaction() || (o.txRetryLockTimeout && kind == LockTimeout)
 			}),
 			retry.WithNextDelay(retry.Exponential(o.txRetryDelay)),
 			retry.WithJoinLastError(),
