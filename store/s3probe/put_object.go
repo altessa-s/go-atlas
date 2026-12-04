@@ -5,11 +5,8 @@
 package s3probe
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -17,13 +14,10 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"regexp"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/aws/smithy-go/encoding/httpbinding"
+	"github.com/altessa-s/go-atlas/store/internal/s3request"
 
 	"golang.org/x/net/http/httpguts"
 
@@ -32,11 +26,6 @@ import (
 
 // MaxPutObjectBytes is the maximum body size accepted by PutObject.
 const MaxPutObjectBytes = 64 << 20
-
-var (
-	dnsBucketName  = regexp.MustCompile(`^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)*$`)
-	pathBucketName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
-)
 
 // PutObjectRequest describes a single upload to an S3-compatible bucket.
 type PutObjectRequest struct {
@@ -85,19 +74,14 @@ func (p *Prober) PutObject(ctx context.Context, req PutObjectRequest) error {
 	if err != nil {
 		return ErrInvalidRequest
 	}
-	if len(req.Body) > 0 {
-		body := &objectBody{reader: bytes.NewReader(req.Body)}
-		defer func() { _ = body.Close() }()
-		r.Body, r.ContentLength = body, int64(len(req.Body))
-	}
+	defer s3request.AttachBody(r, req.Body)()
 
 	if err = setObjectHeaders(r.Header, req); err != nil {
 		return err
 	}
 
-	sum := sha256.Sum256(req.Body)
-	if err = p.sign(r, req.Request, hex.EncodeToString(sum[:])); err != nil {
-		return err
+	if err = s3request.Sign(p.signer, r, req.AccessKey, req.SecretKey, req.Region, req.Body); err != nil {
+		return requestError(err)
 	}
 
 	resp, err := p.client(req.Trusted).Do(r) //nolint:bodyclose // closed by httpclient.CloseBody below
@@ -114,7 +98,7 @@ func (p *Prober) PutObject(ctx context.Context, req PutObjectRequest) error {
 }
 
 func objectURL(req PutObjectRequest) (*url.URL, error) {
-	if !pathBucketName.MatchString(req.Bucket) {
+	if !s3request.ValidObjectBucket(req.Bucket) {
 		return nil, fmt.Errorf("%w: invalid bucket name", ErrInvalidRequest)
 	}
 	if req.Key == "" || len(req.Key) > 1024 || !utf8.ValidString(req.Key) {
@@ -126,17 +110,7 @@ func objectURL(req PutObjectRequest) (*url.URL, error) {
 		return nil, err
 	}
 
-	// Keep slash and dot segments in the key and encode the other reserved
-	// bytes as SigV4 requires. JoinPath would change the object name.
-	escaped := u.EscapedPath()
-	if !strings.HasSuffix(escaped, "/") {
-		u.Path += "/"
-		escaped += "/"
-	}
-	u.Path += req.Key
-	u.RawPath = escaped + httpbinding.EscapePath(req.Key, false)
-
-	return u, nil
+	return s3request.ObjectURL(u, req.Key), nil
 }
 
 func setObjectHeaders(h http.Header, req PutObjectRequest) error {
@@ -213,31 +187,4 @@ func putTransportError(err error, written bool) error {
 	}
 
 	return &PutObjectError{cause: fmt.Errorf("%w (%w)", ErrUnavailable, cause)}
-}
-
-// objectBody detaches the caller's bytes on close even if a transport
-// returns before its body-writing goroutine exits.
-type objectBody struct {
-	mu     sync.Mutex
-	reader *bytes.Reader
-}
-
-func (b *objectBody) Read(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	if b.reader == nil {
-		return 0, io.ErrClosedPipe
-	}
-
-	return b.reader.Read(p)
-}
-
-func (b *objectBody) Close() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
-	b.reader = nil
-
-	return nil
 }

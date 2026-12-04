@@ -9,15 +9,11 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-
-	"golang.org/x/net/http/httpguts"
+	"github.com/altessa-s/go-atlas/store/internal/s3request"
 
 	httpclient "github.com/altessa-s/go-atlas-net/http/client"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
@@ -25,13 +21,10 @@ import (
 
 const (
 	// DefaultRegion is the signing region used when a request names none.
-	DefaultRegion = "us-east-1"
+	DefaultRegion = s3request.DefaultRegion
 	// DefaultTimeout bounds a request that names no timeout.
 	DefaultTimeout = 10 * time.Second
 
-	signingService = "s3"
-	// emptyPayloadHash is the hex SHA-256 of the empty body of HeadBucket.
-	emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	// maxDrainBytes bounds how much of a response body is read before it is closed.
 	maxDrainBytes = 4 << 10
 )
@@ -84,9 +77,7 @@ func New(policy *httpclient.EgressPolicy) *Prober {
 	return &Prober{
 		trusted:   newClient(policy),
 		untrusted: newClient(policy.ForUntrustedTargets()),
-		signer: v4.NewSigner(func(o *v4.SignerOptions) {
-			o.DisableURIPathEscaping = true
-		}),
+		signer:    s3request.NewSigner(),
 	}
 }
 
@@ -107,8 +98,8 @@ func (p *Prober) HeadBucket(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err) //nolint:errorlint // the cause is a detail, not a class
 	}
 
-	if err = p.sign(httpReq, req, emptyPayloadHash); err != nil {
-		return Result{}, err
+	if err = s3request.Sign(p.signer, httpReq, req.AccessKey, req.SecretKey, req.Region, nil); err != nil {
+		return Result{}, requestError(err)
 	}
 
 	resp, err := p.client(req.Trusted).Do(httpReq) //nolint:bodyclose // closed by httpclient.CloseBody below
@@ -122,24 +113,6 @@ func (p *Prober) HeadBucket(ctx context.Context, req Request) (Result, error) {
 	return Result{StatusCode: resp.StatusCode}, nil
 }
 
-func (p *Prober) sign(r *http.Request, req Request, payloadHash string) error {
-	r.Header.Set("X-Amz-Content-Sha256", payloadHash)
-
-	creds := aws.Credentials{AccessKeyID: req.AccessKey, SecretAccessKey: req.SecretKey}
-	region := cmp.Or(req.Region, DefaultRegion)
-
-	if err := p.signer.SignHTTP(r.Context(), creds, r, payloadHash, signingService, region, time.Now()); err != nil {
-		return fmt.Errorf("%w: signing failed", ErrInvalidRequest)
-	}
-
-	// The signer inserts the access key ID and region into Authorization.
-	if !httpguts.ValidHeaderFieldValue(r.Header.Get("Authorization")) {
-		return fmt.Errorf("%w: invalid authorization header", ErrInvalidRequest)
-	}
-
-	return nil
-}
-
 func (p *Prober) client(trusted bool) *http.Client {
 	if trusted {
 		return p.trusted
@@ -150,29 +123,16 @@ func (p *Prober) client(trusted bool) *http.Client {
 
 // bucketURL builds a bucket URL and validates the shared request fields.
 func bucketURL(req Request, virtualHosted bool) (*url.URL, error) {
-	switch {
-	case req.AccessKey == "" || req.SecretKey == "":
+	if req.AccessKey == "" || req.SecretKey == "" {
 		return nil, fmt.Errorf("%w: access keys are required", ErrInvalidRequest)
-	case req.Bucket == "" || strings.ContainsAny(req.Bucket, "/?#"):
-		return nil, fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
 	}
+	target, err := s3request.BucketURL(req.Endpoint, req.Bucket, virtualHosted)
+	return target, requestError(err)
+}
 
-	u, err := url.Parse(req.Endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
-		return nil, fmt.Errorf("%w: endpoint must be an http or https URL", ErrInvalidRequest)
+func requestError(err error) error {
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRequest, err) //nolint:errorlint // preserve the public error class
 	}
-
-	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
-
-	if virtualHosted {
-		if !dnsBucketName.MatchString(req.Bucket) || net.ParseIP(u.Hostname()) != nil || strings.Contains(u.Hostname(), ":") {
-			return nil, fmt.Errorf("%w: virtual-hosted addressing requires DNS names", ErrInvalidRequest)
-		}
-
-		u.Host = req.Bucket + "." + u.Host
-
-		return u, nil
-	}
-
-	return u.JoinPath(req.Bucket), nil
+	return nil
 }

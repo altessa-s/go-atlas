@@ -14,4 +14,7 @@ options; runtime packages never import them.
 |------|-------------------------------------------------------------------------------|
 | `Config` | Represents the configuration for Amazon S3 or S3-compatible storage services. |
 
+`BucketConfig` embeds `Config` and adds a required `bucket` and an optional per-operation `timeout` for the
+[object client factory](../../factory/store/objectstore/). See the [bucket template](../templates/s3-bucket.yaml).
+
 See the [config index](../README.md) for the other schema packages.

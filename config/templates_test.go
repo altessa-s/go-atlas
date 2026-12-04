@@ -132,6 +132,7 @@ var templateCases = map[string][]templateRoot{
 	"requests_limiter.yaml":                  {root[limiterconfig.RequestRate]("requestsLimiter")},
 	"retry.yaml":                             {root[retryconfig.Config]("retry")},
 	"retryqueue.yaml":                        {root[retryqueueconfig.Config]("retryQueue")},
+	"s3-bucket.yaml":                         {root[s3config.BucketConfig]("s3")},
 	"s3.yaml":                                {root[s3config.Config]("s3")},
 	"saga.yaml":                              {root[sagaconfig.Config]("saga")},
 	"scheduler.yaml":                         {root[schedulerconfig.Config]("scheduler")},

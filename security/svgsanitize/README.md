@@ -1,0 +1,31 @@
+# svgsanitize
+
+```go
+import "github.com/altessa-s/go-atlas/security/svgsanitize"
+```
+
+`Sanitize` filters UTF-8 SVG to a restricted drawing vocabulary and returns a new XML document and a report of removed elements and attributes.
+`Verify` applies the same rules and requires the supplied bytes to match the result exactly.
+
+## Usage
+
+```go
+clean, report, err := svgsanitize.Sanitize(src, svgsanitize.Limits{})
+if err != nil {
+    return err
+}
+// Store or serve clean.
+```
+
+| Limit | Default or ceiling |
+|---|---|
+| Input and output bytes | 512 KiB by default. Set `Limits.MaxBytes` to change it. |
+| Elements | 5,000. Set `Limits.MaxElements` to a smaller value to tighten it. |
+| XML depth and attribute length | 32 levels and 64 KiB per value. |
+| Geometry | 20,000 path commands and polygon points in aggregate and 256 KiB of `d` and `points` data. |
+| Definitions | 64 gradients, 32 stops per gradient, and 64 clip paths. |
+
+The root requires a finite, positive-size `viewBox`. Shapes, groups, definitions, gradients and clip paths can survive filtering.
+Scripts, styling, text, and foreign content are discarded. Paint and clip references must point to retained definitions of the appropriate kind
+in the same document. A clip path cannot reference a paint server. Dash patterns are discarded because the geometry budget
+does not bound the number of rendered dashes. Errors are matchable with `errors.Is`.
