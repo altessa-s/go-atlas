@@ -20,6 +20,7 @@ import (
 
 	"github.com/altessa-s/go-atlas/internal/sqldialect"
 	"github.com/altessa-s/go-atlas/reliability/outbox"
+	"github.com/altessa-s/go-atlas/tests/integration/internal/livebackend"
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 	outboxsql "github.com/altessa-s/go-atlas/reliability/outbox/storages/sqldb"
@@ -64,6 +65,45 @@ func TestPostgresProbePlanPolicySubquery(t *testing.T) {
 	require.Equal(t, 1, trace.explains)
 }
 
+func TestPostgresProbePlanPartitions(t *testing.T) {
+	t.Parallel()
+	for name, missingIndex := range map[string]string{
+		"both indexed": "", "first unindexed": "first", "second unindexed": "second",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spec := sqlSpecs()[0]
+			b := newSQLFixture(t, spec).sql
+			parent := livebackend.SQLTable(t, b.db, "obit_parts")
+			b.exec(t, "CREATE TABLE "+parent+" (LIKE "+b.events+" INCLUDING ALL EXCLUDING INDEXES, PRIMARY KEY (id)) PARTITION BY LIST (id)")
+			for _, part := range []string{"first", "second"} {
+				child := parent + "_" + part
+				b.exec(t, "CREATE TABLE "+child+" PARTITION OF "+parent+" FOR VALUES IN ('probe-"+part+"')")
+				if part != missingIndex {
+					b.exec(t, "CREATE INDEX ON "+child+" ("+orderPrefix+", seq)"+orderPredicate)
+				}
+			}
+
+			cfg, err := pgx.ParseConfig(spec.DSN())
+			require.NoError(t, err)
+			trace := &probeExplainTrace{}
+			cfg.Tracer = trace
+			db := stdlib.OpenDB(*cfg)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			var logs bytes.Buffer
+			store := newOrderedPostgresStore(t, db, parent, outboxsql.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if missingIndex == "" {
+				roundTripOrderedClaim(t, store)
+			} else {
+				_, err := store.FetchUnprocessedEvents(t.Context(), 1)
+				requireProbeConfigurationError(t, parent, err)
+			}
+			require.Empty(t, logs.String())
+			require.Equal(t, 1, trace.explains)
+		})
+	}
+}
+
 func TestPostgresProbePlanClaimRetry(t *testing.T) {
 	t.Parallel()
 	b, db, trace := postgresProbePolicyFixture(t)
@@ -90,10 +130,16 @@ func cleanupProbePolicy(t testing.TB, b *sqlBackend, query string) {
 	})
 }
 
-func postgresProbePolicyFixture(t *testing.T) (*sqlBackend, *sql.DB, *probeExplainTrace) {
+func postgresProbePolicyFixture(t testing.TB) (*sqlBackend, *sql.DB, *probeExplainTrace) {
 	t.Helper()
 	spec := sqlSpecs()[0]
 	b := newSQLFixture(t, spec).sql
+	var canCreateRole bool
+	require.NoError(t, b.db.QueryRowContext(t.Context(), `SELECT rolcreaterole OR rolsuper FROM pg_catalog.pg_roles
+		WHERE rolname = current_user`).Scan(&canCreateRole))
+	if !canCreateRole {
+		t.Skip("outbox policy probe tests require CREATEROLE or superuser")
+	}
 	role := b.events + "_role"
 	b.exec(t, "CREATE ROLE "+role)
 	t.Cleanup(func() {
@@ -108,7 +154,7 @@ func postgresProbePolicyFixture(t *testing.T) (*sqlBackend, *sql.DB, *probeExpla
 	b.exec(t, "GRANT SELECT, INSERT, UPDATE ON "+b.events+" TO "+role)
 	b.exec(t, "GRANT SELECT ON "+b.orders+" TO "+role)
 	b.exec(t, "ALTER TABLE "+b.events+" ENABLE ROW LEVEL SECURITY")
-	cfg, err := pgx.ParseConfig(spec.DSN())
+	cfg, err := pgx.ParseConfig(directDSN(spec))
 	require.NoError(t, err)
 	cfg.RuntimeParams["role"] = role
 	trace := &probeExplainTrace{}
