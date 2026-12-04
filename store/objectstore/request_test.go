@@ -6,8 +6,10 @@ package objectstore
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,4 +152,35 @@ func checkSignedPath(t *testing.T, method string, target *url.URL, escaped strin
 	if got := r.URL.EscapedPath(); got != escaped {
 		t.Errorf("%s escaped path = %q, want %q", method, got, escaped)
 	}
+}
+
+func TestClientFormattingRedactsCredentials(t *testing.T) {
+	t.Parallel()
+	const access, secret = "test-access-id", "test-secret-key"
+	client := Client{accessKey: access, secretKey: secret}
+	if client.String() != redactedClient || client.GoString() != redactedClient {
+		t.Fatalf("String/GoString = %q / %q", client.String(), client.GoString())
+	}
+	for _, value := range []any{client, &client} {
+		for _, format := range []string{"%+v", "%#v", "%v", "%s", "%q", "%x"} {
+			got := fmt.Sprintf(format, value)
+			if strings.Contains(got, access) || strings.Contains(got, secret) {
+				t.Errorf("%s exposed credentials: %s", format, got)
+			}
+		}
+	}
+}
+
+func FuzzClientFormattingRedactsCredentials(f *testing.F) {
+	f.Add("test-access-id", "test-secret-key")
+	f.Add("access-id-\r\n", "secret\x00value")
+	f.Fuzz(func(t *testing.T, access, secret string) {
+		client := Client{accessKey: access, secretKey: secret}
+		for _, format := range []string{"%+v", "%#v", "%x"} {
+			if fmt.Sprintf(format, client) != "objectstore.Client{[REDACTED]}" ||
+				fmt.Sprintf(format, &client) != "objectstore.Client{[REDACTED]}" {
+				t.Errorf("%s did not produce the redacted representation", format)
+			}
+		}
+	})
 }

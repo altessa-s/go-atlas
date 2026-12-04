@@ -36,6 +36,22 @@ type Client struct {
 	timeout                      time.Duration
 }
 
+// redactedClient is the only representation String, GoString, and Format emit.
+// The access key and secret key stay reachable only through the unexported fields.
+const redactedClient = "objectstore.Client{[REDACTED]}"
+
+// String redacts credentials for %v, %+v, %s, and other string verbs.
+func (Client) String() string { return redactedClient }
+
+// GoString redacts credentials for %#v and other Go-syntax printers.
+func (Client) GoString() string { return redactedClient }
+
+// Format redacts credentials for every fmt verb, including those that do not
+// consult String or GoString.
+func (Client) Format(state fmt.State, _ rune) {
+	_, _ = io.WriteString(state, redactedClient)
+}
+
 // New validates the bucket configuration and constructs a guarded client.
 // A nil policy allows public destinations.
 func New(policy *httpclient.EgressPolicy, opts ...Option) (*Client, error) {
