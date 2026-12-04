@@ -17,6 +17,11 @@ import (
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
 )
 
+const (
+	txRetryMaxDelay = 2 * time.Second
+	txRetryJitter   = 0.2
+)
+
 var (
 	// ErrUnsafeReplay indicates an attempt to replay a joined transaction or independently commit inside a replayable body.
 	ErrUnsafeReplay = errors.New("independent transaction and whole-body replay cannot be combined")
@@ -65,7 +70,11 @@ func NewCommitter(db *sql.DB, opts ...CommitterOption) (*Committer, error) {
 				kind, _ := Classify(err)
 				return kind.RetryableTransaction() || (o.txRetryLockTimeout && kind == LockTimeout)
 			}),
-			retry.WithNextDelay(retry.Exponential(o.txRetryDelay)),
+			retry.WithNextDelay(retry.Exponential(o.txRetryDelay,
+				retry.WithExponentialMaxDelay(txRetryMaxDelay),
+				retry.WithExponentialJitter(txRetryJitter),
+				retry.WithExponentialJitterMode(retry.JitterFull),
+			)),
 			retry.WithJoinLastError(),
 		)
 	}

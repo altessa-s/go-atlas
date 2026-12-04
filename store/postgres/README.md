@@ -125,8 +125,9 @@ Use `WithTxIsolation(sql.LevelRepeatableRead)` in `NewCommitter` to set the defa
 `uow.WithIsolation(level)` on a root `Runner.RunWith` overrides that default. With neither configured, PostgreSQL uses its server default.
 
 The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001 or 40P01.
-`WithTxRetryDelay` sets the initial positive backoff. `WithTxTimeout` caps the root transaction including backoff and retries. Each attempt gets fresh
-registrations. A replay-enabled committer rejects a join with `ErrUnsafeReplay`; `BeginAsyncCommit` returns the same error inside its body. Cross-pool
+`WithTxRetryDelay` sets the initial positive backoff. Each exponential delay is capped at 2 seconds, then randomly shortened by up to 20%.
+`WithTxTimeout` caps the root transaction including backoff and retries. Each attempt gets fresh registrations. A replay-enabled committer
+rejects a join with `ErrUnsafeReplay`; `BeginAsyncCommit` returns the same error inside its body. Cross-pool
 nesting returns `ErrDatabaseMismatch`. Use the supplied context and enlisted repositories throughout a replayable body. Independent writes through a
 raw pool, detached roots and external effects are the caller's responsibility.
 

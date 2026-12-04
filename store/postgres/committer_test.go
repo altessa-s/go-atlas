@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,6 +35,7 @@ import (
 type protocol struct {
 	driver.Connector
 	begin, commit, rollback func() error
+	beginTx                 func(driver.TxOptions) error
 }
 type protocolConn struct {
 	driver.Conn
@@ -44,6 +46,14 @@ type protocolTx struct{ p *protocol }
 func (p *protocol) Connect(context.Context) (driver.Conn, error) { return protocolConn{p: p}, nil }
 func (c protocolConn) Close() error                              { return nil }
 func (c protocolConn) Begin() (driver.Tx, error) {
+	return c.BeginTx(context.Background(), driver.TxOptions{})
+}
+func (c protocolConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if c.p.beginTx != nil {
+		if err := c.p.beginTx(opts); err != nil {
+			return nil, err
+		}
+	}
 	if c.p.begin != nil {
 		if err := c.p.begin(); err != nil {
 			return nil, err
@@ -71,6 +81,80 @@ func newRunner(tb testing.TB, p *protocol, opts ...postgres.CommitterOption) *uo
 	c, err := postgres.NewCommitter(db, opts...)
 	require.NoError(tb, err)
 	return uow.New(c, nil, uow.WithDetector(postgres.Transaction))
+}
+
+func TestUnitOfWorkIsolation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		requested sql.IsolationLevel
+		want      sql.IsolationLevel
+		retries   int
+	}{
+		{name: "committer default", want: sql.LevelRepeatableRead},
+		{name: "per-run override", requested: sql.LevelSerializable, want: sql.LevelSerializable},
+		{name: "override survives replay", requested: sql.LevelSerializable, want: sql.LevelSerializable, retries: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var begins []driver.TxOptions
+			p := &protocol{beginTx: func(opts driver.TxOptions) error {
+				begins = append(begins, opts)
+				return nil
+			}}
+			r := newRunner(t, p, postgres.WithTxIsolation(sql.LevelRepeatableRead),
+				postgres.WithTxRetries(tc.retries), postgres.WithTxRetryDelay(time.Microsecond))
+			calls := 0
+			body := func(ctx context.Context) error {
+				calls++
+				nestedCalled := false
+				err := r.RunWith(ctx, func(context.Context) error {
+					nestedCalled = true
+					return nil
+				}, uow.WithIsolation(tc.want))
+				require.NoError(t, err)
+				require.True(t, nestedCalled)
+				err = r.RunWith(ctx, func(context.Context) error {
+					t.Error("conflicting nested body ran")
+					return nil
+				}, uow.WithIsolation(sql.LevelReadCommitted))
+				require.ErrorIs(t, err, uow.ErrIsolationConflict)
+				var conflict *uow.IsolationConflictError
+				require.ErrorAs(t, err, &conflict)
+				require.Equal(t, tc.want, conflict.Root)
+				require.Equal(t, sql.LevelReadCommitted, conflict.Requested)
+				if calls <= tc.retries {
+					return &pgconn.PgError{Code: "40001"}
+				}
+				return nil
+			}
+			require.NoError(t, r.RunWith(t.Context(), body, uow.WithIsolation(tc.requested)))
+			require.Equal(t, tc.retries+1, calls)
+			require.Len(t, begins, calls)
+			for _, opts := range begins {
+				require.Equal(t, driver.TxOptions{Isolation: driver.IsolationLevel(tc.want)}, opts)
+			}
+		})
+	}
+}
+
+func TestUnsupportedUnitOfWorkIsolation(t *testing.T) {
+	t.Parallel()
+	unsupported := errors.New("unsupported isolation")
+	var begins []driver.TxOptions
+	r := newRunner(t, &protocol{beginTx: func(opts driver.TxOptions) error {
+		begins = append(begins, opts)
+		if opts.Isolation == driver.IsolationLevel(sql.LevelLinearizable) {
+			return unsupported
+		}
+		return nil
+	}}, postgres.WithTxIsolation(sql.LevelRepeatableRead), postgres.WithTxRetries(1))
+	err := r.RunWith(t.Context(), func(context.Context) error {
+		t.Error("body ran with unsupported isolation")
+		return nil
+	}, uow.WithIsolation(sql.LevelLinearizable))
+	require.ErrorIs(t, err, unsupported)
+	require.Equal(t, []driver.TxOptions{{Isolation: driver.IsolationLevel(sql.LevelLinearizable)}}, begins)
 }
 
 func TestCommitOutcome(t *testing.T) {
@@ -363,8 +447,13 @@ func TestLockTimeoutReplay(t *testing.T) {
 			return lockErr
 		})
 		require.ErrorIs(t, err, postgres.LockTimeout)
-		require.Equal(t, []time.Duration{0, delay, 50 * time.Millisecond}, attempts)
-		require.Equal(t, 50*time.Millisecond, time.Since(start))
+		require.Len(t, attempts, 3)
+		require.Zero(t, attempts[0])
+		require.GreaterOrEqual(t, attempts[1], 16*time.Millisecond)
+		require.Less(t, attempts[1], delay)
+		require.GreaterOrEqual(t, attempts[2]-attempts[1], 24*time.Millisecond)
+		require.Less(t, attempts[2]-attempts[1], 30*time.Millisecond)
+		require.Equal(t, attempts[2], time.Since(start))
 		require.Equal(t, 3, fake.Rollbacks())
 		require.Zero(t, fake.Commits())
 
@@ -379,6 +468,43 @@ func TestLockTimeoutReplay(t *testing.T) {
 		require.Equal(t, 2, calls)
 		require.Equal(t, 1, fake.Commits())
 	})
+}
+
+func TestTransactionReplayDelayCap(t *testing.T) {
+	t.Parallel()
+	for _, delay := range []time.Duration{10 * time.Millisecond, math.MaxInt64} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				const retries = 40
+				const limit = 2 * time.Second
+				db, fake := testhelpers.NewFakeSQL(t, nil)
+				c, err := postgres.NewCommitter(db, postgres.WithTxRetries(retries), postgres.WithTxRetryDelay(delay))
+				require.NoError(t, err)
+
+				var attempts int
+				var last time.Time
+				err = c.WithTransaction(t.Context(), func(context.Context) error {
+					now := time.Now()
+					if !last.IsZero() {
+						wait := now.Sub(last)
+						require.Positive(t, wait)
+						require.LessOrEqual(t, wait, limit)
+						if attempts == retries {
+							require.GreaterOrEqual(t, wait, 1600*time.Millisecond)
+						}
+					}
+					last = now
+					attempts++
+					return &pgconn.PgError{Code: "40001"}
+				})
+				require.ErrorIs(t, err, postgres.Serialization)
+				require.Equal(t, retries+1, attempts)
+				require.Equal(t, attempts, fake.Rollbacks())
+				require.Zero(t, fake.Commits())
+			})
+		})
+	}
 }
 
 func TestLockTimeoutReplayRequiresReplaySafeRoot(t *testing.T) {
