@@ -92,6 +92,52 @@ func TestSQLOrderKeyConcurrentClaims(t *testing.T) {
 	})
 }
 
+// Two keys share their first 8192 bytes, past any index prefix, and their
+// events alternate. The nearest earlier event in the ordering index then
+// belongs to the other key, so the claim must compare complete keys.
+func TestSQLOrderKeySharedPrefixInterleaved(t *testing.T) {
+	t.Parallel()
+	forEachSQL(t, func(t *testing.T, f *fixture) {
+		ctx := t.Context()
+		store, err := outboxsql.New(f.sql.db, f.sql.dialect, outboxsql.WithTableName(f.sql.events), outboxsql.WithKeyOrder())
+		require.NoError(t, err)
+		require.NoError(t, store.EnsureSchema(ctx))
+		prefix := strings.Repeat("k", 8192)
+		groupA, groupB := prefix+"a", prefix+"b"
+		// One save per event, so seq follows this order.
+		for _, ev := range []outbox.Event{
+			{Id: "a1", Key: "created", OrderKey: groupA},
+			{Id: "b1", Key: "created", OrderKey: groupB},
+			{Id: "a2", Key: "updated", OrderKey: groupA},
+			{Id: "b2", Key: "updated", OrderKey: groupB},
+		} {
+			ev.Status = outbox.StatusPending
+			require.NoError(t, store.SaveEvents(ctx, ev))
+		}
+		claim := func(expected ...string) []outbox.Event {
+			t.Helper()
+			events, err := store.FetchUnprocessedEvents(ctx, 10)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(events))
+			for _, ev := range events {
+				ids = append(ids, ev.Id)
+			}
+			require.ElementsMatch(t, expected, ids)
+			return events
+		}
+		first := claim("a1", "b1")
+		claim()
+		for _, ev := range first {
+			if ev.Id == "a1" {
+				ev.Status = outbox.StatusSent
+				require.NoError(t, store.UpdateEvents(ctx, ev))
+			}
+		}
+		// b1 is still in progress and keeps b2 back.
+		claim("a2")
+	})
+}
+
 func TestSQLOrderKeyReverseCommit(t *testing.T) {
 	t.Parallel()
 	forEachSQL(t, func(t *testing.T, f *fixture) {

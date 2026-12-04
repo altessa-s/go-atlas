@@ -143,6 +143,10 @@ transaction ends. When using event deadlines, run the expiry cycle so an overdue
 If you set individual `ExpiresAt` values with the default TTL disabled, arrange to call `RunExpireCycle` or schedule the callback from
 `RegisterExpireSchedulerFunc`. Automatic task registration enables expiry only with a positive default TTL.
 
+On PostgreSQL each candidate checks its group through the ordering index. It reads the nearest earlier undelivered entry of its key prefix and,
+only when it heads the group, the entries after it. The claim plan does not depend on table statistics, and the claim transaction turns JIT
+compilation off. [ADR 0004](../../../../docs/adr/0004-outbox-ordered-claim-index-probes.md) records the measurements behind this shape.
+
 For broker messages, set `msg.MetaKeyOrderKey` to a stable aggregate identifier on each creation, update and deletion. The broker outbox stores
 the value separately from the routing topic. A dispatcher still publishes each event to its original topic.
 
