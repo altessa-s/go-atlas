@@ -5,7 +5,7 @@ import "github.com/altessa-s/go-atlas/store/objectstore"
 ```
 
 Use SigV4 to check access to an existing S3-compatible bucket and work with its objects. The client enforces its egress policy on connection
-and sends requests with retries and redirects disabled.
+and sends requests with the circuit breaker, retries, and redirects disabled.
 
 ## Operations
 

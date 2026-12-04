@@ -5,6 +5,7 @@
 package objectstore_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -296,4 +297,77 @@ func TestKindString(t *testing.T) {
 	assert.Equal(t, "timeout", objectstore.KindTimeout.String())
 	assert.Equal(t, "unreachable", objectstore.KindUnreachable.String())
 	assert.Equal(t, "unknown", objectstore.Kind(99).String())
+}
+
+func TestHeadBucketRepeatedFailures(t *testing.T) {
+	t.Parallel()
+
+	t.Run("policy refusal", func(t *testing.T) {
+		t.Parallel()
+		client := pathClient(t, policy(t, nil, []httpclient.EgressRule{{CIDR: loopback}}), "http://127.0.0.1:1")
+		for range 4 {
+			_, err := client.HeadBucket(t.Context())
+			require.ErrorIs(t, err, objectstore.ErrPolicyRefused)
+		}
+	})
+
+	t.Run("caller cancellation", func(t *testing.T) {
+		t.Parallel()
+		srv, hits := statusServer(t, http.StatusOK)
+		client := pathClient(t, localPolicy(t), srv.URL)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for range 3 {
+			_, err := client.HeadBucket(ctx)
+			require.ErrorIs(t, err, context.Canceled)
+		}
+		status, err := client.HeadBucket(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, status)
+		assert.EqualValues(t, 1, hits.Load())
+	})
+
+	t.Run("in-flight cancellation", func(t *testing.T) {
+		t.Parallel()
+		started := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Has("location") {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			started <- struct{}{}
+			<-r.Context().Done()
+		}))
+		t.Cleanup(srv.Close)
+
+		client := pathClient(t, localPolicy(t), srv.URL)
+		for range 3 {
+			ctx, cancel := context.WithCancel(t.Context())
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.HeadBucket(ctx)
+				result <- err
+			}()
+			select {
+			case <-started:
+				cancel()
+			case err := <-result:
+				cancel()
+				t.Fatalf("request ended before reaching the server: %v", err)
+			}
+			require.ErrorIs(t, <-result, context.Canceled)
+		}
+		require.NoError(t, client.Head(t.Context()))
+	})
+
+	t.Run("TLS failure", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.NotFoundHandler())
+		t.Cleanup(srv.Close)
+		client := pathClient(t, localPolicy(t), srv.URL)
+		for range 4 {
+			_, err := client.HeadBucket(t.Context())
+			require.ErrorIs(t, err, objectstore.ErrTLS)
+		}
+	})
 }

@@ -63,6 +63,8 @@ func New(policy *httpclient.EgressPolicy, opts ...Option) (*Client, error) {
 		http: httpclient.New(
 			httpclient.WithEgressPolicy(policy),
 			httpclient.WithTransport(transport),
+			// Classify each request independently of earlier transport failures.
+			httpclient.WithoutCircuitBreaker(),
 			httpclient.WithoutRetry(),
 			httpclient.WithoutRedirects(),
 		),
