@@ -61,7 +61,7 @@ func TestReferences(t *testing.T) {
  <rect fill="url(#c)" stroke="url(#missing)" clip-path="url(#g)"/>
  <rect clip-path="url(#missing)"/>`)
 	want := svg(`<defs><linearGradient id="atlas-svg-1"><stop offset="50%" stop-color="rgb(1,2,3)"/></linearGradient>` +
-		`<clipPath id="atlas-svg-2"><rect fill="url(#atlas-svg-1)"/></clipPath><radialGradient/></defs>` +
+		`<clipPath id="atlas-svg-2"><rect/></clipPath><radialGradient/></defs>` +
 		`<rect fill="url(#atlas-svg-1)" clip-path="url(#atlas-svg-2)"/><rect/><rect/>`)
 	clean, _, err := svgsanitize.Sanitize([]byte(in), svgsanitize.Limits{})
 	if err != nil || !strings.HasSuffix(string(clean), want) {
@@ -162,6 +162,15 @@ func TestRemoveUnboundedDashPatterns(t *testing.T) {
 				t.Errorf("Sanitize = %q, %+v, %v, want %q with one removed attribute", got, report, err, want)
 			}
 		})
+	}
+}
+
+func TestClipPathChildPaintReference(t *testing.T) {
+	t.Parallel()
+	raw := svg(`<defs><linearGradient id="g"/><clipPath id="c"><rect fill="url(#g)" stroke="url(#g)" width="1" height="1"/></clipPath></defs><rect clip-path="url(#c)" width="1" height="1"/>`)
+	got, _, err := svgsanitize.Sanitize([]byte(raw), svgsanitize.Limits{})
+	if err != nil || strings.Contains(string(got), `fill="url(`) || strings.Contains(string(got), `stroke="url(`) || !strings.Contains(string(got), `clip-path="url(#atlas-svg-2)"`) {
+		t.Fatalf("Sanitize = %s, %v", got, err)
 	}
 }
 

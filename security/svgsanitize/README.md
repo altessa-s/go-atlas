@@ -33,5 +33,5 @@ Opacity and gradient offsets are a unitless number from 0 to 1 or a percentage f
 Coordinates may be negative. `id` is kept only on gradients and clip paths, then rewritten to `atlas-svg-N` in document order, and `url(#...)` references are rewritten to match.
 Shapes, groups, definitions, gradients and clip paths can survive filtering.
 Scripts, styling, text, and foreign content are discarded. Paint and clip references must point to retained definitions of the appropriate kind
-in the same document. A clip path cannot reference a paint server. Dash patterns are discarded because the geometry budget
+in the same document. A clip path, including the shapes drawn inside it, cannot reference a paint server. Dash patterns are discarded because the geometry budget
 does not bound the number of rendered dashes. Errors are matchable with `errors.Is`.

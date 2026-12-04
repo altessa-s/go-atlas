@@ -35,6 +35,9 @@ func validTarget(attribute, target string) bool {
 	return isGradient(target)
 }
 
+// checkCycles is defense in depth. Gradients and clip paths have no outgoing
+// references in this vocabulary, so a document that survived parsing cannot
+// form a cycle. The walk still rejects one if a later tag adds edges.
 func checkCycles(edges map[*node][]*node) error {
 	type visit uint8
 	const (

@@ -124,7 +124,7 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 	case "preserveAspectRatio":
 		return aspectPattern.MatchString(value)
 	case attrFill, attrStroke:
-		return validColor(value) || (n.name != tagClipPath && !isGradient(n.name) && n.name != tagStop && reference(value) != "")
+		return validColor(value) || (!f.inClip && !isGradient(n.name) && n.name != tagStop && reference(value) != "")
 	case "stop-color":
 		return validColor(value)
 	case attrClipPath:
