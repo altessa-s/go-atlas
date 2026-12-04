@@ -26,6 +26,7 @@ const (
 	maxDecimalExponent    = 308
 	minDecimalExponent    = -324
 	maxViewBoxSide        = 10_000
+	minViewBoxSide        = 1e-3
 	numberPattern         = `[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?`
 	pathLetters           = "MmZzLlHhVvCcSsQqTtAa"
 )
@@ -119,7 +120,7 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 		return validLength(value)
 	case "viewBox":
 		v, ok := numberList(value)
-		return ok && len(v) == 4 && v[2] > 0 && v[2] <= maxViewBoxSide && v[3] > 0 && v[3] <= maxViewBoxSide
+		return ok && len(v) == 4 && v[2] >= minViewBoxSide && v[2] <= maxViewBoxSide && v[3] >= minViewBoxSide && v[3] <= maxViewBoxSide
 	case "preserveAspectRatio":
 		return aspectPattern.MatchString(value)
 	case attrFill, attrStroke:

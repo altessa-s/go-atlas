@@ -25,7 +25,7 @@ if err != nil {
 | Geometry | 20,000 path commands and polygon points in aggregate and 256 KiB of `d` and `points` data. Path data must start with a moveto. Each command must use a whole number of argument groups, and a closepath takes none. Numbers that break that grammar still count toward the budget. Polygon and polyline points come in pairs. |
 | Definitions | 64 gradients, 32 stops per gradient, and 64 clip paths. |
 
-The root requires a finite, positive-size `viewBox`. A transform list contains at most 16 functions.
+The root requires a finite `viewBox` whose width and height are at least 0.001 and at most 10000. A transform list contains at most 16 functions.
 The affine product of that list, including ancestor `transform` attributes, must stay finite, and every coefficient must stay within ±1,000,000.
 `gradientTransform` is included in the same product. Singular skews (an odd multiple of 90 degrees, and angles whose tangent exceeds that ceiling) are removed.
 Shapes, groups, definitions, gradients and clip paths can survive filtering.
