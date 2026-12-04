@@ -11,6 +11,7 @@ import (
 
 	"github.com/altessa-s/go-atlas-core/runtime/cycle"
 	"github.com/altessa-s/go-atlas-core/types/nilcheck"
+	"github.com/altessa-s/go-atlas/internal/diagnostics"
 
 	corectx "github.com/altessa-s/go-atlas-core/context"
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
@@ -110,12 +111,12 @@ func (o *Outbox) RegisterTasks(ctx context.Context) error {
 			// TryRun rather than Run: the scheduler is the registered driver,
 			// so it must not be turned away by the scheduler-managed check it
 			// is itself the reason for.
-			Func: func(ctx context.Context) error {
+			Func: schedulerFunc(func(ctx context.Context) error {
 				if !o.registrationsReady.Load() {
 					return ErrRegistrationIncomplete
 				}
 				return t.task.TryRun(ctx)
-			},
+			}),
 			Schedule:       t.schedule,
 			Priority:       schedtask.PriorityNormal,
 			Unmanaged:      !t.managed,
@@ -135,21 +136,21 @@ func (o *Outbox) RegisterTasks(ctx context.Context) error {
 // dispatch as scheduler-managed. After calling this method, direct calls to
 // RunDispatchCycle will return [cycle.ErrManaged].
 func (o *Outbox) RegisterDispatchSchedulerFunc() func(context.Context) error {
-	return o.dispatchTask.Managed()
+	return schedulerFunc(o.dispatchTask.Managed())
 }
 
 // RegisterUnlockSchedulerFunc returns a function for use by a scheduler and marks
 // unlock as scheduler-managed. After calling this method, direct calls to
 // RunUnlockCycle will return [cycle.ErrManaged].
 func (o *Outbox) RegisterUnlockSchedulerFunc() func(context.Context) error {
-	return o.unlockTask.Managed()
+	return schedulerFunc(o.unlockTask.Managed())
 }
 
 // RegisterCleanupSchedulerFunc returns a function for use by a scheduler and marks
 // cleanup as scheduler-managed. After calling this method, direct calls to
 // RunCleanupCycle will return [cycle.ErrManaged].
 func (o *Outbox) RegisterCleanupSchedulerFunc() func(context.Context) error {
-	return o.cleanupTask.Managed()
+	return schedulerFunc(o.cleanupTask.Managed())
 }
 
 // RunDispatchCycle executes a single fetch-and-dispatch cycle for unprocessed events.
@@ -192,12 +193,18 @@ func (o *Outbox) dispatchOnce(ctx context.Context) (fetched int, advanced bool, 
 
 	fetchCtx, cancelFetch := corectx.ApplyTimeout(cycleCtx, o.fetchTimeout)
 	events, err := o.store.FetchUnprocessedEvents(fetchCtx, o.eventsBatchSize)
+	timedOut := errors.Is(fetchCtx.Err(), context.DeadlineExceeded)
 	cancelFetch()
 
-	if err != nil {
-		if coreerrs.IsContextCanceled(err) {
-			return 0, false, nil
-		}
+	switch {
+	case err == nil:
+	case timedOut:
+		// The claim ran out of its own time while the cycle was still live: a
+		// slow store, not a shutdown.
+		return 0, false, coreerrs.Wrapf(err, "fetch unprocessed events: claim exceeded the %s fetch timeout", o.fetchTimeout)
+	case ctx.Err() != nil && coreerrs.IsContextCanceled(err):
+		return 0, false, nil // Shutdown.
+	default:
 		return 0, false, coreerrs.WrapOperation(err, "fetch unprocessed events")
 	}
 
@@ -253,7 +260,7 @@ func (o *Outbox) runCleanupCycleInternal(ctx context.Context) error {
 // expire as scheduler-managed. After calling this method, direct calls to
 // RunExpireCycle will return [cycle.ErrManaged].
 func (o *Outbox) RegisterExpireSchedulerFunc() func(context.Context) error {
-	return o.expireTask.Managed()
+	return schedulerFunc(o.expireTask.Managed())
 }
 
 // RunExpireCycle executes a single cycle to mark expired events in the store.
@@ -304,7 +311,7 @@ func validateTaskIDs(opts *options) error {
 // stats as scheduler-managed. After calling this method, direct calls to
 // RunStatsCycle will return [cycle.ErrManaged].
 func (o *Outbox) RegisterStatsSchedulerFunc() func(context.Context) error {
-	return o.statsTask.Managed()
+	return schedulerFunc(o.statsTask.Managed())
 }
 
 // RunStatsCycle refreshes the backlog gauges from a single [Store.Stats] read.
@@ -360,4 +367,27 @@ func (o *Outbox) runExpireCycleInternal(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// schedulerError carries a failed cycle's error to the scheduler that logs it.
+// Its log value is the error text: a structured handler that encodes error
+// values as JSON would print an error without exported fields as an empty
+// object.
+type schedulerError struct{ err error }
+
+func (e schedulerError) Error() string { return e.err.Error() }
+func (e schedulerError) Unwrap() error { return e.err }
+func (e schedulerError) LogValue() slog.Value {
+	return slog.StringValue(diagnostics.LogError(e.err).Error())
+}
+
+// schedulerFunc wraps the errors of a cycle handed to a scheduler in
+// [schedulerError].
+func schedulerFunc(fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := fn(ctx); err != nil {
+			return schedulerError{err}
+		}
+		return nil
+	}
 }
