@@ -230,18 +230,20 @@ func requireProbeConfigurationError(t *testing.T, table string, err error) {
 
 func TestPostgresProbePlanSessionSettings(t *testing.T) {
 	t.Parallel()
-	for name, setting := range map[string][2]string{
-		"quoted identifiers": {"quote_all_identifiers", "on"},
-		"search path":        {"search_path", "pg_catalog"},
+	for name, setting := range map[string]string{
+		"quoted identifiers": "SET quote_all_identifiers = on",
+		"search path":        "SET search_path = pg_catalog",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			spec := sqlSpecs()[0]
 			b := newSQLFixtureWithoutSchema(t, spec)
-			cfg, err := pgx.ParseConfig(spec.DSN())
+			cfg, err := pgx.ParseConfig(directDSN(spec))
 			require.NoError(t, err)
-			cfg.RuntimeParams[setting[0]] = setting[1]
-			db := stdlib.OpenDB(*cfg)
+			db := stdlib.OpenDB(*cfg, stdlib.OptionAfterConnect(func(ctx context.Context, conn *pgx.Conn) error {
+				_, err := conn.Exec(ctx, setting)
+				return err
+			}))
 			db.SetMaxOpenConns(1)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
