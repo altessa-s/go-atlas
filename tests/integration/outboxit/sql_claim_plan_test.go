@@ -95,7 +95,7 @@ type pendingClaimTrace struct {
 
 func (p *pendingClaimTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	// pgx's database/sql adapter can prepend query execution options.
-	if p.query == "" && strings.HasSuffix(data.SQL, "FOR UPDATE SKIP LOCKED") && len(data.Args) >= 2 {
+	if p.query == "" && strings.HasPrefix(data.SQL, "SELECT ") && strings.HasSuffix(data.SQL, "FOR UPDATE SKIP LOCKED") && len(data.Args) >= 2 {
 		args := data.Args[len(data.Args)-2:]
 		if args[0] == "pending" {
 			p.query, p.args = data.SQL, args
@@ -107,12 +107,14 @@ func (p *pendingClaimTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 func (*pendingClaimTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 type claimPlan struct {
-	NodeType    string      `json:"Node Type"`
-	SubplanName string      `json:"Subplan Name"`
-	Alias       string      `json:"Alias"`
-	SharedHits  int         `json:"Shared Hit Blocks"`
-	SharedReads int         `json:"Shared Read Blocks"`
-	Plans       []claimPlan `json:"Plans"`
+	NodeType      string      `json:"Node Type"`
+	SubplanName   string      `json:"Subplan Name"`
+	Alias         string      `json:"Alias"`
+	IndexName     string      `json:"Index Name"`
+	ScanDirection string      `json:"Scan Direction"`
+	SharedHits    int         `json:"Shared Hit Blocks"`
+	SharedReads   int         `json:"Shared Read Blocks"`
+	Plans         []claimPlan `json:"Plans"`
 }
 
 func (p *claimPlan) findSubplan(name string) *claimPlan {
