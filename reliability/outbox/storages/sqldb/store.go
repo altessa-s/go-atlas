@@ -63,8 +63,9 @@ type Store struct {
 	listener           Listener // nil: Watch is unsupported
 	logger             *slog.Logger
 	keyOrder           bool
-	orderIndexWarned   atomic.Bool
-	orderIndexVerified atomic.Bool // Only successful checks are cached, so a repaired migration can recover.
+	probeCheck         chan struct{}
+	probeReady         atomic.Bool
+	probeErrorLogged   atomic.Bool
 }
 
 var (
@@ -130,6 +131,9 @@ func New(db *sql.DB, d Dialect, opts ...Option) (*Store, error) {
 		}
 	} else if s.channel, err = notifyChannel(o.notifyChannel, o.tableName); err != nil && (s.notify || s.listener != nil) {
 		return nil, err
+	}
+	if s.keyOrder && d == DialectPostgres {
+		s.probeCheck = make(chan struct{}, 1)
 	}
 	s.stmts = s.buildStatements()
 	return s, nil
@@ -469,6 +473,11 @@ func (s *Store) FetchUnprocessedEvents(ctx context.Context, batchSize uint32) ([
 	if batchSize == 0 {
 		return nil, coreerrs.Wrap(coreerrs.ErrInvalidArgument, "outbox fetch batch size must be positive")
 	}
+	if s.probeCheck != nil {
+		if err := s.checkProbeForClaim(ctx); err != nil {
+			return nil, coreerrs.WrapOperation(err, "claim outbox events")
+		}
+	}
 	events, err := dispatchTx(ctx, s, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) ([]outbox.Event, error) {
 		return s.claim(ctx, tx, batchSize)
 	})
@@ -482,11 +491,6 @@ func (s *Store) claim(ctx context.Context, tx *sql.Tx, batchSize uint32) ([]outb
 		// the plan takes longer than running it.
 		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
 			return nil, coreerrs.WrapOperation(err, "disable JIT for the outbox claim")
-		}
-		if !s.orderIndexVerified.Load() {
-			if err := s.checkOrderIndex(ctx, tx.QueryRowContext(ctx, orderIndexQuery, s.table)); err != nil {
-				return nil, err
-			}
 		}
 	}
 	events, err := s.selectReady(ctx, tx, batchSize)

@@ -205,8 +205,11 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 	cfg := outboxConfig()
 	cfg.Outbox.Storage.SQL.KeyOrder = true
 	db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
-		if strings.HasPrefix(query, "SELECT COALESCE(pg_catalog.json_agg(") {
-			return testhelpers.FakeSQLReply{Columns: []string{"indexes"}, Rows: [][]driver.Value{{`[{}]`}}}
+		if strings.HasPrefix(query, "EXPLAIN (FORMAT JSON) ") {
+			return testhelpers.FakeSQLReply{
+				Columns: []string{"QUERY PLAN"},
+				Rows:    [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[{"Node Type":"Index Scan"}]}]}}]`}},
+			}
 		}
 		return testhelpers.FakeSQLReply{}
 	})
@@ -215,10 +218,10 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
 	calls := fake.Calls()
-	require.Len(t, calls, 4, "the JIT setting, index validation, and one read per ready status")
-	require.Equal(t, "SET LOCAL jit = off", calls[0].Query)
-	require.Contains(t, calls[1].Query, "FROM pg_catalog.pg_index")
-	require.Contains(t, calls[2].Query, "NOT EXISTS")
+	require.Len(t, calls, 8, "the plan check, JIT setting, and one read per ready status")
+	require.Equal(t, "EXPLAIN (FORMAT JSON) "+calls[6].Query, calls[4].Query)
+	require.Equal(t, "SET LOCAL jit = off", calls[5].Query)
+	require.Contains(t, calls[6].Query, "NOT EXISTS")
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
 	require.Len(t, fake.Calls()[len(calls):], 3, "a subsequent claim uses the cached validation")

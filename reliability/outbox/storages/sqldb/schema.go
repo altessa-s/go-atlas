@@ -19,7 +19,7 @@ import (
 const undeliveredStatuses = "('" + string(outbox.StatusPending) + "', '" +
 	string(outbox.StatusInProgress) + "', '" + string(outbox.StatusFailed) + "')"
 
-const orderIndexExpression = "substr(COALESCE(order_key, topic), 1, 255)"
+const postgresOrderPrefix = "substr(COALESCE(order_key, topic), 1, 255)"
 
 // indexes are the events table's default secondary indexes: the suffix of each name
 // (see [sqldialect.Style.IndexName]) and its columns. Every one leads with
@@ -39,7 +39,7 @@ var indexes = [...]struct{ suffix, columns string }{
 // It is idempotent and safe to run concurrently from several
 // instances; call it once at startup, or apply the same DDL through your
 // migration tool — [New] performs no I/O. On PostgreSQL with [WithKeyOrder],
-// it also verifies the ordering index is valid. ctx bounds the operation.
+// it also checks that the predecessor probe can use an index. ctx bounds the operation.
 //
 // On PostgreSQL the DDL runs in one transaction under an advisory lock on the
 // table name, so instances creating the same absent table at once take turns
@@ -52,7 +52,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			return coreerrs.WrapOperationWithContext(err, "create outbox schema", "table "+s.table)
 		}
 		if s.keyOrder {
-			return s.checkOrderIndex(ctx, s.db.QueryRowContext(ctx, orderIndexQuery, s.table))
+			return s.checkPredecessorPlan(ctx)
 		}
 		return nil
 	}
@@ -92,7 +92,7 @@ func (s *Store) ddl() []string {
 		}
 		if s.keyOrder {
 			stmts = append(stmts, "CREATE INDEX IF NOT EXISTS "+d.IndexName(s.name, "order_key")+
-				" ON "+t+" ("+orderIndexExpression+", seq) WHERE status IN "+undeliveredStatuses)
+				" ON "+t+" ("+postgresOrderPrefix+", seq) WHERE status IN "+undeliveredStatuses)
 		}
 		return stmts
 	}
