@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"cel.dev/cel-go/common/types"
@@ -73,7 +74,7 @@ func TestNestedConcatBudget(t *testing.T) {
 	t.Parallel()
 	runner := newRunner(t, celrun.WithCostLimit(100))
 	values := map[string]any{"xs": make([]int64, 64)}
-	for _, expr := range []string{"[xs + xs]", "{'k': xs + xs}", "[{'k': [xs + xs]}]", "[xs + xs, xs + xs]"} {
+	for _, expr := range []string{"[xs + xs]", "{'k': xs + xs}", "[{'k': [xs + xs]}]", "[xs + xs, xs + xs]", "{(xs + xs): 1}", "{dyn(xs + xs): 1}"} {
 		program := check(t, runner, expr, celrun.Variable{Name: "xs", Type: "list<int>"}).Program
 		if got, err := program.Eval(t.Context(), values); got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
 			t.Errorf("Eval(%s) returned %T, %v; want budget error", expr, got, err)
@@ -194,20 +195,220 @@ func TestEvalNestedConcatRepresentation(t *testing.T) {
 
 func TestProtoConstructorRejectsLazyConcat(t *testing.T) {
 	t.Parallel()
-	runner := newRunner(t, celrun.WithCostLimit(100))
-	plain := check(t, runner, "google.protobuf.ListValue{values: [1, 2]}").Program
-	got, err := plain.Eval(t.Context(), nil)
-	if list, ok := got.(*structpb.ListValue); err != nil || !ok || len(list.GetValues()) != 2 {
-		t.Fatalf("Eval with plain list = %T, %v; want a protobuf list", got, err)
-	}
-	for _, expression := range []string{
+	limits := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}
+	variable := celrun.Variable{Name: "xs", Type: "list<int>"}
+	// One thousand references to a 50,000-element list. Check must reject this
+	// before evaluation converts each reference into protobuf values.
+	copies := strings.Repeat("xs,", 999) + "xs"
+	expressions := []string{
+		"google.protobuf.ListValue{values: [" + copies + "]}",
+		"google.protobuf.ListValue{values: xs}",
+		"google.protobuf.ListValue{values: [1, 2]}",
 		"google.protobuf.ListValue{values: xs + xs}",
-		"google.protobuf.Struct{fields: {'k': [xs + xs]}}",
-	} {
-		program := check(t, runner, expression, celrun.Variable{Name: "xs", Type: "list<dyn>"}).Program
-		got, err := program.Eval(t.Context(), map[string]any{"xs": make([]int64, 64)})
-		if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-			t.Errorf("Eval(%s) = %T, %v; want a budget error before protobuf conversion", expression, got, err)
+		"google.protobuf.Struct{fields: {'k': [xs]}}",
+		"google.protobuf.Value{}",
+		"google.protobuf.Any{}",
+		"google.protobuf.Timestamp{seconds: 1}",
+		"google.protobuf.Duration{seconds: 1}",
+		"google.protobuf.Int64Value{value: 1}",
+		"google.protobuf.StringValue{value: 'a'}",
+		"google.protobuf.BoolValue{value: true}",
+		"google.protobuf.BytesValue{value: b'a'}",
+		"google.protobuf.DoubleValue{value: 1.0}",
+		"google.protobuf.FloatValue{value: 1.0}",
+		"google.protobuf.UInt64Value{value: 1u}",
+		"google.protobuf.ListValue{values: [google.protobuf.Value{}]}",
+	}
+	for _, runner := range []*celrun.Runner{newRunner(t), newRunner(t, celrun.WithCostLimit(100))} {
+		for _, expression := range expressions {
+			checked, err := runner.Check([]celrun.Variable{variable}, expression, limits)
+			if err != nil || checked.Program != nil || !hasIssue(checked.Issues, "protobuf message construction is not supported") {
+				t.Errorf("Check(%q) = program %t, %d issues, %v; want a protobuf construction issue",
+					expression, checked.Program != nil, len(checked.Issues), err)
+			}
 		}
 	}
+	for _, expr := range []string{`timestamp("1970-01-01T00:00:00Z")`, `duration("1s")`} {
+		checked, err := newRunner(t).Check(nil, expr, limits)
+		if err != nil || checked.Program == nil || len(checked.Issues) != 0 {
+			t.Fatalf("Check(%s) = %+v, %v; want a program", expr, checked, err)
+		}
+	}
+}
+
+func hasIssue(issues []celrun.Issue, text string) bool {
+	for _, issue := range issues {
+		if strings.Contains(issue.Message, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestLazyMapKeyMaterialized(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t, celrun.WithCostLimit(1000))
+	values := map[string]any{"xs": []int64{1, 2, 3, 4}}
+	variable := celrun.Variable{Name: "xs", Type: "list<int>"}
+	for _, expr := range []string{"{(xs + xs): 1}", "{dyn(xs + xs): 1}", "{'k': {(xs + xs): 1}}", "xs.map(x, xs + xs)"} {
+		got, err := check(t, runner, expr, variable).Program.Eval(t.Context(), values)
+		if err != nil {
+			t.Errorf("Eval(%s) = %v", expr, err)
+			continue
+		}
+		if leakyConcat(got) {
+			t.Errorf("Eval(%s) leaked a lazy concatenation", expr)
+		}
+	}
+}
+
+func leakyConcat(v any) bool {
+	if strings.Contains(fmt.Sprintf("%T", v), "concatList") {
+		return true
+	}
+	switch val := v.(type) {
+	case []ref.Val:
+		for _, element := range val {
+			if leakyConcat(element) {
+				return true
+			}
+		}
+	case map[ref.Val]ref.Val:
+		for key, element := range val {
+			if leakyConcat(key) || leakyConcat(element) {
+				return true
+			}
+		}
+	case ref.Val:
+		return leakyConcat(val.Value())
+	}
+	return false
+}
+
+func TestConcatTreeBudget(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	variable := celrun.Variable{Name: "xs", Type: "list<int>"}
+	values := map[string]any{"xs": make([]int64, 60_000)}
+	tree := balancedConcat(1024)
+	half := balancedConcat(512)
+	for _, expr := range []string{
+		"1 in " + tree,
+		half + " == " + half,
+		half + " != " + half,
+		"(" + tree + ").size()",
+		"(" + half + ").map(x, x)",
+		"(" + half + ").filter(x, x == 0)",
+		"(" + half + ").all(x, x == 0)",
+		"(" + half + ").exists(x, x == 1)",
+	} {
+		t.Run(expr[:min(24, len(expr))], func(t *testing.T) {
+			program := check(t, runner, expr, variable).Program
+			err := evalWithin(t, program, values)
+			if !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("Eval = %v; want budget error", err)
+			}
+		})
+	}
+}
+
+func TestConcatSizeBound(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	variable := celrun.Variable{Name: "xs", Type: "list<int>"}
+	values := map[string]any{"xs": make([]int64, 60_000)}
+	program := check(t, runner, "("+balancedConcat(2)+").size()", variable).Program
+	if err := evalWithin(t, program, values); !errors.Is(err, celrun.ErrBudgetExceeded) {
+		t.Fatalf("Eval = %v; want budget error", err)
+	}
+}
+
+func TestNestedListEqualityBudget(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	variable := celrun.Variable{Name: "xs", Type: "list<int>"}
+	values := map[string]any{"xs": make([]int64, 1_000)}
+	side := "[" + strings.Repeat("xs,", 199) + "xs]"
+	program := check(t, runner, side+" == "+side, variable).Program
+	if err := evalWithin(t, program, values); !errors.Is(err, celrun.ErrBudgetExceeded) {
+		t.Fatalf("Eval = %v; want budget error", err)
+	}
+	small := check(t, runner, "xs == xs", variable).Program
+	got, err := small.Eval(t.Context(), map[string]any{"xs": []int64{1, 2, 3}})
+	if err != nil || got != true {
+		t.Fatalf("Eval(xs == xs) = %v, %v; want true", got, err)
+	}
+}
+
+func TestStringConcatBudget(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	long := strings.Repeat("a", 60_000)
+	for _, expr := range []string{"s + s", "b + b", "s.contains(s)"} {
+		t.Run(expr, func(t *testing.T) {
+			var values map[string]any
+			var variable celrun.Variable
+			switch expr {
+			case "b + b":
+				variable = celrun.Variable{Name: "b", Type: "dyn"}
+				values = map[string]any{"b": []byte(long)}
+			case "s.contains(s)":
+				// The product of the lengths exceeds the default cost limit and the
+				// old scan still finishes quickly, so the assertion is the error.
+				text := strings.Repeat("a", 400)
+				variable = celrun.Variable{Name: "s", Type: "string"}
+				values = map[string]any{"s": text}
+			default:
+				variable = celrun.Variable{Name: "s", Type: "string"}
+				values = map[string]any{"s": long}
+			}
+			program := check(t, runner, expr, variable).Program
+			if err := evalWithin(t, program, values); !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("Eval(%s) = %v; want budget error", expr, err)
+			}
+		})
+	}
+	got, err := check(t, runner, `"a" + "b"`).Program.Eval(t.Context(), nil)
+	if err != nil || got != "ab" {
+		t.Fatalf("Eval short concat = %v, %v; want ab", got, err)
+	}
+	got, err = check(t, runner, `b"a" + b"b"`).Program.Eval(t.Context(), nil)
+	if err != nil || string(got.([]byte)) != "ab" {
+		t.Fatalf("Eval short bytes concat = %v, %v; want ab", got, err)
+	}
+}
+
+func evalWithin(t *testing.T, program *celrun.Program, values map[string]any) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := program.Eval(context.Background(), values)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("evaluation did not return within 5s")
+	}
+	return nil
+}
+
+func balancedConcat(leaves int) string {
+	parts := make([]string, leaves)
+	for i := range parts {
+		parts[i] = "xs"
+	}
+	for len(parts) > 1 {
+		next := make([]string, 0, (len(parts)+1)/2)
+		for i := 0; i < len(parts); i += 2 {
+			if i+1 == len(parts) {
+				next = append(next, parts[i])
+				break
+			}
+			next = append(next, "("+parts[i]+"+"+parts[i+1]+")")
+		}
+		parts = next
+	}
+	return parts[0]
 }

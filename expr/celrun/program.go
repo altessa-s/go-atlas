@@ -100,29 +100,7 @@ var concatListType = func() reflect.Type {
 }()
 
 type resultBudget struct {
-	budget       valueBudget
-	rejectConcat bool
-}
-
-// boundedObjectProvider checks fields before the CEL provider converts them to
-// protobuf values. Conversion can otherwise force a lazy concatenation during
-// evaluation, outside the result walk and before CEL charges for the object.
-type boundedObjectProvider struct {
-	types.Provider
-	limit uint64
-}
-
-func (p boundedObjectProvider) NewValue(name string, fields map[string]ref.Val) ref.Val {
-	budget := resultBudget{
-		budget:       valueBudget{ctx: context.Background(), remaining: p.limit},
-		rejectConcat: true,
-	}
-	for _, field := range fields {
-		if _, err := budget.normalizeResult(field, 0); err != nil {
-			return types.WrapErr(err)
-		}
-	}
-	return p.Provider.NewValue(name, fields)
+	budget valueBudget
 }
 
 // normalizeResult returns a replacement only when the result contains a lazy
@@ -132,11 +110,17 @@ func (b *resultBudget) normalizeResult(value ref.Val, depth int) (ref.Val, error
 		return nil, &BudgetExceededError{}
 	}
 	switch v := value.(type) {
+	case *types.Optional:
+		if !v.HasValue() {
+			return nil, nil //nolint:nilnil // A nil replacement keeps the original value.
+		}
+		inner, err := b.normalizeResult(v.GetValue(), depth+1)
+		if err != nil || inner == nil {
+			return nil, err
+		}
+		return types.OptionalOf(inner), nil
 	case traits.Lister:
 		if reflect.TypeOf(v) == concatListType {
-			if b.rejectConcat {
-				return nil, &BudgetExceededError{}
-			}
 			return b.materializeConcat(v, depth)
 		}
 		if list, ok := v.Value().([]ref.Val); ok {
@@ -211,15 +195,28 @@ func (b *resultBudget) normalizeMap(entries map[ref.Val]ref.Val, depth int) (ref
 		if err := b.budget.charge(0); err != nil {
 			return nil, err
 		}
-		value, err := b.normalizeResult(element, depth+1)
+		newKey, err := b.normalizeResult(key, depth+1)
 		if err != nil {
 			return nil, err
 		}
-		if value != nil {
-			if replacement == nil {
-				replacement = maps.Clone(entries)
-			}
-			replacement[key] = value
+		newElement, err := b.normalizeResult(element, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if newKey == nil && newElement == nil {
+			continue
+		}
+		if replacement == nil {
+			replacement = maps.Clone(entries)
+		}
+		if newKey != nil {
+			delete(replacement, key)
+			key = newKey
+		}
+		if newElement != nil {
+			replacement[key] = newElement
+		} else {
+			replacement[key] = element
 		}
 	}
 	if replacement == nil {

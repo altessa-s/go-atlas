@@ -55,6 +55,8 @@ Resource limit overruns and context interruptions match `ErrBudgetExceeded` thro
 Use `errors.As` to inspect a `*BudgetExceededError`. Missing variables are evaluation errors when the program reads them.
 
 Results use the CEL value's native representation. Unchanged native lists and maps retain their original representation. CEL-constructed lists
-and maps keep CEL-valued elements. When a result contains a lazy concatenation, evaluation copies the concatenated elements within the remaining
-cost budget before returning.
-Protobuf constructors reject lazy concatenations before converting their fields.
+and maps keep CEL-valued elements. When a result contains a lazy concatenation, including a concatenation used as a map key or wrapped in an
+optional value, evaluation copies the concatenated elements within the remaining cost budget before returning.
+Protobuf message construction is rejected while checking. List, string, and bytes concatenation is rejected when the combined size exceeds the
+cost limit, before the values are copied or scanned. Equality, inequality, and `in` apply the same limit to nested list and map traversals.
+`contains` is rejected when the product of the string lengths exceeds the cost limit.

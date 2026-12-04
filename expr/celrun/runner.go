@@ -123,6 +123,7 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	}
 	program, err := cached.env.Program(checked,
 		cel.CustomDecoratorV2(planMatches),
+		cel.CustomDecoratorV2(planAggregateBounds(r.options.costLimit)),
 		cel.CostLimit(r.options.costLimit),
 		cel.InterruptCheckFrequency(r.options.interruptCheckFrequency),
 	)
@@ -148,7 +149,7 @@ func (r *Runner) environment(variables []Variable, limits Limits) (*environment,
 		key = strconv.AppendQuote(key, variable.Type)
 	}
 	return r.envs.GetOrCompute(context.Background(), envKey{declarations: string(key), limits: limits}, func(context.Context) (*environment, error) {
-		env, err := newEnvironment(variables, limits, r.options.costLimit)
+		env, err := newEnvironment(variables, limits)
 		if err != nil {
 			return nil, err
 		}
@@ -156,17 +157,17 @@ func (r *Runner) environment(variables []Variable, limits Limits) (*environment,
 	})
 }
 
-func newEnvironment(variables []Variable, limits Limits, costLimit uint64) (*cel.Env, error) {
+func newEnvironment(variables []Variable, limits Limits) (*cel.Env, error) {
 	opts := []cel.EnvOption{
 		func(env *cel.Env) (*cel.Env, error) {
-			return cel.CustomTypeProvider(boundedObjectProvider{Provider: env.CELTypeProvider(), limit: costLimit})(env)
+			return cel.CustomTypeProvider(boundedObjectProvider{Provider: env.CELTypeProvider()})(env)
 		},
 		cel.CrossTypeNumericComparisons(true),
 		cel.DefaultUTCTimeZone(true),
 		cel.EagerlyValidateDeclarations(true),
 		cel.ParserExpressionSizeLimit(limits.MaxCodePoints),
 		cel.ParserRecursionLimit(limits.MaxRecursion),
-		cel.ASTValidators(regexLiteralValidator{}, cel.ValidateDurationLiterals(), cel.ValidateTimestampLiterals(),
+		cel.ASTValidators(regexLiteralValidator{}, protoConstructorValidator{}, cel.ValidateDurationLiterals(), cel.ValidateTimestampLiterals(),
 			cel.ValidateComprehensionNestingLimit(limits.MaxNesting)),
 	}
 	for _, variable := range variables {
