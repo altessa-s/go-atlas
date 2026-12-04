@@ -173,3 +173,59 @@ func TestLostMutationReply(t *testing.T) {
 		t.Errorf("Delete = %v, want uncertain", err)
 	}
 }
+
+func TestGatewayMutationReply(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, http.StatusText(status), status)
+			}))
+			t.Cleanup(srv.Close)
+			c := newClient(t, localPolicy(t), srv.URL)
+			if err := c.Put(t.Context(), "key", []byte("data"), ""); !errors.Is(err, objectstore.ErrUncertain) {
+				t.Errorf("Put = %v, want uncertain", err)
+			}
+			if err := c.Delete(t.Context(), "key"); !errors.Is(err, objectstore.ErrUncertain) {
+				t.Errorf("Delete = %v, want uncertain", err)
+			}
+			if _, _, err := c.Get(t.Context(), "key", 10); !errors.Is(err, objectstore.ErrUnavailable) {
+				t.Errorf("Get = %v, want unavailable", err)
+			}
+		})
+	}
+}
+
+func TestNotFoundResponseBody(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		want       error
+	}{
+		{"oversized message", "<Error><Code>NoSuchBucket</Code><Message>" + strings.Repeat("x", 4096) + "</Message></Error>", objectstore.ErrNoSuchBucket},
+		{"truncated after code", "<Error><Code>NoSuchBucket</Code>", objectstore.ErrNoSuchBucket},
+		{"other field before code", "<Error><Message>missing</Message><Code>NoSuchBucket</Code></Error>", objectstore.ErrNoSuchBucket},
+		{"empty", "", objectstore.ErrRejected},
+		{"truncated code", "<Error><Code>NoSuchKey", objectstore.ErrRejected},
+		{"nested code", "<Error><Message><Code>NoSuchKey</Code></Message></Error>", objectstore.ErrRejected},
+		{"unexpected root", "<Other><Code>NoSuchKey</Code></Other>", objectstore.ErrRejected},
+		{"code outside limit", "<Error>" + strings.Repeat(" ", 4096) + "<Code>NoSuchKey</Code></Error>", objectstore.ErrRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			c := newClient(t, localPolicy(t), srv.URL)
+			if err := c.Delete(t.Context(), "key"); !errors.Is(err, tc.want) {
+				t.Errorf("Delete = %v, want %v", err, tc.want)
+			}
+			if _, _, err := c.Get(t.Context(), "key", 10); !errors.Is(err, tc.want) {
+				t.Errorf("Get = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

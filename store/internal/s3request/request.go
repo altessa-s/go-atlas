@@ -75,6 +75,11 @@ func BucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
 		return nil, fmt.Errorf("%w: endpoint must be an http or https URL", ErrInvalidRequest)
 	}
 
+	// The signer and the HTTP transport must use the same host.
+	u.Host, err = httpguts.PunycodeHostPort(u.Host)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid endpoint host", ErrInvalidRequest)
+	}
 	u.RawQuery, u.Fragment, u.ForceQuery = "", "", false
 
 	if virtualHosted {

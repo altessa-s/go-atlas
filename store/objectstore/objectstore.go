@@ -171,7 +171,7 @@ func (c *Client) do(ctx context.Context, method, key string, body []byte, conten
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return responseError(resp, bucketCheck || method == http.MethodPut)
+		return responseError(resp, method, bucketCheck)
 	}
 	if receive != nil {
 		return receive(resp)

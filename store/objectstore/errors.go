@@ -53,32 +53,71 @@ func transportError(err error, written bool) error {
 
 const maxErrorBytes = 4 << 10
 
-func responseError(resp *http.Response, bucketNotFound bool) error {
-	var reply struct {
-		XMLName xml.Name `xml:"Error"`
-		Code    string   `xml:"Code"`
-	}
-	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxErrorBytes)).Decode(&reply); err == nil {
-		switch reply.Code {
-		case "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch":
-			return ErrAccessDenied
-		case "NoSuchBucket":
-			return ErrNoSuchBucket
-		case "NoSuchKey", "NotFound":
-			if !bucketNotFound {
-				return ErrNotFound
-			}
-		case "EntityTooLarge":
-			return ErrTooLarge
+// readErrorCode stops as soon as a complete Error/Code is available. The
+// diagnostic fields that follow it can be large or arrive only partially.
+func readErrorCode(body io.Reader) string {
+	dec := xml.NewDecoder(io.LimitReader(body, maxErrorBytes))
+	var root xml.StartElement
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			root = start
+			break
 		}
 	}
-	switch status := resp.StatusCode; {
+	if root.Name.Local != "Error" {
+		return ""
+	}
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		switch t := token.(type) {
+		case xml.EndElement:
+			return ""
+		case xml.StartElement:
+			if t.Name == (xml.Name{Space: root.Name.Space, Local: "Code"}) {
+				var code struct {
+					Text  string    `xml:",chardata"`
+					Child *struct{} `xml:",any"`
+				}
+				if err := dec.DecodeElement(&code, &t); err != nil || code.Child != nil {
+					return ""
+				}
+				return code.Text
+			}
+			if err := dec.Skip(); err != nil {
+				return ""
+			}
+		}
+	}
+}
+
+func responseError(resp *http.Response, method string, bucketCheck bool) error {
+	status := resp.StatusCode
+	if (method == http.MethodPut || method == http.MethodDelete) &&
+		(status == http.StatusBadGateway || status == http.StatusGatewayTimeout) {
+		return ErrUncertain
+	}
+	switch readErrorCode(resp.Body) {
+	case "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch":
+		return ErrAccessDenied
+	case "NoSuchBucket":
+		return ErrNoSuchBucket
+	case "NoSuchKey":
+		if !bucketCheck && method != http.MethodPut {
+			return ErrNotFound
+		}
+	case "EntityTooLarge":
+		return ErrTooLarge
+	}
+	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return ErrAccessDenied
-	case status == http.StatusNotFound && bucketNotFound:
-		return ErrNoSuchBucket
-	case status == http.StatusNotFound:
-		return ErrNotFound
 	case status == http.StatusRequestEntityTooLarge:
 		return ErrTooLarge
 	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:

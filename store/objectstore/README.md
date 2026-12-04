@@ -20,7 +20,8 @@ Configure the endpoint, bucket, signing region, and static access keys with opti
 Addressing defaults to virtual-hosted style. Use `WithPathStyle()` for endpoints such as local MinIO. Requests default to a ten-second timeout.
 Use literal UTF-8 keys up to 1024 bytes. Empty segments and segments consisting of a single or double dot are rejected.
 
-Match errors with `errors.Is`. A mutation whose request was sent but whose reply was lost returns `ErrUncertain`.
+Match errors with `errors.Is`. A mutation returns `ErrUncertain` if the reply is lost after sending the request or a gateway returns
+HTTP 502 or 504. An HTTP 404 with no recognized S3 error code returns `ErrRejected`.
 
 ## MinIO test
 
