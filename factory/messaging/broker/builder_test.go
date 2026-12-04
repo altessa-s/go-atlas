@@ -204,15 +204,24 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 	t.Parallel()
 	cfg := outboxConfig()
 	cfg.Outbox.Storage.SQL.KeyOrder = true
-	db, fake := testhelpers.NewFakeSQL(t, nil)
+	db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+		if strings.HasPrefix(query, "SELECT EXISTS (") {
+			return testhelpers.FakeSQLReply{Columns: []string{"exists"}, Rows: [][]driver.Value{{true}}}
+		}
+		return testhelpers.FakeSQLReply{}
+	})
 	ob, err := factory.New(cfg).UseSQLDB(db).CreateOutbox(t.Context(), stubPublisher{})
 	require.NoError(t, err)
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
 	calls := fake.Calls()
-	require.Len(t, calls, 3, "the JIT setting and one read per ready status")
+	require.Len(t, calls, 4, "the JIT setting, index validation, and one read per ready status")
 	require.Equal(t, "SET LOCAL jit = off", calls[0].Query)
-	require.Contains(t, calls[1].Query, "NOT EXISTS")
+	require.Contains(t, calls[1].Query, "FROM pg_index")
+	require.Contains(t, calls[2].Query, "NOT EXISTS")
+
+	require.NoError(t, ob.RunDispatchCycle(t.Context()))
+	require.Len(t, fake.Calls()[len(calls):], 3, "a subsequent claim uses the cached validation")
 }
 
 func TestCreateOutbox_SQLDB(t *testing.T) {

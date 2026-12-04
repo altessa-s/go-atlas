@@ -144,6 +144,7 @@ func TestSQLOrderKeyReverseCommit(t *testing.T) {
 		ctx := t.Context()
 		store, err := outboxsql.New(f.sql.db, f.sql.dialect, outboxsql.WithTableName(f.sql.events), outboxsql.WithKeyOrder())
 		require.NoError(t, err)
+		require.NoError(t, store.EnsureSchema(ctx))
 		low := outbox.Event{Id: "low", Key: "created", OrderKey: "order", Status: outbox.StatusPending}
 		high := outbox.Event{Id: "high", Key: "updated", OrderKey: "order", Status: outbox.StatusPending}
 		tx, err := f.sql.db.BeginTx(ctx, nil)
@@ -176,6 +177,7 @@ func TestSQLOrderKeyUncommittedClaim(t *testing.T) {
 		b, ctx := f.sql, t.Context()
 		store, err := outboxsql.New(b.db, b.dialect, outboxsql.WithTableName(b.events), outboxsql.WithKeyOrder())
 		require.NoError(t, err)
+		require.NoError(t, store.EnsureSchema(ctx))
 		producer, err := b.db.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = producer.Rollback() }()
