@@ -193,7 +193,7 @@ func (o *Outbox) dispatchOnce(ctx context.Context) (fetched int, advanced bool, 
 
 	fetchCtx, cancelFetch := corectx.ApplyTimeout(cycleCtx, o.fetchTimeout)
 	events, err := o.store.FetchUnprocessedEvents(fetchCtx, o.eventsBatchSize)
-	timedOut := errors.Is(fetchCtx.Err(), context.DeadlineExceeded)
+	timedOut := errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(fetchCtx), context.DeadlineExceeded)
 	cancelFetch()
 
 	switch {

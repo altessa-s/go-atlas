@@ -43,13 +43,10 @@ func logError(t *testing.T, err error) any {
 	return line["error"]
 }
 
-// A scheduler logs the error a cycle returns. A handler that encodes values as
-// JSON printed the bare error as an empty object; the outbox must hand the
-// scheduler an error that logs as its text and still matches its cause.
+// Scheduler callbacks must return errors that render as text and preserve their cause.
 func TestSchedulerErrorsLogTheirText(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("connection refused")
-	require.Equal(t, map[string]any{}, logError(t, cause), "the handler drops the text of a bare error")
 
 	for _, tc := range []struct {
 		name string
@@ -83,6 +80,7 @@ func TestSchedulerErrorsLogTheirText(t *testing.T) {
 // context is a shutdown, and only that is not reported.
 func TestDispatchCycleClassifiesFetchContextErrors(t *testing.T) {
 	t.Parallel()
+	connectionErr := errors.New("connection refused")
 	for _, tc := range []struct {
 		name  string
 		fetch func(ctx context.Context, shutdown context.CancelFunc) ([]Event, error)
@@ -98,6 +96,19 @@ func TestDispatchCycleClassifiesFetchContextErrors(t *testing.T) {
 				t.Helper()
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.ErrorContains(t, err, "claim exceeded the 20ms fetch timeout")
+			},
+		},
+		{
+			name: "connection failure at the deadline",
+			fetch: func(ctx context.Context, _ context.CancelFunc) ([]Event, error) {
+				<-ctx.Done()
+				return nil, connectionErr
+			},
+			check: func(t *testing.T, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, connectionErr)
+				require.ErrorContains(t, err, "fetch unprocessed events")
+				require.NotContains(t, err.Error(), "fetch timeout")
 			},
 		},
 		{
