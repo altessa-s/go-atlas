@@ -132,8 +132,7 @@ func keepAttribute(n *node, name, value string, root bool, f frame) bool {
 		_, ok := pathMetrics(value)
 		return ok
 	case attrPoints:
-		_, ok := numberList(value)
-		return ok
+		return validPoints(value)
 	case attrTransform, attrGradientTransform:
 		return acceptTransform(value, f.coordinateTransform())
 	case "stroke-dasharray":
@@ -191,12 +190,24 @@ func validColor(value string) bool {
 
 // pathMetrics bounds the explicit commands and the implicit commands formed
 // by repeating a command's arguments. Invalid data still consumes the budget.
+// The first command must be a moveto, and every command must consume a whole
+// number of argument groups. Numbers before the first command, after a
+// closepath, or inside a broken arc are counted too.
 func pathMetrics(value string) (int, bool) {
+	spans := pathCommands.FindAllStringIndex(value, -1)
+	if len(spans) == 0 {
+		count, _ := pathArguments(0, value)
+		return count, false
+	}
 	var command byte
 	start, items, valid := 0, 0, value != ""
-	for _, span := range pathCommands.FindAllStringIndex(value, -1) {
+	for i, span := range spans {
 		count, ok := pathArguments(command, value[start:span[0]])
-		items, valid = items+count, valid && ok
+		items += count
+		valid = valid && ok
+		if i == 0 && value[span[0]] != 'M' && value[span[0]] != 'm' {
+			valid = false
+		}
 		command, start = value[span[0]], span[1]
 	}
 	count, ok := pathArguments(command, value[start:])
@@ -204,22 +215,35 @@ func pathMetrics(value string) (int, bool) {
 }
 
 func pathArguments(command byte, value string) (int, bool) {
-	var arcs int
-	valid := true
 	if command == 'A' || command == 'a' {
-		value, arcs, valid = countArcs(value)
-		if value == "" {
-			return max(1, arcs), valid
+		rest, arcs, bounded := countArcs(value)
+		if rest == "" {
+			if arcs == 0 {
+				return 1, false
+			}
+			return arcs, bounded
 		}
+		// A broken arc still spends the geometry budget on every token.
+		extra := len(numberToken.FindAllStringIndex(rest, -1))
+		if extra == 0 {
+			extra = 1
+		}
+		return arcs + extra, false
 	}
 	start, arguments := 0, 0
+	valid := true
 	for _, span := range numberToken.FindAllStringIndex(value, -1) {
 		_, ok := boundedNumber(value[span[0]:span[1]])
 		valid = valid && ok && strings.Trim(value[start:span[0]], xmlSpace+",") == ""
 		start = span[1]
 		arguments++
 	}
-	return arcs + pathSegments(command, arguments), valid && strings.Trim(value[start:], xmlSpace+",") == ""
+	valid = valid && strings.Trim(value[start:], xmlSpace+",") == ""
+	segments, exact := pathSegments(command, arguments)
+	if command == 0 && strings.Trim(value, xmlSpace) != "" && segments == 0 {
+		return 1, false
+	}
+	return segments, valid && exact
 }
 
 func countArcs(value string) (rest string, count int, valid bool) {
@@ -268,7 +292,7 @@ func scanArc(value string) (rest string, bounded, complete bool) {
 	return value, bounded, true
 }
 
-func pathSegments(command byte, arguments int) int {
+func pathSegments(command byte, arguments int) (int, bool) {
 	var arity int
 	switch command {
 	case 'M', 'm', 'L', 'l', 'T', 't':
@@ -282,11 +306,30 @@ func pathSegments(command byte, arguments int) int {
 	case 'H', 'h', 'V', 'v':
 		arity = 1
 	case 'Z', 'z':
-		return 1
+		if arguments == 0 {
+			return 1, true
+		}
+		return arguments, false
+	case 0:
+		if arguments == 0 {
+			return 0, true
+		}
+		return arguments, false
 	default:
-		return 0
+		if arguments == 0 {
+			return 1, false
+		}
+		return arguments, false
 	}
-	return max(1, (arguments+arity-1)/arity)
+	if arguments == 0 || arguments%arity != 0 {
+		return max(1, (arguments+arity-1)/arity), false
+	}
+	return arguments / arity, true
+}
+
+func validPoints(value string) bool {
+	numbers, ok := numberList(value)
+	return ok && len(numbers) >= dimensions && len(numbers)%dimensions == 0
 }
 
 func validLength(value string) bool {

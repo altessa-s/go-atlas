@@ -121,7 +121,7 @@ func TestCycleGuard(t *testing.T) {
 
 func TestCompactArcArguments(t *testing.T) {
 	t.Parallel()
-	if count, valid := pathMetrics("A1 2 3 010.0000000001 5 1 2 3 014 5"); count != 2 || !valid {
+	if count, valid := pathMetrics("M0 0A1 2 3 010.0000000001 5 1 2 3 014 5"); count != 3 || !valid {
 		t.Fatalf("compact arcs = %d, %v", count, valid)
 	}
 }

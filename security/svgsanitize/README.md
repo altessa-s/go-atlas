@@ -22,7 +22,7 @@ if err != nil {
 | Input and output bytes | 512 KiB by default. Set `Limits.MaxBytes` to change it. |
 | Elements | 5,000. Set `Limits.MaxElements` to a smaller value to tighten it. |
 | XML depth and attribute length | 32 levels and 64 KiB per value. |
-| Geometry | 20,000 path commands and polygon points in aggregate and 256 KiB of `d` and `points` data. |
+| Geometry | 20,000 path commands and polygon points in aggregate and 256 KiB of `d` and `points` data. Path data must start with a moveto. Each command must use a whole number of argument groups, and a closepath takes none. Numbers that break that grammar still count toward the budget. Polygon and polyline points come in pairs. |
 | Definitions | 64 gradients, 32 stops per gradient, and 64 clip paths. |
 
 The root requires a finite, positive-size `viewBox`. A transform list contains at most 16 functions.
