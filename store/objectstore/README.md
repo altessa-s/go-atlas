@@ -19,7 +19,8 @@ and sends requests with the circuit breaker, retries, and redirects disabled.
 
 Configure the endpoint, bucket, signing region, and static access keys with options or the [factory](../../factory/store/objectstore/).
 Addressing defaults to virtual-hosted style. Use `WithPathStyle()` for path-style bucket checks or endpoints such as local MinIO.
-Requests default to a ten-second timeout. Use literal UTF-8 keys up to 1024 bytes, with nonempty segments other than `.` and `..`.
+Requests default to a ten-second timeout. Zero keeps the current timeout, and negative timeouts return `ErrInvalidRequest`.
+Use literal UTF-8 keys up to 1024 bytes, with nonempty segments other than `.` and `..`.
 
 For a saved target, pass the configured policy to `New`. For a draft, pass `policy.ForUntrustedTargets()` to admit only public destinations
 outside its deny rules. When the bucket settings come from each request, construct a client with that request's settings and selected policy.

@@ -127,10 +127,10 @@ func WithSecretKey[T interface{ string | *string }](v T) Option {
 	}
 }
 
-// WithTimeout sets the deadline for a whole operation.
+// WithTimeout sets the deadline for a whole operation. Zero keeps the current timeout.
 func WithTimeout(v time.Duration) Option {
 	return func(o *options) {
-		if v <= 0 {
+		if v == 0 {
 			return
 		}
 		o.timeout = v

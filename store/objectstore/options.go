@@ -27,8 +27,8 @@ type options struct {
 	region string
 	// WithPathStyle selects path-based addressing.
 	pathStyle bool
-	// WithTimeout sets the deadline for a whole operation.
-	timeout time.Duration `optgen:"default=DefaultTimeout"`
+	// WithTimeout sets the deadline for a whole operation. Zero keeps the current timeout.
+	timeout time.Duration `optgen:"default=DefaultTimeout,onfail=skip" optval:"nonpositive" optcheck:"nonzero"`
 }
 
 //go:generate go tool optgen generate --type=uploadOptions --option-type=UploadOption --output=upload_options_gen.go

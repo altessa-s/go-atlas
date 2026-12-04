@@ -5,6 +5,7 @@
 package objectstore
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -50,6 +51,39 @@ func TestSignUnicodeEndpoint(t *testing.T) {
 			}
 			if r.Header.Get("Authorization") != wire.Header.Get("Authorization") {
 				t.Errorf("signature for %q differs from signature for wire host %q", r.Host, wire.Host)
+			}
+		})
+	}
+}
+
+func TestTimeoutOption(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		opts []Option
+		want time.Duration
+	}{
+		{name: "default", want: DefaultTimeout},
+		{name: "zero", opts: []Option{WithTimeout(0)}, want: DefaultTimeout},
+		{name: "zero preserves previous option", opts: []Option{WithTimeout(time.Second), WithTimeout(0)}, want: time.Second},
+		{name: "negative", opts: []Option{WithTimeout(-5 * time.Second)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := []Option{WithEndpoint("https://s3.example.com"), WithBucket("reports"),
+				WithAccessKey("test-access"), WithSecretKey("test-secret"), WithRegion(DefaultRegion)}
+			c, err := New(nil, append(args, tc.opts...)...)
+			if tc.want == 0 {
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("New() error = %v, want ErrInvalidRequest", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.timeout != tc.want {
+				t.Errorf("timeout = %v, want %v", c.timeout, tc.want)
 			}
 		})
 	}

@@ -245,6 +245,7 @@ func TestNewInvalidBucketConfiguration(t *testing.T) {
 	t.Parallel()
 
 	tests := map[string]objectstore.Option{
+		"negative timeout":              objectstore.WithTimeout(-5 * time.Second),
 		"no endpoint":                   nil,
 		"unsupported":                   objectstore.WithEndpoint("ftp://host"),
 		"credentials":                   objectstore.WithEndpoint("http://u:p@host"),
