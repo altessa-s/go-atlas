@@ -7,10 +7,13 @@ package svgsanitize
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -20,6 +23,14 @@ func FuzzSanitize(f *testing.F) {
 	f.Add([]byte(open + `<path d="M0.2-2L5 4" transform="scale(.1) rotate(1,0,0)" opacity="12%"/></svg>`))
 	f.Add([]byte(open + `<script><use href="#x"/></script><rect fill="url(https://example.com)"/></svg>`))
 	f.Add([]byte(`<!DOCTYPE svg>` + open + `<rect/></svg>`))
+	f.Add([]byte(open + `<a href="javascript:alert(1)"><rect width="1" height="1"/></a></svg>`))
+	f.Add([]byte(open + `<animate attributeName="x" to="1"/><set attributeName="href"/><animateTransform attributeName="transform"/><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(open + `<image href="data:image/svg+xml;base64,PHN2Zy8+"/><feImage href="https://evil.example/a"/><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(open + `<filter><feImage/></filter><switch><rect width="1" height="1"/></switch><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(open + `<rect width="1" height="1" transform="` + strings.Repeat("scale(1000000) ", 8) + `"/></svg>`))
+	f.Add([]byte(open + `<path d="M0 0 Z 1 1 1"/><path d="M0 0 A1 2 3 2 1 4 5"/><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g xmlns="http://www.w3.org/1999/xhtml"><rect onclick="alert(1)"/></g><rect width="1" height="1"/></svg>`))
+	f.Add([]byte(open + `<style>@import "http://evil.example/a";</style><rect width="1" height="1"/></svg>`))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		out, _, err := Sanitize(src, Limits{})
 		if err != nil {
@@ -34,81 +45,181 @@ func FuzzSanitize(f *testing.F) {
 
 func checkOutput(t *testing.T, out []byte) {
 	t.Helper()
+	if err := validateOutput(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type outputRef struct{ attr, id string }
+
+type outputLevel struct {
+	name   xml.Name
+	inClip bool
+	ctm    matrix
+}
+
+func validateOutput(out []byte) error {
+	if err := forbiddenMarkup(out); err != nil {
+		return err
+	}
 	decoder := xml.NewDecoder(bytes.NewReader(out))
 	names := map[string]string{}
-	type ref struct{ attr, id string }
-	var refs []ref
+	var refs []outputRef
+	var stack []outputLevel
+	declared := false
 	for {
 		tok, err := decoder.Token()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		start, ok := tok.(xml.StartElement)
-		if !ok {
-			continue
+		switch token := tok.(type) {
+		case xml.ProcInst:
+			if declared || len(stack) != 0 || token.Target != xmlPrefix {
+				return fmt.Errorf("disallowed processing instruction %q", token.Target)
+			}
+			declared = true
+		case xml.StartElement:
+			if !declared {
+				return errors.New("svg element before xml declaration")
+			}
+			level, elementRefs, err := checkStart(token, stack, names)
+			if err != nil {
+				return err
+			}
+			refs = append(refs, elementRefs...)
+			stack = append(stack, level)
+		case xml.EndElement:
+			if len(stack) == 0 || stack[len(stack)-1].name != token.Name {
+				return fmt.Errorf("unbalanced end element %v", token.Name)
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			return fmt.Errorf("disallowed token %T", tok)
 		}
-		tag := start.Name.Local
-		if start.Name.Space != svgNamespace || (!isShape(tag) && !slices.Contains(
-			[]string{"svg", "g", "defs", "linearGradient", "radialGradient", "stop", "clipPath"}, tag)) {
-			t.Fatalf("element %v", start.Name)
-		}
-		for _, a := range start.Attr {
-			name, value := a.Name.Local, a.Value
-			if tag == "svg" && a.Name == (xml.Name{Local: "xmlns"}) && value == svgNamespace {
-				continue
-			}
-			if a.Name.Space != "" || !slices.Contains(attributeOrder[:], name) ||
-				!keepAttribute(&node{name: tag}, name, value, tag == "svg", frame{}) {
-				t.Fatalf("attribute %v=%q", a.Name, value)
-			}
-			if name == "id" {
-				if _, found := names[value]; found {
-					t.Fatalf("repeated ID %q", value)
-				}
-				names[value] = tag
-				continue
-			}
-			if id := reference(value); id != "" {
-				refs = append(refs, ref{name, id})
-				continue
-			}
-			checkNumbers(t, name, value)
-		}
+	}
+	if !declared || len(stack) != 0 {
+		return errors.New("unbalanced svg document")
 	}
 	for _, r := range refs {
 		tag := names[r.id]
-		if (r.attr == "clip-path" && tag != "clipPath") || (r.attr != "clip-path" && tag != "linearGradient" && tag != "radialGradient") {
-			t.Fatalf("invalid reference %s to %q (%s)", r.attr, r.id, tag)
+		if (r.attr == attrClipPath && tag != tagClipPath) || (r.attr != attrClipPath && !isGradient(tag)) {
+			return fmt.Errorf("invalid reference %s to %q (%s)", r.attr, r.id, tag)
 		}
 	}
+	return nil
 }
 
-func checkNumbers(t *testing.T, name, value string) {
-	t.Helper()
+func checkStart(start xml.StartElement, stack []outputLevel, names map[string]string) (outputLevel, []outputRef, error) {
+	tag := start.Name.Local
+	if start.Name.Space != svgNamespace || (!isShape(tag) && !slices.Contains(
+		[]string{"svg", "g", "defs", "linearGradient", "radialGradient", "stop", tagClipPath}, tag)) {
+		return outputLevel{}, nil, fmt.Errorf("element %v", start.Name)
+	}
+	parent := outputLevel{ctm: identityMatrix()}
+	if len(stack) > 0 {
+		parent = stack[len(stack)-1]
+	}
+	inClip := parent.inClip || tag == tagClipPath
+	local, hasLocal, err := elementTransform(start.Attr, parent.ctm)
+	if err != nil {
+		return outputLevel{}, nil, err
+	}
+	element := frame{inClip: inClip, ctm: parent.ctm, hasCTM: true}
+	var refs []outputRef
+	for _, a := range start.Attr {
+		name, value := a.Name.Local, a.Value
+		if tag == "svg" && a.Name == (xml.Name{Local: "xmlns"}) && value == svgNamespace {
+			continue
+		}
+		attrFrame := element
+		if name == attrGradientTransform && hasLocal {
+			attrFrame.ctm = parent.ctm.mul(local)
+		}
+		if err := checkAttribute(&node{name: tag}, name, value, tag == "svg", attrFrame, a); err != nil {
+			return outputLevel{}, nil, err
+		}
+		if name == "id" {
+			if _, found := names[value]; found {
+				return outputLevel{}, nil, fmt.Errorf("repeated ID %q", value)
+			}
+			names[value] = tag
+			continue
+		}
+		if id := reference(value); id != "" {
+			refs = append(refs, outputRef{name, id})
+			continue
+		}
+		if err := numberError(name, value); err != nil {
+			return outputLevel{}, nil, err
+		}
+	}
+	level := outputLevel{name: start.Name, inClip: inClip, ctm: parent.ctm}
+	if hasLocal {
+		level.ctm = parent.ctm.mul(local)
+	}
+	return level, refs, nil
+}
+
+func elementTransform(attrs []xml.Attr, parent matrix) (matrix, bool, error) {
+	for _, a := range attrs {
+		if a.Name.Space != "" || a.Name.Local != attrTransform {
+			continue
+		}
+		local, ok := parseTransform(a.Value)
+		if !ok || !parent.mul(local).bounded() {
+			return matrix{}, false, fmt.Errorf("transform %q", a.Value)
+		}
+		return local, true, nil
+	}
+	return matrix{}, false, nil
+}
+
+func checkAttribute(n *node, name, value string, root bool, f frame, a xml.Attr) error {
+	if a.Name.Space != "" || !slices.Contains(attributeOrder[:], name) || !keepAttribute(n, name, value, root, f) {
+		return fmt.Errorf("attribute %v=%q", a.Name, value)
+	}
+	return nil
+}
+
+func forbiddenMarkup(out []byte) error {
+	lower := bytes.ToLower(out)
+	stripped := bytes.ReplaceAll(lower, []byte(strings.ToLower(svgNamespace)), nil)
+	for _, token := range [][]byte{
+		[]byte("javascript:"), []byte("data:"), []byte("http"), []byte("href"), []byte("style"), []byte(" on"),
+	} {
+		if bytes.Contains(stripped, token) {
+			return fmt.Errorf("forbidden markup %q", token)
+		}
+	}
+	return nil
+}
+
+func numberError(name, value string) error {
 	switch name {
 	case "d":
 		// Arc flags can adjoin a coordinate. Use the path scanner to
 		// separate those fields before checking each number.
 		if _, ok := pathMetrics(value); !ok {
-			t.Fatalf("invalid path %q", value)
+			return fmt.Errorf("invalid path %q", value)
 		}
-		return
+		return nil
 	case "preserveAspectRatio":
-		return
-	case "fill", "stroke", "stop-color":
+		return nil
+	case attrFill, attrStroke, "stop-color":
 		if colorPattern.MatchString(value) {
-			return
+			return nil
 		}
 	}
 	for _, token := range numberToken.FindAllString(value, -1) {
 		n, err := strconv.ParseFloat(token, 64)
-		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || math.Abs(n) > 1_000_000 || len(token) > 12 {
-			t.Fatalf("invalid number %q in %s=%q", token, name, value)
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || math.Abs(n) > maxNumberValue || len(token) > maxNumberChars {
+			return fmt.Errorf("invalid number %q in %s=%q", token, name, value)
 		}
 	}
+	return nil
 }
 
 func TestCycleGuard(t *testing.T) {
