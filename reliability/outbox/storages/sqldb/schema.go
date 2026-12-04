@@ -52,7 +52,7 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 			return coreerrs.WrapOperationWithContext(err, "create outbox schema", "table "+s.table)
 		}
 		if s.keyOrder {
-			return s.checkPredecessorPlan(ctx)
+			return s.checkPredecessorPlan(ctx, false)
 		}
 		return nil
 	}

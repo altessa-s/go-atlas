@@ -42,15 +42,22 @@ that `FOR UPDATE SKIP LOCKED` subsequently skips. The number of rows examined ca
 
 After applying DDL, `EnsureSchema` asks PostgreSQL to explain the production pending-claim statement with a representative batch size.
 The first ordered claim runs the same check for migration-managed schemas. The check uses the store's pool and a read-only transaction with
-local settings that discourage sequential, bitmap, and TID scans and sorts. The JSON plan walk examines the nearest-predecessor subplan.
-It returns a configuration error with repair SQL when that subplan still needs one of those scans on the outbox or a sort. PostgreSQL can
-use the ordinary status index to filter rows and then sort, so the sort matters even when the probe contains an index scan. The check
-guarantees that the planner can use an index to serve the ordered probe under these settings.
+local settings that discourage sequential, bitmap, and TID scans and sorts. The JSON plan walk identifies the limited nearest-predecessor
+subplan by the alias assigned in the claim SQL. The outbox scan must use the prefix equality followed by the sequence bound in its index
+condition and produce rows in probe order. A sequence-first index can return rows in sequence order while scanning earlier rows across
+all prefixes. A prefix applied as a filter or as an index condition after the sequence bound is insufficient and returns a configuration
+error with repair SQL.
 
 Both entry points cache success per store. PostgreSQL ignores invalid indexes left by failed concurrent builds. Rebuild an invalid index or
 create a usable index, then retry. Restart dispatchers to check subsequent index changes. The pool retries a driver-confirmed pre-send
 connection loss with a fresh read-only transaction. Other failures to obtain or decode the plan are returned by `EnsureSchema`. Claims
-reserve part of their deadline for dispatch, log a check failure once per store, and proceed. The next claim retries the check.
+reserve part of their deadline for dispatch, log a check failure once per store, and proceed. Claim-time retries are spaced at least one
+minute apart after these failures.
+
+Correlated row-level security subqueries folded into the same plan are a known limit of this check. If the walk cannot isolate one
+nearest-predecessor subplan, schema setup and claims proceed with one inconclusive-verification warning per store. This keeps valid
+deployments running while making the lack of verification visible. When the walk identifies the probe and its access path is unsuitable,
+schema setup and claims still return the configuration error.
 
 A claim still walks the queued events in `(created_at, seq)` order until it has a batch of heads. A backlog spread over a few keys holds few heads,
 so each claim walks most of it. A single claim over 6,000 events on three keys takes about 20 ms, as before. With eight dispatchers the subplans

@@ -65,7 +65,9 @@ type Store struct {
 	keyOrder           bool
 	probeCheck         chan struct{}
 	probeReady         atomic.Bool
+	probeRetryAt       atomic.Pointer[time.Time]
 	probeErrorLogged   atomic.Bool
+	probeUnknownLogged atomic.Bool
 }
 
 var (
@@ -79,6 +81,7 @@ type statements struct {
 	confirmHeads                                                                     string
 	fetchPending, fetchFailed, unlock, stuck, deleteProcessed, update, expire, stats string
 	release                                                                          string
+	predecessorAlias                                                                 string
 }
 
 // New creates a Store over db for the given dialect. It performs no I/O; call
@@ -148,7 +151,7 @@ func (s *Store) buildStatements() statements {
 	// (status, created_at, seq) returns rows already in ORDER BY order, so each
 	// stops at its LIMIT. A single statement over both statuses has to sort
 	// the whole backlog first — and on MySQL locks every row it sorted.
-	var confirmHeads string
+	var confirmHeads, predecessorAlias string
 	from := t
 	unexpired := " AND (expires_at IS NULL OR expires_at > " + now + ")"
 	ready := unexpired
@@ -156,7 +159,8 @@ func (s *Store) buildStatements() statements {
 		from += " AS candidate"
 		heads, confirm := mysqlHeadGuards(t)
 		if d.name == DialectPostgres {
-			heads, confirm = postgresHeadGuards(t)
+			predecessorAlias = "earlier"
+			heads, confirm = postgresHeadGuards(t, predecessorAlias)
 		}
 		ready += heads
 		confirmHeads = "SELECT candidate.id FROM " + from + " WHERE candidate.id IN (%s)" + confirm
@@ -181,9 +185,10 @@ func (s *Store) buildStatements() statements {
 	limit := " LIMIT " + strconv.Itoa(deleteChunk)
 
 	st := statements{
-		confirmHeads: confirmHeads,
-		fetchPending: fetch(""),
-		fetchFailed:  fetch(" AND (next_attempt_at IS NULL OR next_attempt_at <= " + now + ")"),
+		confirmHeads:     confirmHeads,
+		predecessorAlias: predecessorAlias,
+		fetchPending:     fetch(""),
+		fetchFailed:      fetch(" AND (next_attempt_at IS NULL OR next_attempt_at <= " + now + ")"),
 		// The locking subselect takes the row locks in primary-key order, the
 		// order UpdateEvents takes them in, so the two cannot deadlock.
 		unlock: d.bind("UPDATE " + t + unlockSet +
@@ -249,17 +254,17 @@ func mysqlHeadGuards(t string) (heads, confirm string) {
 // same prefix. A CASE fixes the probe order: the successor probe reads the rest
 // of the matching prefix for candidates that pass the predecessor checks,
 // including heads that may later be skipped because their rows are locked.
-func postgresHeadGuards(t string) (heads, confirm string) {
+func postgresHeadGuards(t, predecessorAlias string) (heads, confirm string) {
 	const (
 		candidateKey = "COALESCE(candidate.order_key, candidate.topic)"
-		earlierKey   = "COALESCE(earlier.order_key, earlier.topic)"
 		laterKey     = "COALESCE(later.order_key, later.topic)"
 	)
+	earlierKey := "COALESCE(" + predecessorAlias + ".order_key, " + predecessorAlias + ".topic)"
 	prefix := func(key string) string { return "substr(" + key + ", 1, 255)" }
-	earlier := " FROM " + t + " AS earlier WHERE " + prefix(earlierKey) + " = " + prefix(candidateKey) +
-		" AND earlier.status IN " + undeliveredStatuses + " AND earlier.seq < candidate.seq"
+	earlier := " FROM " + t + " AS " + predecessorAlias + " WHERE " + prefix(earlierKey) + " = " + prefix(candidateKey) +
+		" AND " + predecessorAlias + ".status IN " + undeliveredStatuses + " AND " + predecessorAlias + ".seq < candidate.seq"
 	nearest := "(SELECT " + earlierKey + " = " + candidateKey + earlier +
-		" ORDER BY " + prefix(earlierKey) + " DESC, earlier.seq DESC LIMIT 1)"
+		" ORDER BY " + prefix(earlierKey) + " DESC, " + predecessorAlias + ".seq DESC LIMIT 1)"
 	sameKeyEarlier := "NOT EXISTS (SELECT 1" + earlier + " AND " + earlierKey + " = " + candidateKey + ")"
 	successorsClear := func(blocking string) string {
 		return "NOT EXISTS (SELECT 1 FROM " + t + " AS later WHERE " + prefix(laterKey) + " = " + prefix(candidateKey) +
