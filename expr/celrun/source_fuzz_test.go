@@ -5,6 +5,7 @@
 package celrun_test
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -12,8 +13,10 @@ import (
 	"github.com/altessa-s/go-atlas/expr/celrun"
 )
 
+const oversizedRegexSource = `''.matches('` + largeRegexSeed + `')`
+
 func FuzzCheckSpans(f *testing.F) {
-	for _, expression := range []string{`'Ж😀' == missing`, `true 😀`, "true &&\n", `['😀'].exists(s, s == 'Ж')`, ""} {
+	for _, expression := range []string{`'Ж😀' == missing`, `true 😀`, "true &&\n", strings.Repeat("x", 900), oversizedRegexSource, `['😀'].exists(s, s == 'Ж')`, ""} {
 		f.Add(expression)
 	}
 	runner := newRunner(f)
@@ -25,6 +28,9 @@ func FuzzCheckSpans(f *testing.F) {
 		checked, err := runner.Check(nil, expression, limits)
 		if err != nil || (checked.Program == nil) != (len(checked.Issues) != 0) {
 			t.Fatalf("Check = %+v, %v; want a program or issues", checked, err)
+		}
+		if expression == oversizedRegexSource && (checked.Program != nil || len(checked.Issues) != 1) {
+			t.Fatal("oversized regex must yield one diagnostic")
 		}
 		locations := map[int][2]int{0: {1, 1}}
 		offset, line, column := 0, 1, 1
@@ -40,6 +46,9 @@ func FuzzCheckSpans(f *testing.F) {
 		}
 		for _, issue := range checked.Issues {
 			assertSpan(t, locations, issue.Span)
+			if len(issue.Message) > 512 || !utf8.ValidString(issue.Message) {
+				t.Errorf("diagnostic has %d bytes; want bounded UTF-8", len(issue.Message))
+			}
 		}
 		for _, literal := range checked.Literals {
 			assertSpan(t, locations, literal.Span)
