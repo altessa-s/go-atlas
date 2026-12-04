@@ -233,6 +233,7 @@ func TestPostgresProbePlanSessionSettings(t *testing.T) {
 	for name, setting := range map[string]string{
 		"quoted identifiers": "SET quote_all_identifiers = on",
 		"search path":        "SET search_path = pg_catalog",
+		"tid scan disabled":  "SET enable_tidscan = off",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -247,20 +248,31 @@ func TestPostgresProbePlanSessionSettings(t *testing.T) {
 			db.SetMaxOpenConns(1)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 
+			type sessionSettings struct {
+				pid                                int
+				seqscan, bitmapscan, tidscan, sort string
+			}
+			readSettings := func() sessionSettings {
+				t.Helper()
+				var s sessionSettings
+				require.NoError(t, db.QueryRowContext(t.Context(), `SELECT pg_backend_pid(),
+					current_setting('enable_seqscan'), current_setting('enable_bitmapscan'),
+					current_setting('enable_tidscan'), current_setting('enable_sort')`).
+					Scan(&s.pid, &s.seqscan, &s.bitmapscan, &s.tidscan, &s.sort))
+				return s
+			}
+			before := readSettings()
 			var logs bytes.Buffer
 			opts := outboxsql.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))
 			table := "public." + b.events
 			creator := newOrderedPostgresStore(t, db, table, opts)
 			require.NoError(t, creator.EnsureSchema(t.Context()))
+			require.Equal(t, before, readSettings())
 			// A fresh store exercises claim-time validation independently of DDL.
 			dispatcher := newOrderedPostgresStore(t, db, table, opts)
 			roundTripOrderedClaim(t, dispatcher)
 			require.Empty(t, logs.String())
-			for _, name := range []string{"enable_seqscan", "enable_bitmapscan", "enable_tidscan", "enable_sort"} {
-				var value string
-				require.NoError(t, db.QueryRowContext(t.Context(), "SELECT current_setting($1)", name).Scan(&value))
-				require.Equal(t, "on", value, "%s leaked to the pooled connection", name)
-			}
+			require.Equal(t, before, readSettings())
 		})
 	}
 }
