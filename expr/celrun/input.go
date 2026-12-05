@@ -6,22 +6,54 @@ package celrun
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"math"
 	"reflect"
+	"time"
 
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 const maxValueDepth = 64
+
+// Input admission is a closed world: only the kinds listed in checkInput are
+// accepted, everything else is rejected by default. cel-go adapts a native value
+// lazily and re-adapts it on every access, so a kind with work proportional to
+// its size (json.RawMessage, Any, dynamic messages, large byte arrays), a kind
+// whose size the preflight cannot see (struct fields, protobuf and protoreflect
+// values), or a CEL value hidden inside a native container (its size would be
+// cached as one) must never reach evaluation. Add a kind only together with its
+// size accounting.
+const (
+	// topLevelDepth is the preflight depth of a value bound directly to a
+	// top-level variable: the activation map (0), its entry (1), the concrete
+	// value behind the interface (2).
+	topLevelDepth = 2
+	// maxByteArray is the largest fixed byte array that is accepted; copying it
+	// per access is negligible.
+	maxByteArray = 256
+	// lazyWalkLimit bounds, in nodes, the one-time walk that admitLazy makes over
+	// a lazily resolved value. The application's callback is trusted with the size
+	// of what it returns, but the walk itself must not be unbounded work.
+	lazyWalkLimit = 1 << 20
+)
+
+var (
+	timeType       = reflect.TypeFor[time.Time]()
+	refValType     = reflect.TypeFor[ref.Val]()
+	rawMessageType = reflect.TypeFor[json.RawMessage]()
+	jsonNumberType = reflect.TypeFor[json.Number]()
+)
 
 type valueBudget struct {
 	ctx       context.Context
 	remaining uint64
 	sizes     *evalSizes
-	// expensive is set when checkInput met a value that cel-go adapts at a cost
-	// proportional to its size on every access (see boundary.go).
-	expensive bool
+	// nodesOnly makes a string or byte leaf cost one unit instead of its length:
+	// the walk of a lazily resolved value counts nodes, because reading a leaf
+	// header is O(1).
+	nodesOnly bool
 }
 
 func (b *valueBudget) charge(n int) error {
@@ -35,30 +67,103 @@ func (b *valueBudget) charge(n int) error {
 	return nil
 }
 
+// chargeBytes charges a string or byte leaf by its length (by one unit when only
+// nodes are counted).
+func (b *valueBudget) chargeBytes(n int) error {
+	if b.nodesOnly {
+		return b.charge(1)
+	}
+	return b.charge(n)
+}
+
+func unsupported(t reflect.Type) error {
+	return fmt.Errorf("%w: %s", ErrUnsupportedInput, t)
+}
+
+// supportedType reports whether values of static type t can be accepted. It is
+// decided from the type alone, before any element is read, so a rejected
+// container is never iterated or copied.
+func supportedType(t reflect.Type, depth int) bool {
+	if depth > maxValueDepth {
+		return false
+	}
+	if t == timeType {
+		return true
+	}
+	if t == jsonNumberType {
+		return false // cel-go cannot adapt it: every use would be an error.
+	}
+	if t.Implements(refValType) {
+		return false // A CEL value inside a native container would be sized as one.
+	}
+	switch t.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	case reflect.Interface:
+		return true // Checked per value.
+	case reflect.Pointer:
+		return supportedType(t.Elem(), depth+1)
+	case reflect.Slice:
+		return t != rawMessageType && supportedType(t.Elem(), depth+1)
+	case reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return t.Len() <= maxByteArray
+		}
+		return supportedType(t.Elem(), depth+1)
+	case reflect.Map:
+		return supportedKey(t.Key()) && supportedType(t.Elem(), depth+1)
+	default:
+		return false
+	}
+}
+
+// supportedKey reports the key kinds CEL maps accept.
+func supportedKey(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Bool, reflect.String,
+		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	default:
+		return false
+	}
+}
+
+// checkInput charges the size of v to the budget and rejects every kind that is
+// not accepted. Supported: nil, bool, integers, floats, strings, time.Time,
+// time.Duration, byte slices and small byte arrays, slices, arrays and maps of
+// supported values, and pointers and interfaces to them. At the top level only,
+// a CEL value (ref.Val) and a lazy func() value are also accepted.
 func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	if depth > maxValueDepth {
 		return 0, &BudgetExceededError{}
 	}
-	if !v.IsValid() || ((v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && v.IsNil()) {
+	if !v.IsValid() {
 		return 1, nil
 	}
-	if v.Kind() == reflect.Interface {
-		return b.checkInput(v.Elem(), depth+1)
-	}
-	if expensiveToAdapt(v.Type()) {
-		if depth > topLevelDepth {
-			return 0, &BudgetExceededError{} // Nested: the container would re-adapt it on every access.
+	t := v.Type()
+	if depth <= topLevelDepth {
+		if t.Implements(refValType) {
+			return 1, nil // Trusted CEL value; its size is accounted when it is scanned.
 		}
-		b.expensive = true
+		if t.Kind() == reflect.Func && isLazyFunc(t) {
+			return 1, nil // Admitted when it is resolved (evalActivation.admitLazy).
+		}
 	}
-	if sz, handled, err := b.checkInputProto(v, depth); handled {
-		return sz, err
+	if !supportedType(t, depth) {
+		return 0, unsupported(t)
 	}
 	switch v.Kind() {
-	case reflect.Pointer:
+	case reflect.Interface, reflect.Pointer:
+		if v.IsNil() {
+			return 1, nil
+		}
 		return b.checkInput(v.Elem(), depth+1)
 	case reflect.String:
-		if err := b.charge(v.Len()); err != nil {
+		if err := b.chargeBytes(v.Len()); err != nil {
 			return 0, err
 		}
 		return max(1, uint64(v.Len())), nil
@@ -67,39 +172,29 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	case reflect.Map:
 		return b.checkInputMap(v, depth)
 	default:
-		// Remaining values are scalars or trusted application adapters.
-		return 1, nil
+		return 1, nil // Bool, numbers, time.Time.
 	}
 }
 
-func (b *valueBudget) checkInputProto(v reflect.Value, depth int) (uint64, bool, error) {
-	if !v.CanInterface() {
-		return 0, false, nil
+// isLazyFunc reports the two lazy variable shapes the activation resolves:
+// func() any and func() ref.Val.
+func isLazyFunc(t reflect.Type) bool {
+	if t.NumIn() != 0 || t.NumOut() != 1 {
+		return false
 	}
-	switch value := v.Interface().(type) {
-	case proto.Message:
-		sz, err := b.checkProto(value.ProtoReflect(), depth)
-		if err == nil && b.sizes != nil && v.Kind() == reflect.Pointer {
-			b.sizes.recordPtr(value, sz)
-		}
-		return sz, true, err
-	case protoreflect.Message, protoreflect.List, protoreflect.Map:
-		sz, err := b.checkProtoValue(value, depth)
-		return sz, true, err
-	case protoreflect.Value:
-		sz, err := b.checkProtoValue(value.Interface(), depth)
-		return sz, true, err
-	default:
-		return 0, false, nil
-	}
+	out := t.Out(0)
+	return out.Kind() == reflect.Interface && (out.NumMethod() == 0 || out == refValType)
 }
 
 func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error) {
+	if v.Type().Elem().Kind() == reflect.Uint8 {
+		if err := b.chargeBytes(v.Len()); err != nil {
+			return 0, err
+		}
+		return max(1, uint64(v.Len())), nil // Byte slices and arrays are bounded by their byte length.
+	}
 	if err := b.charge(v.Len()); err != nil {
 		return 0, err
-	}
-	if v.Type().Elem().Kind() == reflect.Uint8 {
-		return max(1, uint64(v.Len())), nil // Byte slices/arrays are bounded by their byte length.
 	}
 	if isFixedScalarKind(v.Type().Elem().Kind()) {
 		return safeAddUint64(1, uint64(v.Len())), nil // Each scalar is covered by the collection charge.
@@ -138,105 +233,6 @@ func (b *valueBudget) checkInputMap(v reflect.Value, depth int) (uint64, error) 
 		b.sizes.recordNativeMap(v, total)
 	}
 	return total, nil
-}
-
-func (b *valueBudget) checkProto(m protoreflect.Message, depth int) (uint64, error) {
-	if depth > maxValueDepth {
-		return 0, &BudgetExceededError{}
-	}
-	if !m.IsValid() {
-		return 1, nil
-	}
-	if anyEnvelopesAny(m) {
-		return 0, &BudgetExceededError{}
-	}
-	unknown := len(m.GetUnknown())
-	if err := b.charge(unknown); err != nil {
-		return 0, err
-	}
-	total := safeAddUint64(1, uint64(unknown))
-	var err error
-	m.Range(func(_ protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-		err = b.charge(1)
-		if err != nil {
-			return false
-		}
-		var fieldSize uint64
-		fieldSize, err = b.checkProtoValue(v.Interface(), depth+1)
-		if err == nil {
-			total = safeAddUint64(total, fieldSize)
-		}
-		return err == nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	if b.sizes != nil {
-		b.sizes.recordPtr(m.Interface(), total)
-	}
-	return total, nil
-}
-
-func (b *valueBudget) checkProtoValue(value any, depth int) (uint64, error) {
-	if depth > maxValueDepth {
-		return 0, &BudgetExceededError{}
-	}
-	switch v := value.(type) {
-	case protoreflect.Message:
-		return b.checkProto(v, depth)
-	case protoreflect.List:
-		if err := b.charge(v.Len()); err != nil {
-			return 0, err
-		}
-		total := uint64(1)
-		for i := range v.Len() {
-			elemSize, err := b.checkProtoValue(v.Get(i).Interface(), depth+1)
-			if err != nil {
-				return 0, err
-			}
-			total = safeAddUint64(total, elemSize)
-		}
-		if b.sizes != nil {
-			b.sizes.recordPtr(v, total)
-		}
-		return total, nil
-	case protoreflect.Map:
-		if err := b.charge(v.Len()); err != nil {
-			return 0, err
-		}
-		total := uint64(1)
-		var err error
-		v.Range(func(k protoreflect.MapKey, item protoreflect.Value) bool {
-			var keySize, valSize uint64
-			keySize, err = b.checkProtoValue(k.Interface(), depth+1)
-			if err == nil {
-				valSize, err = b.checkProtoValue(item.Interface(), depth+1)
-			}
-			if err == nil {
-				total = safeAddUint64(total, safeAddUint64(keySize, valSize))
-			}
-			return err == nil
-		})
-		if err != nil {
-			return 0, err
-		}
-		if b.sizes != nil {
-			b.sizes.recordPtr(v, total)
-		}
-		return total, nil
-	case string:
-		if err := b.charge(len(v)); err != nil {
-			return 0, err
-		}
-		return max(1, uint64(len(v))), nil
-	case []byte:
-		if err := b.charge(len(v)); err != nil {
-			return 0, err
-		}
-		return max(1, uint64(len(v))), nil
-	default:
-		return 1, b.charge(0)
-	}
 }
 
 func isFixedScalarKind(k reflect.Kind) bool {

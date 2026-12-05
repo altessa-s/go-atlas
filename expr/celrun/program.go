@@ -22,6 +22,15 @@ import (
 // ErrBudgetExceeded identifies a resource limit overrun or context interruption.
 var ErrBudgetExceeded = errors.New("CEL evaluation budget exceeded")
 
+// ErrUnsupportedInput reports a variable value whose kind celrun does not accept.
+// Accepted: nil, bool, integers, floats, strings, time.Time, time.Duration, byte
+// slices and byte arrays up to 256 bytes, slices, arrays and maps (string, integer
+// or bool keys) of accepted values, pointers and interfaces to them, and, as a
+// top-level variable only, a CEL value or a lazy func() any / func() ref.Val.
+// Structs, protobuf and protoreflect values, json.RawMessage and a CEL value
+// nested in a container are rejected.
+var ErrUnsupportedInput = errors.New("CEL input kind is not supported")
+
 // BudgetExceededError reports a resource limit overrun or a context interruption.
 // An interruption also wraps context.Canceled or context.DeadlineExceeded.
 type BudgetExceededError struct{ cause error }
@@ -43,7 +52,6 @@ func (e *BudgetExceededError) Unwrap() error { return e.cause }
 // Program is a checked CEL program. It is safe for concurrent evaluations.
 type Program struct {
 	program    cel.Program
-	adapter    types.Adapter
 	costLimit  uint64
 	inputLimit uint64
 }
@@ -60,21 +68,20 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
-	act := &evalActivation{vars: values, ctx: ctx, inputLimit: p.inputLimit}
+	act := &evalActivation{vars: values, ctx: ctx}
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
 	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
 		return nil, err
-	}
-	if input.expensive {
-		// The preflight proved the size of every top-level expensive-to-adapt value is
-		// within the input limit. Adapt them once; nothing is adapted again during
-		// evaluation (boundary.go).
-		act.vars = adaptTopLevel(p.adapter, values)
 	}
 
 	result, details, err := p.program.ContextEval(ctx, act)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, &BudgetExceededError{cause: ctxErr}
+	}
+	// A lazy value that failed admission is an error of the whole evaluation even
+	// if the expression absorbed it (for example `x || y`).
+	if act.admitErr != nil {
+		return nil, act.admitErr
 	}
 	if err != nil {
 		if canceled, ok := errors.AsType[interpreter.EvalCancelledError](err); ok && canceled.Cause == interpreter.CostLimitExceeded {

@@ -21,8 +21,6 @@ import (
 	"github.com/altessa-s/go-atlas/expr/celrun"
 
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/emptypb"
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 func FuzzEvalBounds(f *testing.F) {
@@ -119,21 +117,15 @@ func FuzzEvalBounds(f *testing.F) {
 		celrun.Variable{Name: "s", Type: "string"}).Program
 	strId := check(f, newRunner(f, celrun.WithCostLimit(100)), `string(s)`,
 		celrun.Variable{Name: "s", Type: "string"}).Program
-	protoEq := check(f, newRunner(f, celrun.WithCostLimit(100)), `e1 == e2`,
-		celrun.Variable{Name: "e1", Type: "dyn"}, celrun.Variable{Name: "e2", Type: "dyn"}).Program
 	tzCheck := check(f, newRunner(f, celrun.WithCostLimit(100)), `ts.getFullYear(tz) >= 0`,
 		celrun.Variable{Name: "ts", Type: "timestamp"}, celrun.Variable{Name: "tz", Type: "string"}).Program
 	dotIdx := check(f, newRunner(f, celrun.WithCostLimit(100)), `[1].all(m, .m[s + s] == 1 || true)`,
 		celrun.Variable{Name: "m", Type: "map"}, celrun.Variable{Name: "s", Type: "string"}).Program
 	logicTight := check(f, newRunner(f, celrun.WithCostLimit(1)), `true && true && true`).Program
 	condTight := check(f, newRunner(f, celrun.WithCostLimit(1)), `true ? (true ? true : false) : false`).Program
-	protoConcatEq := check(f, newRunner(f, celrun.WithCostLimit(100)), `p == (xs + ys)`,
-		celrun.Variable{Name: "p", Type: "dyn"}, celrun.Variable{Name: "xs", Type: "list<int>"}, celrun.Variable{Name: "ys", Type: "list<int>"}).Program
 	boolConv := check(f, newRunner(f, celrun.WithCostLimit(100)), `bool(s)`,
 		celrun.Variable{Name: "s", Type: "string"}).Program
 	adaptSize := check(f, newRunner(f, celrun.WithInputLimit(100)), `size(x)`,
-		celrun.Variable{Name: "x", Type: "dyn"}).Program
-	adaptNum := check(f, newRunner(f, celrun.WithInputLimit(100)), `x == 0`,
 		celrun.Variable{Name: "x", Type: "dyn"}).Program
 
 	largeNestedMap := map[string]any{"a": make([]any, 50_000)}
@@ -318,26 +310,6 @@ func FuzzEvalBounds(f *testing.F) {
 			t.Fatalf("strId(%d) = %v, %v; want %d-byte string", count, got, err, len(text))
 		}
 
-		// Protobuf equality must charge deepSize(proto) before pb.Equal.
-		msgA := &emptypb.Empty{}
-		msgB := &emptypb.Empty{}
-		if count > 0 {
-			rawUnknown := append([]byte{0x0a, byte(count)}, bytes.Repeat([]byte{'a'}, int(count))...)
-			if count >= 128 {
-				rawUnknown = append([]byte{0x0a, byte(count&0x7f) | 0x80, byte(count >> 7)}, bytes.Repeat([]byte{'a'}, int(count))...)
-			}
-			msgA.ProtoReflect().SetUnknown(rawUnknown)
-			msgB.ProtoReflect().SetUnknown(slicesCloneBytes(rawUnknown))
-		}
-		got, err = protoEq.Eval(t.Context(), map[string]any{"e1": msgA, "e2": msgB})
-		if count > 100 {
-			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-				t.Fatalf("protoEq(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
-			}
-		} else if count <= 50 && (err != nil || got != true) {
-			t.Fatalf("protoEq(%d) = %v, %v; want true", count, got, err)
-		}
-
 		// Timezone-bearing timestamp calls charge IANA LoadLocation cost.
 		got, err = tzCheck.Eval(t.Context(), map[string]any{"ts": sampleTS, "tz": "x" + text})
 		if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
@@ -364,16 +336,6 @@ func FuzzEvalBounds(f *testing.F) {
 			t.Fatalf("condTight = %v, %v; want ErrBudgetExceeded", got, err)
 		}
 
-		// Proto equality vs lazy concatList never materializes elements.
-		if count > 0 && count <= 40 {
-			clX := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, xs)}
-			clY := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, xs)}
-			got, err = protoConcatEq.Eval(t.Context(), map[string]any{"p": &emptypb.Empty{}, "xs": clX, "ys": clY})
-			if err != nil || got != false || clX.reads != 0 || clY.reads != 0 {
-				t.Fatalf("protoConcatEq(%d) = (%v, %v), reads=(%d,%d); want false, nil, (0,0)", count, got, err, clX.reads, clY.reads)
-			}
-		}
-
 		// Invalid string-to-bool conversion rejects >5 bytes in O(1) without ErrBudgetExceeded.
 		if count > 5 {
 			got, err = boolConv.Eval(t.Context(), map[string]any{"s": text})
@@ -382,30 +344,18 @@ func FuzzEvalBounds(f *testing.F) {
 			}
 		}
 
-		// Expensive-to-adapt inputs (raw JSON, json.Number, *anypb.Any) are bounded by the input limit before the one-time boundary adaptation.
-		rawJSON := json.RawMessage(`"` + text + `"`)
-		got, err = adaptSize.Eval(t.Context(), map[string]any{"x": rawJSON})
-		if len(rawJSON) > 100 {
-			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-				t.Fatalf("adaptSize(rawJSON %d) = %v, %v; want ErrBudgetExceeded", len(rawJSON), got, err)
+		// Kinds outside the closed input world are rejected before evaluation, whatever
+		// their size: raw JSON, json.Number, Any and plain structs.
+		for _, value := range []any{json.RawMessage(`"` + text + `"`), json.Number(text), &anypb.Any{TypeUrl: text}, struct{ S string }{text}} {
+			got, err = adaptSize.Eval(t.Context(), map[string]any{"x": value})
+			if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+				t.Fatalf("Eval(%T) = %v, %v; want ErrUnsupportedInput", value, got, err)
 			}
-		} else if len(rawJSON) <= 45 && (err != nil || got != int64(count)) {
-			t.Fatalf("adaptSize(rawJSON %d) = %v, %v; want %d", len(rawJSON), got, err, count)
 		}
-
-		if count > 100 {
-			got, err = adaptNum.Eval(t.Context(), map[string]any{"x": json.Number(strings.Repeat("9", int(count)))})
-			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-				t.Fatalf("adaptNum(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
-			}
-			anyVal, anyErr := anypb.New(structpb.NewStringValue(text))
-			if anyErr != nil {
-				t.Fatal(anyErr)
-			}
-			got, err = adaptSize.Eval(t.Context(), map[string]any{"x": anyVal})
-			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
-				t.Fatalf("adaptSize(anypb %d) = %v, %v; want ErrBudgetExceeded", count, got, err)
-			}
+		// A nested CEL value is rejected too (its size would be cached as one).
+		got, err = adaptSize.Eval(t.Context(), map[string]any{"x": []any{types.String(text)}})
+		if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+			t.Fatalf("Eval(nested CEL value) = %v, %v; want ErrUnsupportedInput", got, err)
 		}
 	})
 }

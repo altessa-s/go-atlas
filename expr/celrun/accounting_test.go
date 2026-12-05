@@ -6,8 +6,6 @@ package celrun
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -20,10 +18,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"cel.dev/cel-go/common/types/traits"
 
-	"google.golang.org/protobuf/types/dynamicpb"
-	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type costClass uint8
@@ -265,28 +260,6 @@ var constructAccountingTable = map[ast.ExprKind]costClass{
 	ast.ComprehensionKind: costProportional, // Interruptable + per-iteration CostTracker + addBoundedLists.
 }
 
-type inputAdaptationAccount struct {
-	kind               string
-	adapterWork        string
-	preflightCharge    string
-	evalAdaptCharge    string
-	whereCharged       string
-	chargePrecedesWork bool
-}
-
-var inputAdaptationAccountingTable = []inputAdaptationAccount{
-	{"nil / Go scalars (bool, int*, uint*, float*, time.Time, time.Duration)", "O(1) value wrap", "1", "0 (fast-path O(1))", "input.go + EvalAttribute", true},
-	{"string / []byte", "O(1) header wrap", "max(1, len(v))", "0 (fast-path O(1))", "input.go + EvalAttribute", true},
-	{"json.RawMessage", "O(len(raw)) json.Unmarshal + tree build", "len(raw)", "0 top level (adapted once); rejected when nested", "input.go preflight + boundary.go adaptTopLevel", true},
-	{"json.Number", "O(len(num)) decimal/int parse", "len(num)", "0 top level (adapted once); rejected when nested", "input.go preflight + boundary.go adaptTopLevel", true},
-	{"[N]byte (fixed byte array)", "O(N) copy via reflect.New", "N", "0 top level (adapted once); rejected when nested", "input.go preflight + boundary.go adaptTopLevel", true},
-	{"native non-byte slices/arrays/maps", "O(1) wrapper (lazy element adapt on access/scan)", "1 + len + child sum", "0 at root; per-elem on access/scan", "input.go + qual/sizeScanner", true},
-	{"*anypb.Any", "O(len(value)) proto.Unmarshal via UnmarshalNew", "1 + len(type_url) + len(value); an Any around an Any is rejected", "0 top level (adapted once); rejected when nested", "input.go preflight + boundary.go adaptTopLevel", true},
-	{"*dynamicpb.Message (WKT)", "O(S(msg)) pb.Merge via unwrapDynamic", "S(msg) recorded in ptrSizes", "0 top level (adapted once); rejected when nested", "input.go preflight + boundary.go adaptTopLevel", true},
-	{"other proto.Message / protoreflect", "O(1) protoObj/ProtoList/ProtoMap wrap", "S(msg) recorded in ptrSizes", "0 at wrap; S(field) on equal/scan", "input.go + boundedEqual/sizeScanner", true},
-	{"lazy func() / custom ref.Val adapter", "Application callback or O(1) ref.Val", "1 (trusted adapter)", "chargeAdaptation on returned value + sizeScanner on uncached container", "evalActivation + chargeAdaptation + sizeScanner", true},
-}
-
 func TestStdlibAccountingCoverage(t *testing.T) {
 	t.Parallel()
 	env, err := newEnvironment(nil, Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3})
@@ -418,118 +391,17 @@ func (l *countingAdapterList) Get(index ref.Val) ref.Val {
 
 func (l *countingAdapterList) Value() any { return nil }
 
-func TestInputAdaptationAccounting(t *testing.T) {
+// OptionalOf(proto) == OptionalOf(concatList) never materializes the concatenation.
+func TestOptionalProtoEqualConcatNoMaterialize(t *testing.T) {
 	t.Parallel()
-	for _, entry := range inputAdaptationAccountingTable {
-		if !entry.chargePrecedesWork || entry.kind == "" || entry.adapterWork == "" ||
-			entry.preflightCharge == "" || entry.evalAdaptCharge == "" || entry.whereCharged == "" {
-			t.Fatalf("incomplete inputAdaptationAccountingTable entry: %+v", entry)
-		}
+	xs := &countingAdapterList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, 500))}
+	ys := &countingAdapterList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, 500))}
+	p := types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(&emptypb.Empty{}))
+	c := types.OptionalOf(xs.Add(ys))
+	got := evalBoundedEqual(p, c, 0)
+	if got != types.False || xs.reads != 0 || ys.reads != 0 {
+		t.Fatalf("evalBoundedEqual = %v, xs.reads=%d, ys.reads=%d; want false, 0, 0", got, xs.reads, ys.reads)
 	}
-
-	runner, err := New(WithCostLimit(10_000))
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	tightRunner, err := New(WithCostLimit(50))
-	if err != nil {
-		t.Fatalf("New tight: %v", err)
-	}
-
-	longRaw := json.RawMessage("[" + strings.Repeat("1,", 99) + "1]") // 201 bytes
-	anyLong, err := anypb.New(&structpb.ListValue{Values: func() []*structpb.Value {
-		vals := make([]*structpb.Value, 100)
-		for i := range vals {
-			vals[i] = structpb.NewNumberValue(float64(i))
-		}
-		return vals
-	}()})
-	if err != nil {
-		t.Fatalf("anypb.New: %v", err)
-	}
-	dynList := dynamicpb.NewMessage((&structpb.ListValue{}).ProtoReflect().Descriptor())
-	valsField := dynList.Descriptor().Fields().ByName("values")
-	listVal := dynList.Mutable(valsField).List()
-	for range 120 {
-		elem := listVal.NewElement()
-		numField := elem.Message().Descriptor().Fields().ByName("number_value")
-		elem.Message().Set(numField, elem.Message().NewField(numField))
-		listVal.Append(elem)
-	}
-	var byteArr [200]byte
-
-	vars := []Variable{{Name: "x", Type: "dyn"}}
-	for _, tc := range []struct {
-		name    string
-		expr    string
-		val     any
-		minCost uint64
-	}{
-		{"raw_json", `size(x)`, longRaw, uint64(len(longRaw))},
-		{"json_number", `x == 0`, json.Number(strings.Repeat("9", 200)), 200},
-		{"byte_array", `size(x)`, byteArr, 200},
-		{"anypb", `size(x)`, anyLong, uint64(len(anyLong.GetTypeUrl()) + len(anyLong.GetValue()))},
-		{"dynamicpb_wkt", `size(x)`, dynList, 120},
-		{"lazy_raw_json", `size(x)`, func() any { return longRaw }, uint64(len(longRaw))},
-		{"lazy_nested_slice_raw_json", `x == x`, func() any { return []any{longRaw} }, uint64(len(longRaw))},
-		{"lazy_nested_map_raw_json", `x == x`, func() any { return map[string]any{"k": longRaw} }, uint64(len(longRaw))},
-		{"lazy_nested_slice_anypb", `x == x`, func() any { return []*anypb.Any{anyLong} }, uint64(len(anyLong.GetValue()))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if !strings.HasPrefix(tc.name, "lazy_") {
-				// Activation values are adapted once at the boundary (boundary.go): the work is
-				// bounded by the input limit, not charged to the cost limit, and not repeated per
-				// access. A tight cost limit must not reject the value, a small input limit must.
-				prog := checkExprForTest(t, tightRunner, vars, tc.expr)
-				if got, tightErr := prog.Eval(t.Context(), map[string]any{"x": tc.val}); errors.Is(tightErr, ErrBudgetExceeded) {
-					t.Fatalf("tight cost Eval = %v, %v; want no ErrBudgetExceeded", got, tightErr)
-				}
-				inputRunner, newErr := New(WithInputLimit(tc.minCost / 2))
-				if newErr != nil {
-					t.Fatalf("New input-bound: %v", newErr)
-				}
-				prog = checkExprForTest(t, inputRunner, vars, tc.expr)
-				if got, inputErr := prog.Eval(t.Context(), map[string]any{"x": tc.val}); got != nil || !errors.Is(inputErr, ErrBudgetExceeded) {
-					t.Fatalf("input-bound Eval = %v, %v; want ErrBudgetExceeded", got, inputErr)
-				}
-				return
-			}
-			if strings.HasPrefix(tc.name, "lazy_nested_") {
-				// An expensive value nested in a lazily resolved container is rejected once, on
-				// first read (boundary.go), instead of being re-adapted on every access.
-				_, _, nestedErr := evalCostInternal(t, runner, vars, tc.expr, map[string]any{"x": tc.val})
-				if !errors.Is(nestedErr, ErrBudgetExceeded) {
-					t.Fatalf("evalCostInternal(%s) err = %v; want ErrBudgetExceeded", tc.expr, nestedErr)
-				}
-				return
-			}
-			_, used, evalErr := evalCostInternal(t, runner, vars, tc.expr, map[string]any{"x": tc.val})
-			if evalErr != nil {
-				t.Fatalf("evalCostInternal(%s) err = %v", tc.expr, evalErr)
-			}
-			if used < tc.minCost {
-				t.Fatalf("ActualCost = %d, want >= %d", used, tc.minCost)
-			}
-			prog := checkExprForTest(t, tightRunner, vars, tc.expr)
-			if got, tightErr := prog.Eval(t.Context(), map[string]any{"x": tc.val}); got != nil || !errors.Is(tightErr, ErrBudgetExceeded) {
-				t.Fatalf("tight Eval = %v, %v; want ErrBudgetExceeded", got, tightErr)
-			}
-		})
-	}
-
-	// Verify OptionalOf(proto) == OptionalOf(concatList) never materializes concatList.
-	t.Run("optional_proto_equal_concat_no_materialize", func(t *testing.T) {
-		t.Parallel()
-		xs := &countingAdapterList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, 500))}
-		ys := &countingAdapterList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, 500))}
-		p := types.OptionalOf(types.DefaultTypeAdapter.NativeToValue(&emptypb.Empty{}))
-		c := types.OptionalOf(xs.Add(ys))
-		got := evalBoundedEqual(p, c, 0)
-		if got != types.False || xs.reads != 0 || ys.reads != 0 {
-			t.Fatalf("evalBoundedEqual = %v, xs.reads=%d, ys.reads=%d; want false, 0, 0", got, xs.reads, ys.reads)
-		}
-	})
 }
 
 func checkExprForTest(t *testing.T, r *Runner, vars []Variable, expr string) *Program {

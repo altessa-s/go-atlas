@@ -64,8 +64,8 @@ Protobuf message construction is rejected while checking.
 All aggregate, string, regex, constructor, qualifier, and timezone operations share a single per-evaluation cost budget enforced before the operation runs:
 
 - **Unified size `S(v) >= 1`**: scalars, empty strings, empty bytes, and empty containers each cost at least `1`; non-empty strings and bytes cost their byte length; lists cost `1 + sum(S(elem))`; maps cost `1 + sum(S(key) + S(val))`; protobuf messages cost `1 + len(unknown) + sum(S(field))`.
-- **O(1) size lookup and no-scan-to-measure rule**: preflight input checking records `S(v)` for variable-width native slices, native maps, and all nested protobuf messages (`*structpb.Struct`, `*structpb.ListValue`, etc.). Fixed-width native scalar slices (named or unnamed) and fixed-width scalar arrays/maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` using O(1) child sizes. When a lazy or custom adapter misses O(1) lookup, `sizeScanner` checks O(1) container `Size()` (`n > remaining` for lists, `2*n > remaining` for maps) BEFORE calling `Fold`, `Iterator`, or `Get`, deducts every traversal step directly from `CostTracker`, and memoizes both the wrapper and underlying native identity.
-- **Executable stdlib and planner coverage**: `TestStdlibAccountingCoverage`, `TestInputAdaptationAccounting`, and `TestPlannerPathCoverage` in [accounting_test.go](accounting_test.go) verify every function overload, macro, AST construct, planner attribute/qualifier form (including leading-dot disambiguation), and input adaptation path.
+- **O(1) size lookup and no-scan-to-measure rule**: preflight input checking records `S(v)` for variable-width native slices, native maps, and all nested CEL protobuf messages (`*structpb.Struct`, `*structpb.ListValue`, etc.). Fixed-width native scalar slices (named or unnamed) and fixed-width scalar arrays/maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` using O(1) child sizes. When a lazy or custom adapter misses O(1) lookup, `sizeScanner` checks O(1) container `Size()` (`n > remaining` for lists, `2*n > remaining` for maps) BEFORE calling `Fold`, `Iterator`, or `Get`, deducts every traversal step directly from `CostTracker`, and memoizes both the wrapper and underlying native identity.
+- **Executable stdlib and planner coverage**: `TestStdlibAccountingCoverage`, `TestInputKindAdmission`, and `TestPlannerPathCoverage` in [accounting_test.go](accounting_test.go) verify every function overload, macro, AST construct, planner attribute/qualifier form (including leading-dot disambiguation), and input adaptation path.
 
 | Operator / Construct | Work Unit | Where Charged | Charge Precedes Work |
 | --- | --- | --- | --- |
@@ -85,41 +85,36 @@ All aggregate, string, regex, constructor, qualifier, and timezone operations sh
 | `getFullYear(tz)` .. `getMilliseconds(tz)` | `max(1, len(tz))`, plus `500` (`timezoneLoadCost`) before `time.LoadLocation` for non-UTC/Local names | `aggregate.go` (`boundedTimestampWithTz`) | Yes |
 | List literal `[...]` | `max(10, len(elems))` before element allocation/evaluation; O(1) `S(result)` from `peekDeepSize` | `aggregate.go` (`boundedList`) | Yes |
 | Map literal `{...}` | `max(30, entries)` before allocation/evaluation, plus `len(key)` per string key before map insert | `aggregate.go` (`boundedMap`) | Yes |
-| Map index `m[k]`, `.m[k]`, `.m[expr]`, field select `m.f`, `.m.f`, `has(m.f)`, `has(.m.f)` | `len(key)` for string qualifiers before lookup/hashing (+`1` when `ExecutionFrame` was unwrapped by disambiguation), plus `chargeAdaptation` on resolved qualifier/target | `aggregate.go` (`boundedAttr`, `chargingAttr`, `boundedConstQual`, `boundedAttrQual`, `boundedQual`) | Yes |
+| Map index `m[k]`, `.m[k]`, `.m[expr]`, field select `m.f`, `.m.f`, `has(m.f)`, `has(.m.f)` | `len(key)` for string qualifiers before lookup/hashing (+`1` when `ExecutionFrame` was unwrapped by disambiguation)/target | `aggregate.go` (`boundedAttr`, `chargingAttr`, `boundedConstQual`, `boundedAttrQual`, `boundedQual`) | Yes |
 | Comprehensions (`all`, `exists`, `exists_one`, `map`, `filter`) | Per-iteration `CostTracker` + `InterruptCheckFrequency`; mutable list accumulators via `addBoundedLists` | `runner.go`, `aggregate.go` | Yes |
-| Fallback deep scan (`sizeScanner`) | O(1) `Size()` pre-check (`n` / `2*n > remaining`) before `Fold`/`Iterator`/`Get`; `1` work per visited node; `chargeAdaptation` per raw entry | `aggregate.go` (`evalSizes.deepSize`, `sizeScanner`) | Yes |
+| Fallback deep scan (`sizeScanner`) | O(1) `Size()` pre-check (`n` / `2*n > remaining`) before `Fold`/`Iterator`/`Get`; `1` work per visited node | `aggregate.go` (`evalSizes.deepSize`, `sizeScanner`) | Yes |
 | Result materialization (`normalizeResult`) | `len(list)` / `len(entries)` / `len(concatList)` deducted from remaining budget before cloning/copying | `program.go` (`resultBudget`) | Yes |
 | Protobuf message construction (`T{...}`) | Disabled at check time (`protoConstructorValidator`) and guarded at runtime (`boundedObjectProvider`) | `proto.go` | N/A (Disabled) |
 
-#### Input adaptation accounting
+#### Accepted input kinds
 
-| Input Kind | Adapter Work | Preflight Charge | Eval Adaptation Charge | Where Charged |
-| --- | --- | --- | --- | --- |
-| `nil` / Go scalars (`bool`, `int*`, `uint*`, `float*`, `time.Time`, `time.Duration`) | O(1) value wrap | `1` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
-| `string` / `[]byte` | O(1) header wrap | `max(1, len(v))` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
-| `json.RawMessage` | O(`len(raw)`) `json.Unmarshal` | `len(raw)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
-| `json.Number` | O(`len(num)`) decimal/int parse | `len(num)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
-| `[N]byte` (fixed byte array, `N` > 256) | O(`N`) copy via `reflect.New` | `N` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
-| Native non-byte slices / arrays / maps | O(1) wrapper (lazy element adapt) | `1 + len + child sum` | `0` at root; per-elem on access/scan | `input.go` + `qual` / `sizeScanner` |
-| `*anypb.Any` | O(`len(value)`) `UnmarshalNew`; an `Any` around an `Any` is rejected | `1 + len(type_url) + len(value)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
-| `*dynamicpb.Message` (well-known type) | O(`S(msg)`) `pb.Merge` unwrap | `S(msg)` in `ptrSizes` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
-| Other `proto.Message` / `protoreflect` | O(1) `protoObj` / `ProtoList` / `ProtoMap` wrap | `S(msg)` in `ptrSizes` | `0` at wrap; `S(field)` on equal/scan | `input.go` + `boundedEqual` / `sizeScanner` |
-| Lazy `func()` / custom `ref.Val` adapter | Callback or O(1) `ref.Val` | `1` (trusted adapter) | `chargeAdaptation` on return + `sizeScanner` on uncached containers | `aggregate.go` (`evalActivation`, `chargeAdaptation`, `sizeScanner`) |
+Variable values are admitted from a **closed world**; every other kind is rejected
+before evaluation with `ErrUnsupportedInput` (`input.go`, `TestInputKindAdmission`).
+cel-go adapts a native value lazily and re-adapts it on every access, so a kind whose
+adaptation is proportional to its size, whose size the preflight cannot see, or that
+hides a CEL value inside a native container must never reach evaluation. Add a kind only
+together with its size accounting.
 
-Values of the five expensive kinds above (`json.RawMessage`, `json.Number`, byte arrays
-longer than 256 bytes, `*anypb.Any`, `*dynamicpb.Message`) follow two rules
-([boundary.go](boundary.go)):
+| Accepted | Size charge | Note |
+| --- | --- | --- |
+| `nil`, `bool`, integers, floats, `time.Time`, `time.Duration` | `1` | |
+| `string` | `max(1, len)` | `json.Number` is rejected |
+| `[]byte`, `[N]byte` with `N` <= 256 | `max(1, len)` | `json.RawMessage` and larger arrays are rejected |
+| slices, arrays, maps of accepted values | `1 + len + child sum` | map keys: string, integer or bool |
+| pointers and interfaces to accepted values | as the value | |
+| a CEL value (`ref.Val`) | `1`, scanned on use | **top-level variable only**, not inside a container |
+| a lazy `func() any` / `func() ref.Val` | walked once on first read | **top-level variable only**; the result follows the same rules |
 
-- **Top-level variable**: the preflight proves the size is within the input limit and
-  the value is adapted **once**, before evaluation. Evaluation reads a ready CEL value
-  and re-adapts nothing, so the work is bounded by the **input limit**, not the cost
-  limit, and is not repeated per access.
-- **Inside any container** (slice, array, map value or key, struct field): rejected by
-  the preflight with `ErrBudgetExceeded`, because the container would adapt it again on
-  every access. Decode such data to plain Go values or to a CEL value before binding it.
-
-An `Any` whose payload is itself an `Any` is rejected by message descriptor and by the
-last segment of `type_url`, so the generated, dynamic, protoreflect and bare-name forms
-are all covered. A lazy `func()` variable is checked by the same rules once, when it is
-first resolved (walk limited to 2^20 nodes); a top-level expensive lazy value keeps the
-evaluation-time charge in the last row, and a custom `ref.Val` adapter is trusted.
+Rejected: structs (including fields holding anything), protobuf and `protoreflect`
+values, `json.RawMessage`, `json.Number`, byte arrays longer than 256 bytes, channels,
+other functions, complex numbers, and a CEL value nested in a container (its size
+would be cached as one). The decision is made from the static type before any element
+is read, so a rejected container is neither iterated nor copied. A lazy value is walked
+once per evaluation, counting nodes against 2^20 (a long byte slice or string is a
+single leaf); if it is rejected the whole evaluation fails with `ErrUnsupportedInput`,
+even when the expression would have absorbed the error (`x || true`).

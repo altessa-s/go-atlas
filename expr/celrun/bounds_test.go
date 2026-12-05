@@ -19,8 +19,6 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 
 	"github.com/altessa-s/go-atlas/expr/celrun"
-
-	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const largeRegexSeed = "(a{100}b{100}c{100}d{100}e{100}f{100}){10}"
@@ -156,7 +154,6 @@ func TestInputBoundsBeforeExecution(t *testing.T) {
 		&large,
 		[]any{"abcdefgh", "ijklmnop", "qrstuvwx"},
 		map[string]bool{strings.Repeat("a", 32): true},
-		structpb.NewStringValue(string(large)),
 		cycle,
 	} {
 		called := false

@@ -149,14 +149,15 @@ func TestRound5FindingsMatrix(t *testing.T) {
 	sampleTS := time.Date(2023, 7, 14, 10, 30, 45, 123_000_000, time.UTC)
 
 	type matrixCase struct {
-		name    string
-		runner  *celrun.Runner
-		vars    []celrun.Variable
-		expr    string
-		values  map[string]any
-		wantErr bool
-		wantVal any
-		checkFn func(t *testing.T, got any, err error)
+		name            string
+		runner          *celrun.Runner
+		vars            []celrun.Variable
+		expr            string
+		values          map[string]any
+		wantErr         bool
+		wantUnsupported bool
+		wantVal         any
+		checkFn         func(t *testing.T, got any, err error)
 	}
 
 	cases := []matrixCase{
@@ -218,12 +219,12 @@ func TestRound5FindingsMatrix(t *testing.T) {
 			wantVal: true,
 		},
 		{
-			name:    "agy_b1_nested_proto_list_30k_size_fast",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
-			expr:    `r.all(i, [m.a].size() > 0)`,
-			values:  map[string]any{"m": nestedProto30k, "r": make([]int64, 4_000)},
-			wantVal: true,
+			name:            "agy_b1_nested_proto_list_30k_size_fast",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:            `r.all(i, [m.a].size() > 0)`,
+			values:          map[string]any{"m": nestedProto30k, "r": make([]int64, 4_000)},
+			wantUnsupported: true,
 		},
 		{
 			name:    "agy_b1_tight_500_array_ok",
@@ -250,12 +251,12 @@ func TestRound5FindingsMatrix(t *testing.T) {
 			wantVal: int64(1),
 		},
 		{
-			name:    "agy_b1_tight_500_nested_proto_list_ok",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "dyn"}},
-			expr:    `[m.a].size()`,
-			values:  map[string]any{"m": nestedProto500},
-			wantVal: int64(1),
+			name:            "agy_b1_tight_500_nested_proto_list_ok",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "dyn"}},
+			expr:            `[m.a].size()`,
+			values:          map[string]any{"m": nestedProto500},
+			wantUnsupported: true,
 		},
 		{
 			name:    "codex_f1_array8_size_ok",
@@ -396,20 +397,20 @@ func TestRound5FindingsMatrix(t *testing.T) {
 
 		// 4. Agy R4 SF4: equalCost for protobuf messages.
 		{
-			name:    "agy_sf4_proto_unknown_ne_loop",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "e1", Type: "dyn"}, {Name: "e2", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
-			expr:    `r.all(i, e1 != e2)`,
-			values:  map[string]any{"e1": proto25kA, "e2": proto25kB, "r": make([]int64, 15_000)},
-			wantErr: true,
+			name:            "agy_sf4_proto_unknown_ne_loop",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "e1", Type: "dyn"}, {Name: "e2", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:            `r.all(i, e1 != e2)`,
+			values:          map[string]any{"e1": proto25kA, "e2": proto25kB, "r": make([]int64, 15_000)},
+			wantUnsupported: true,
 		},
 		{
-			name:    "agy_sf4_proto_unknown_eq_tight",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "e1", Type: "dyn"}, {Name: "e2", Type: "dyn"}},
-			expr:    `e1 == e2`,
-			values:  map[string]any{"e1": proto25kA, "e2": proto25kB},
-			wantErr: true,
+			name:            "agy_sf4_proto_unknown_eq_tight",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "e1", Type: "dyn"}, {Name: "e2", Type: "dyn"}},
+			expr:            `e1 == e2`,
+			values:          map[string]any{"e1": proto25kA, "e2": proto25kB},
+			wantUnsupported: true,
 		},
 
 		// 5. Agy R4 SF5: Legitimate allowlist `in` checks.
@@ -605,6 +606,12 @@ func TestRound5FindingsMatrix(t *testing.T) {
 			got, err := evalValWithin(t, program, tc.values, bound)
 			if tc.checkFn != nil {
 				tc.checkFn(t, got, err)
+				return
+			}
+			if tc.wantUnsupported {
+				if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+					t.Fatalf("Eval = %T (%v), %v; want ErrUnsupportedInput", got, got, err)
+				}
 				return
 			}
 			if tc.wantErr {

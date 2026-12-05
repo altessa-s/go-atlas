@@ -6,7 +6,6 @@ package celrun
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -26,8 +25,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/dynamicpb"
-	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // Unified size and cost accounting model:
@@ -80,11 +77,7 @@ const (
 	celrunChargeFn           = "\x00celrun.charge"
 )
 
-var (
-	byteType         = reflect.TypeFor[byte]()
-	anySliceListType = reflect.TypeOf(types.NewList(types.DefaultTypeAdapter, []any(nil)))
-	dynamicListType  = reflect.TypeOf(types.NewDynamicList(types.DefaultTypeAdapter, [1]string{}))
-)
+var ()
 
 type chargeCall struct{}
 
@@ -244,12 +237,12 @@ func (s *evalSizes) recordMutableList(mut traits.MutableLister, size uint64) {
 // evalActivation wraps the caller's activation map with per-evaluation deep
 // size metadata, isolated lazy variable caching, and the active ExecutionFrame.
 type evalActivation struct {
-	vars       map[string]any
-	lazy       map[string]any
-	sizes      evalSizes
-	frame      *interpreter.ExecutionFrame
-	ctx        context.Context
-	inputLimit uint64
+	vars     map[string]any
+	lazy     map[string]any
+	sizes    evalSizes
+	frame    *interpreter.ExecutionFrame
+	ctx      context.Context
+	admitErr error // First failure to admit a lazily resolved value.
 }
 
 func (a *evalActivation) ResolveName(name string) (any, bool) {
@@ -282,30 +275,23 @@ func (a *evalActivation) ResolveName(name string) (any, bool) {
 	return resolved, true
 }
 
-// lazyWalkLimit bounds the one-time walk that admitLazy makes over a lazily
-// resolved value. The application's callback is trusted with the size of what it
-// returns (it is not part of the input limit), but the walk itself must not be
-// unbounded work.
-const lazyWalkLimit = 1 << 20
-
-// admitLazy applies the input rules of boundary.go to a lazily resolved value,
-// once, when it is first read: an expensive-to-adapt value nested inside a
-// container, an Any around an Any, or a value too large to walk makes the
-// variable a budget error. A top-level expensive value keeps the evaluation-time
-// charge of chargeAdaptation.
+// admitLazy applies the input rules of input.go to a lazily resolved value, once,
+// when it is first read, counting nodes against lazyWalkLimit. A rejected value
+// becomes an error value for the expression AND a sticky failure of the whole
+// evaluation (admitErr), so a logical operator cannot absorb it.
 func (a *evalActivation) admitLazy(resolved any) any {
 	if resolved == nil {
-		return resolved
-	}
-	if _, isVal := resolved.(ref.Val); isVal {
 		return resolved
 	}
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	budget := valueBudget{ctx: ctx, remaining: lazyWalkLimit}
+	budget := valueBudget{ctx: ctx, remaining: lazyWalkLimit, nodesOnly: true}
 	if _, err := budget.checkInput(reflect.ValueOf(resolved), topLevelDepth); err != nil {
+		if a.admitErr == nil {
+			a.admitErr = err
+		}
 		return types.WrapErr(err)
 	}
 	return resolved
@@ -604,7 +590,6 @@ func (b *boundedAttr) Exec(frame *interpreter.ExecutionFrame) ref.Val {
 	} else if optVal, isOpt := v.(*types.Optional); b.isTestOnly && isOpt {
 		res = types.Bool(optVal.HasValue())
 	} else {
-		chargeAdaptation(frame, b.ID(), b.limit, v)
 		res = b.Adapter().NativeToValue(v)
 	}
 	if !b.isConditional {
@@ -691,12 +676,12 @@ type boundedConstQual struct {
 }
 
 func (q *boundedConstQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
-	chargeQualifyStep(vars, q.ID(), q.limit, q.charge, obj)
+	chargeQualifyStep(vars, q.ID(), q.charge)
 	return q.ConstantQualifier.Qualify(vars, obj)
 }
 
 func (q *boundedConstQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
-	chargeQualifyStep(vars, q.ID(), q.limit, q.charge, obj)
+	chargeQualifyStep(vars, q.ID(), q.charge)
 	return q.ConstantQualifier.QualifyIfPresent(vars, obj, presenceOnly)
 }
 
@@ -706,12 +691,12 @@ type boundedQual struct {
 }
 
 func (q *boundedQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
-	chargeQualifyStep(vars, q.ID(), q.limit, 0, obj)
+	chargeQualifyStep(vars, q.ID(), 0)
 	return q.Qualifier.Qualify(vars, obj)
 }
 
 func (q *boundedQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
-	chargeQualifyStep(vars, q.ID(), q.limit, 0, obj)
+	chargeQualifyStep(vars, q.ID(), 0)
 	return q.Qualifier.QualifyIfPresent(vars, obj, presenceOnly)
 }
 
@@ -726,7 +711,7 @@ type boundedAttrQual struct {
 func (q *boundedAttrQual) ID() int64        { return q.id }
 func (q *boundedAttrQual) IsOptional() bool { return q.optional }
 
-func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpreter.Qualifier, *interpreter.ExecutionFrame, error) {
+func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpreter.Qualifier, error) {
 	frame, unwrapped := resolveExecutionFrame(vars)
 	resolveVars := vars
 	if frame != nil {
@@ -734,12 +719,11 @@ func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpr
 	}
 	val, err := q.attr.Resolve(resolveVars)
 	if err != nil {
-		return nil, frame, err
+		return nil, err
 	}
-	chargeAdaptation(frame, q.id, q.limit, val)
 	constQual, err := q.fac.NewQualifier(nil, q.id, val, q.optional)
 	if err != nil {
-		return nil, frame, err
+		return nil, err
 	}
 	charge := stringQualifierCharge(constQual)
 	if unwrapped {
@@ -748,33 +732,30 @@ func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpr
 	if charge > 0 {
 		deductCost(frame, q.id, charge)
 	}
-	return constQual, frame, nil
+	return constQual, nil
 }
 
 func (q *boundedAttrQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
-	qual, frame, err := q.resolveQualifier(vars)
+	qual, err := q.resolveQualifier(vars)
 	if err != nil {
 		return nil, err
 	}
-	chargeAdaptation(frame, q.id, q.limit, obj)
 	return qual.Qualify(vars, obj)
 }
 
 func (q *boundedAttrQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
-	qual, frame, err := q.resolveQualifier(vars)
+	qual, err := q.resolveQualifier(vars)
 	if err != nil {
 		return nil, false, err
 	}
-	chargeAdaptation(frame, q.id, q.limit, obj)
 	return qual.QualifyIfPresent(vars, obj, presenceOnly)
 }
 
-func chargeQualifyStep(vars interpreter.Activation, id int64, limit, keyCharge uint64, obj any) {
+func chargeQualifyStep(vars interpreter.Activation, id int64, keyCharge uint64) {
 	frame, unwrapped := resolveExecutionFrame(vars)
 	if frame == nil {
 		return
 	}
-	chargeAdaptation(frame, id, limit, obj)
 	total := keyCharge
 	if unwrapped {
 		total = safeAddUint64(total, 1)
@@ -1969,96 +1950,6 @@ func (sc *sizeScanner) scan(val ref.Val, depth int) uint64 {
 	}
 }
 
-func chargeAdaptation(frame *interpreter.ExecutionFrame, id int64, limit uint64, v any) {
-	if frame == nil || v == nil {
-		return
-	}
-	switch v.(type) {
-	case ref.Val, bool, int, int64, int32, uint, uint64, uint32, float64, float32, string, []byte, time.Time, time.Duration:
-		return
-	}
-	v = unwrapProtoAdaptationTarget(v)
-	if v == nil {
-		return
-	}
-	switch val := v.(type) {
-	case json.RawMessage:
-		if len(val) > 0 {
-			deductCost(frame, id, uint64(len(val)))
-		}
-	case json.Number:
-		if len(val) > 0 {
-			deductCost(frame, id, uint64(len(val)))
-		}
-	case *anypb.Any:
-		if val != nil {
-			if n := safeAddUint64(uint64(len(val.GetTypeUrl())), uint64(len(val.GetValue()))); n > 0 {
-				deductCost(frame, id, n)
-			}
-		}
-	case *dynamicpb.Message:
-		chargeDynamicPBAdaptation(frame, id, limit, val)
-	default:
-		rv := reflect.ValueOf(v)
-		if rv.Kind() == reflect.Array && rv.Type().Elem() == byteType && rv.Len() > maxCheapByteArray {
-			deductCost(frame, id, uint64(rv.Len()))
-		}
-	}
-}
-
-func unwrapProtoAdaptationTarget(v any) any {
-	if pv, ok := v.(protoreflect.Value); ok {
-		v = pv.Interface()
-		if v == nil {
-			return nil
-		}
-	}
-	if pm, ok := v.(protoreflect.Message); ok {
-		if !pm.IsValid() {
-			return nil
-		}
-		return pm.Interface()
-	}
-	return v
-}
-
-func chargeDynamicPBAdaptation(frame *interpreter.ExecutionFrame, id int64, limit uint64, val *dynamicpb.Message) {
-	if val == nil || !isMergeUnwrappedWKT(string(val.Descriptor().FullName())) {
-		return
-	}
-	sizes := evalSizesFromFrame(frame)
-	if sz, ok := sizes.lookupPtr(val); ok {
-		deductCost(frame, id, sz)
-		return
-	}
-	sc := sizeScanner{frame: frame, id: id, limit: limit, sizes: sizes}
-	sz := sc.scanProto(val.ProtoReflect(), 0)
-	// An interrupted scan must stop the evaluation here: returning would let the
-	// caller adapt (merge) the whole message after cancellation. Program.Eval
-	// reports the context error first.
-	if sc.interrupted || sc.exceeded {
-		exceedBudget(frame, id, limit)
-		return
-	}
-	if sz > sc.workSpent {
-		deductCost(frame, id, sz-sc.workSpent)
-	}
-}
-
-func isMergeUnwrappedWKT(name string) bool {
-	switch name {
-	case "google.protobuf.Any",
-		"google.protobuf.Duration",
-		"google.protobuf.ListValue",
-		"google.protobuf.Struct",
-		"google.protobuf.Timestamp",
-		"google.protobuf.Value":
-		return true
-	default:
-		return false
-	}
-}
-
 func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 	n, ok := uintSize(list.Size())
 	if !ok || !sc.chargeStep() || !sc.accountSize(1) {
@@ -2069,27 +1960,10 @@ func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 		sc.exceeded = true
 		return 0
 	}
-	var anyElems []any
-	var dynElems reflect.Value
-	switch lt := reflect.TypeOf(list); {
-	case lt == anySliceListType:
-		anyElems, _ = list.Value().([]any)
-	case lt == dynamicListType || isSliceListType(lt):
-		// Value returns the backing slice without copying for these types.
-		rv := reflect.ValueOf(list.Value())
-		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
-			dynElems = rv
-		}
-	}
 	total := uint64(1)
 	for i := range n {
 		if sc.exceeded || sc.interrupted {
 			return 0
-		}
-		if anyElems != nil && i < uint64(len(anyElems)) {
-			chargeAdaptation(sc.frame, sc.id, sc.limit, anyElems[i])
-		} else if dynElems.IsValid() && i < uint64(dynElems.Len()) {
-			chargeAdaptation(sc.frame, sc.id, sc.limit, dynElems.Index(int(i)).Interface())
 		}
 		elemSize := sc.scan(list.Get(types.Int(i)), depth+1)
 		total = safeAddUint64(total, elemSize)
@@ -2122,8 +1996,6 @@ func (f *mapSizeFolder) FoldEntry(key, val any) bool {
 	if f.scanner.exceeded || f.scanner.interrupted {
 		return false
 	}
-	chargeAdaptation(f.scanner.frame, f.scanner.id, f.scanner.limit, key)
-	chargeAdaptation(f.scanner.frame, f.scanner.id, f.scanner.limit, val)
 	keySize := f.scanner.scan(f.toVal(key), f.depth+1)
 	valSize := f.scanner.scan(f.toVal(val), f.depth+1)
 	f.total = safeAddUint64(f.total, safeAddUint64(keySize, valSize))

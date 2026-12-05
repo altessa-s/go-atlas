@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 
 	"github.com/altessa-s/go-atlas/expr/celrun"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
-	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -89,14 +89,15 @@ func TestRound6FindingsMatrix(t *testing.T) {
 	var arrByte4 [4]byte
 
 	type matrixCase struct {
-		name    string
-		runner  *celrun.Runner
-		vars    []celrun.Variable
-		expr    string
-		values  map[string]any
-		wantErr bool
-		wantVal any
-		checkFn func(t *testing.T, got any, err error)
+		name            string
+		runner          *celrun.Runner
+		vars            []celrun.Variable
+		expr            string
+		values          map[string]any
+		wantErr         bool
+		wantUnsupported bool
+		wantVal         any
+		checkFn         func(t *testing.T, got any, err error)
 	}
 
 	cases := []matrixCase{
@@ -214,92 +215,92 @@ func TestRound6FindingsMatrix(t *testing.T) {
 
 		// Codex R5 #4 & class-level adaptation: raw JSON, json.Number, *anypb.Any, [N]byte, *dynamicpb.Message.
 		{
-			name:    "codex_r5_4_raw_json_short_ok",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": rawShort},
-			wantVal: int64(3),
+			name:            "codex_r5_4_raw_json_short_ok",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": rawShort},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_long_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": rawLong},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_long_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": rawLong},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_leading_dot_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `[1].all(x, size(.x) > 0)`,
-			values:  map[string]any{"x": rawLong},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_leading_dot_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `[1].all(x, size(.x) > 0)`,
+			values:          map[string]any{"x": rawLong},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_map_select_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "map"}},
-			expr:    `size(m.j)`,
-			values:  map[string]any{"m": map[string]any{"j": rawLong}},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_map_select_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "map"}},
+			expr:            `size(m.j)`,
+			values:          map[string]any{"m": map[string]any{"j": rawLong}},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_map_has_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `has(x.a)`,
-			values:  map[string]any{"x": rawNestedMap},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_map_has_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `has(x.a)`,
+			values:          map[string]any{"x": rawNestedMap},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_list_index_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `x[0]`,
-			values:  map[string]any{"x": rawLong},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_list_index_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `x[0]`,
+			values:          map[string]any{"x": rawLong},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_dynamic_key_bounded",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "x", Type: "dyn"}},
-			expr:    `m[x]`,
-			values:  map[string]any{"m": map[string]any{"a": int64(1)}, "x": json.RawMessage(`"` + strings.Repeat("a", 200) + `"`)},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_dynamic_key_bounded",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "map"}, {Name: "x", Type: "dyn"}},
+			expr:            `m[x]`,
+			values:          map[string]any{"m": map[string]any{"a": int64(1)}, "x": json.RawMessage(`"` + strings.Repeat("a", 200) + `"`)},
+			wantUnsupported: true,
 		},
 		{
-			name:    "codex_r5_4_raw_json_lazy_bounded",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": func() any { return rawLong }},
-			wantErr: true,
+			name:            "codex_r5_4_raw_json_lazy_bounded",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": func() any { return rawLong }},
+			wantUnsupported: true,
 		},
 		{
-			name:    "class_adapt_json_number_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `x == 0`,
-			values:  map[string]any{"x": json.Number(strings.Repeat("9", 500))},
-			wantErr: true,
+			name:            "class_adapt_json_number_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `x == 0`,
+			values:          map[string]any{"x": json.Number(strings.Repeat("9", 500))},
+			wantUnsupported: true,
 		},
 		{
-			name:    "class_adapt_anypb_short_ok",
-			runner:  tightRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": anyShort},
-			wantVal: int64(1),
+			name:            "class_adapt_anypb_short_ok",
+			runner:          tightRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": anyShort},
+			wantUnsupported: true,
 		},
 		{
-			name:    "class_adapt_anypb_long_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": anyLong},
-			wantErr: true,
+			name:            "class_adapt_anypb_long_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": anyLong},
+			wantUnsupported: true,
 		},
 		{
 			name:    "class_adapt_byte_array_short_ok",
@@ -310,81 +311,81 @@ func TestRound6FindingsMatrix(t *testing.T) {
 			wantVal: int64(4),
 		},
 		{
-			name:    "class_adapt_byte_array_long_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": arrByte500},
-			wantErr: true,
+			name:            "class_adapt_byte_array_long_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": arrByte500},
+			wantUnsupported: true,
 		},
 		{
-			name:    "class_adapt_dynamicpb_wkt_long_bounded",
-			runner:  inputBoundRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": dynList},
-			wantErr: true,
+			name:            "class_adapt_dynamicpb_wkt_long_bounded",
+			runner:          inputBoundRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": dynList},
+			wantUnsupported: true,
 		},
 		{
 			// An Any around an Any is unpacked recursively by the adapter, copying the payload per layer.
-			name:    "boundary_nested_any_rejected",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": nestedAnyValue(t, anyShort)},
-			wantErr: true,
+			name:            "boundary_nested_any_rejected",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": nestedAnyValue(t, anyShort)},
+			wantUnsupported: true,
 		},
 		{
 			// An expensive value nested in a container would be re-adapted on every access
 			// (hundreds of MB of JSON for 15,000 iterations); the preflight rejects it.
-			name:    "boundary_nested_expensive_rejected_fast",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "m", Type: "map"}},
-			expr:    `r.all(i, "j" in m)`,
-			values:  map[string]any{"r": make([]int64, 15_000), "m": map[string]json.RawMessage{"j": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")}},
-			wantErr: true,
+			name:            "boundary_nested_expensive_rejected_fast",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "m", Type: "map"}},
+			expr:            `r.all(i, "j" in m)`,
+			values:          map[string]any{"r": make([]int64, 15_000), "m": map[string]json.RawMessage{"j": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")}},
+			wantUnsupported: true,
 		},
 		{
 			// The same value bound at the top level is adapted once, so the loop is cheap.
-			name:    "boundary_top_level_adapted_once_no_amplification",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "x", Type: "dyn"}},
-			expr:    `r.all(i, size(x) > 0)`,
-			values:  map[string]any{"r": make([]int64, 3_500), "x": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")},
-			wantVal: true,
+			name:            "boundary_top_level_adapted_once_no_amplification",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "x", Type: "dyn"}},
+			expr:            `r.all(i, size(x) > 0)`,
+			values:          map[string]any{"r": make([]int64, 3_500), "x": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")},
+			wantUnsupported: true,
 		},
 		{
 			// The bare resolver name is accepted by the pinned protobuf registry.
-			name:    "boundary_nested_any_bare_name_rejected",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": &anypb.Any{TypeUrl: "google.protobuf.Any", Value: []byte{0x0a, 0x00}}},
-			wantErr: true,
+			name:            "boundary_nested_any_bare_name_rejected",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": &anypb.Any{TypeUrl: "google.protobuf.Any", Value: []byte{0x0a, 0x00}}},
+			wantUnsupported: true,
 		},
 		{
-			name:    "boundary_nested_any_dynamic_rejected",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:    `size(x)`,
-			values:  map[string]any{"x": dynamicAny("type.googleapis.com/google.protobuf.Any")},
-			wantErr: true,
+			name:            "boundary_nested_any_dynamic_rejected",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:            `size(x)`,
+			values:          map[string]any{"x": dynamicAny("type.googleapis.com/google.protobuf.Any")},
+			wantUnsupported: true,
 		},
 		{
-			name:    "boundary_nested_numeric_map_rejected",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "dyn"}},
-			expr:    `m[1]`,
-			values:  map[string]any{"m": map[int32]json.RawMessage{1: json.RawMessage("7")}},
-			wantErr: true,
+			name:            "boundary_nested_numeric_map_rejected",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "dyn"}},
+			expr:            `m[1]`,
+			values:          map[string]any{"m": map[int32]json.RawMessage{1: json.RawMessage("7")}},
+			wantUnsupported: true,
 		},
 		{
-			name:    "boundary_expensive_map_key_rejected",
-			runner:  defaultRunner,
-			vars:    []celrun.Variable{{Name: "m", Type: "map"}},
-			expr:    `size(m)`,
-			values:  map[string]any{"m": map[any]any{json.Number("1"): int64(1)}},
-			wantErr: true,
+			name:            "boundary_expensive_map_key_rejected",
+			runner:          defaultRunner,
+			vars:            []celrun.Variable{{Name: "m", Type: "map"}},
+			expr:            `size(m)`,
+			values:          map[string]any{"m": map[any]any{json.Number("1"): int64(1)}},
+			wantUnsupported: true,
 		},
 		{
 			// A container without an expensive leaf is untouched: typed numeric keys still resolve.
@@ -404,6 +405,12 @@ func TestRound6FindingsMatrix(t *testing.T) {
 			got, err := evalValWithin(t, program, tc.values, bound)
 			if tc.checkFn != nil {
 				tc.checkFn(t, got, err)
+				return
+			}
+			if tc.wantUnsupported {
+				if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+					t.Fatalf("Eval = %T (%v), %v; want ErrUnsupportedInput", got, got, err)
+				}
 				return
 			}
 			if tc.wantErr {
@@ -454,38 +461,6 @@ func TestRound6FindingsMatrix(t *testing.T) {
 	})
 
 	// Codex R5 #1: proto == (xs + ys) must not materialize lazy concatList.
-	t.Run("codex_r5_1_proto_equal_concat_no_materialize", func(t *testing.T) {
-		t.Parallel()
-		for _, cfg := range []struct {
-			name   string
-			runner *celrun.Runner
-			n      int
-		}{
-			{name: "default_10k", runner: defaultRunner, n: 10_000},
-			{name: "tight_40", runner: tightRunner, n: 40},
-		} {
-			for _, expr := range []string{`p == (xs + ys)`, `p != (xs + ys)`, `(xs + ys) == p`} {
-				xs := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, cfg.n))}
-				ys := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, cfg.n))}
-				program := check(t, cfg.runner, expr,
-					celrun.Variable{Name: "p", Type: "dyn"},
-					celrun.Variable{Name: "xs", Type: "list<int>"},
-					celrun.Variable{Name: "ys", Type: "list<int>"}).Program
-				got, err := evalValWithin(t, program, map[string]any{
-					"p":  &emptypb.Empty{},
-					"xs": xs,
-					"ys": ys,
-				}, bound)
-				want := expr == `p != (xs + ys)`
-				if err != nil || got != want {
-					t.Fatalf("%s/%s = %v, %v; want %v", cfg.name, expr, got, err, want)
-				}
-				if xs.reads != 0 || ys.reads != 0 {
-					t.Fatalf("%s/%s materialized concatList: xs.reads=%d, ys.reads=%d; want 0, 0", cfg.name, expr, xs.reads, ys.reads)
-				}
-			}
-		}
-	})
 
 	// Codex R5 #2: bool(s) on long invalid string must not clone input inside strconv.ParseBool.
 	t.Run("codex_r5_2_bool_invalid_long_string_o1_alloc", func(t *testing.T) {
@@ -549,4 +524,120 @@ func dynamicAny(typeURL string) *dynamicpb.Message {
 	m := dynamicpb.NewMessage((&anypb.Any{}).ProtoReflect().Descriptor())
 	m.Set(m.Descriptor().Fields().ByName("type_url"), protoreflect.ValueOfString(typeURL))
 	return m
+}
+
+// TestInputKindAdmission pins the closed world of accepted input kinds (input.go):
+// everything outside it is rejected by default with ErrUnsupportedInput, however
+// small, and a lazy value that is rejected fails the whole evaluation even when
+// the expression absorbs it.
+func TestInputKindAdmission(t *testing.T) {
+	t.Parallel()
+	runner := newRunner(t)
+	vars := []celrun.Variable{{Name: "x", Type: "dyn"}}
+	raw := json.RawMessage(`[1,2,3]`)
+	anyShort, err := anypb.New(structpb.NewNumberValue(1))
+	if err != nil {
+		t.Fatalf("anypb.New: %v", err)
+	}
+	dyn := dynamicAny("type.googleapis.com/google.protobuf.Value")
+	type structWithRaw struct{ Payload json.RawMessage }
+	ptr := func(s string) *string { return &s }
+
+	accepted := []struct {
+		name string
+		expr string
+		val  any
+		want any
+	}{
+		{"nil", `x == null`, nil, true},
+		{"int", `x + 1`, int64(5), int64(6)},
+		{"string", `x + "b"`, "a", "ab"},
+		{"bytes", `size(x)`, []byte("abc"), int64(3)},
+		{"small_byte_array", `size(x)`, [16]byte{}, int64(16)},
+		{"slice_any", `size(x)`, []any{int64(1), "a"}, int64(2)},
+		{"map_any", `x.k`, map[string]any{"k": int64(7)}, int64(7)},
+		{"typed_numeric_map", `x[1] == "a"`, map[int32]string{1: "a"}, true},
+		{"pointer", `x == "p"`, ptr("p"), true},
+		{"time", `x == timestamp("2026-01-01T00:00:00Z")`, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), true},
+		{"duration", `x == duration("1s")`, time.Second, true},
+		{"top_level_cel_value", `x + 1`, types.Int(7), int64(8)},
+		{"lazy_any", `x + 1`, func() any { return int64(1) }, int64(2)},
+		{"lazy_cel_value", `x + 1`, func() ref.Val { return types.Int(3) }, int64(4)},
+	}
+	for _, tc := range accepted {
+		t.Run("accepted_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := check(t, runner, tc.expr, vars...).Program.Eval(t.Context(), map[string]any{"x": tc.val})
+			if err != nil || got != tc.want {
+				t.Fatalf("Eval = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		expr string
+		val  any
+	}{
+		{"raw_json", `size(x)`, raw},
+		{"json_number", `x == 0`, json.Number("1")},
+		{"anypb", `size(x)`, anyShort},
+		{"dynamicpb", `size(x)`, dyn},
+		{"structpb", `size(x)`, structpb.NewStringValue("a")},
+		{"protoreflect_value", `size(x)`, protoreflect.ValueOfMessage(anyShort.ProtoReflect())},
+		{"protoreflect_message", `size(x)`, anyShort.ProtoReflect()},
+		{"struct", `x == 1`, struct{ N int }{1}},
+		{"struct_field_raw_json", `1`, structWithRaw{Payload: raw}},
+		{"large_byte_array", `size(x)`, [257]byte{}},
+		{"slice_of_raw_json", `size(x)`, []json.RawMessage{raw}},
+		{"map_of_raw_json", `size(x)`, map[string]json.RawMessage{"k": raw}},
+		{"numeric_map_of_raw_json", `size(x)`, map[int32]json.RawMessage{1: raw}},
+		{"any_slice_with_raw_json", `size(x)`, []any{raw}},
+		{"expensive_map_key", `size(x)`, map[any]any{json.Number("1"): int64(1)}},
+		{"float_map_key", `size(x)`, map[float64]int64{1.5: 1}},
+		{"cel_value_in_slice", `size(x)`, []any{types.String("long")}},
+		{"cel_value_in_map", `size(x)`, map[string]any{"k": types.String("long")}},
+		{"typed_cel_value_slice", `size(x)`, []types.String{"a"}},
+		{"nested_any_envelope", `size(x)`, nestedAnyValue(t, anyShort)},
+		{"chan", `1`, make(chan int)},
+		{"func_with_args", `1`, func(int) any { return nil }},
+		{"complex", `1`, complex(1, 2)},
+		{"lazy_raw_json", `size(x)`, func() any { return raw }},
+		{"lazy_slice_of_raw_json", `size(x)`, func() any { return []any{raw} }},
+		{"lazy_struct", `x == 1`, func() any { return struct{ N int }{1} }},
+	}
+	for _, tc := range rejected {
+		t.Run("rejected_"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := check(t, runner, tc.expr, vars...).Program.Eval(t.Context(), map[string]any{"x": tc.val})
+			if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+				t.Fatalf("Eval = %v, %v; want ErrUnsupportedInput", got, err)
+			}
+		})
+	}
+
+	// A rejected lazy value fails the evaluation even when the expression absorbs it.
+	for _, expr := range []string{`x || true`, `true || x`, `x && false`, `false && x`, `[x].size() > 0 || true`, `has(x.k) || true`} {
+		t.Run("lazy_rejection_not_absorbed_"+expr, func(t *testing.T) {
+			t.Parallel()
+			got, err := check(t, runner, expr, vars...).Program.Eval(t.Context(), map[string]any{"x": func() any { return []any{raw} }})
+			if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) {
+				// `true || x` and `false && x` short-circuit before reading x: no failure is the
+				// correct outcome there because the rejected value was never resolved.
+				if (expr == `true || x` || expr == `false && x`) && err == nil {
+					return
+				}
+				t.Fatalf("Eval(%s) = %v, %v; want ErrUnsupportedInput", expr, got, err)
+			}
+		})
+	}
+
+	// A lazy leaf is read by its header only: a long byte slice is not walked.
+	t.Run("lazy_long_byte_slice_ok", func(t *testing.T) {
+		t.Parallel()
+		got, err := check(t, runner, `size(x)`, vars...).Program.Eval(t.Context(), map[string]any{"x": func() any { return make([]byte, 2<<20) }})
+		if err != nil || got != int64(2<<20) {
+			t.Fatalf("Eval = %v, %v; want %d", got, err, 2<<20)
+		}
+	})
 }
