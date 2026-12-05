@@ -57,6 +57,12 @@ Use `errors.As` to inspect a `*BudgetExceededError`. Missing variables are evalu
 Results use the CEL value's native representation. Unchanged native lists and maps retain their original representation. CEL-constructed lists
 and maps keep CEL-valued elements. When a result contains a lazy concatenation, including a concatenation used as a map key or wrapped in an
 optional value, evaluation copies the concatenated elements within the remaining cost budget before returning.
-Protobuf message construction is rejected while checking. List, string, and bytes concatenation is rejected when the combined size exceeds the
-cost limit, before the values are copied or scanned. Equality, inequality, and `in` apply the same limit to nested list and map traversals.
-`contains` is rejected when the product of the string lengths exceeds the cost limit.
+Protobuf message construction is rejected while checking.
+
+### Size and cost accounting
+
+All aggregate and string operations share a single per-evaluation cost budget enforced before the operation runs:
+
+- **Unified size `S(v) >= 1`**: scalars, empty strings, empty bytes, and empty containers each cost at least `1`; non-empty strings and bytes cost their byte length; lists cost `1 + sum(S(elem))`; maps cost `1 + sum(S(key) + S(val))`.
+- **O(1) size lookup**: preflight input checking records `S(v)` for variable-width native slices, native maps, and protobuf messages. Fixed-width native scalar slices and scalar maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` at construction time.
+- **Shared budget deduction**: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `in`, `contains`, `startsWith`, `endsWith`, `matches`, `size`, string/bytes type conversions, and large list/map literals deduct their charge from the evaluation's shared cost tracker before executing. Map `in` performs an O(1) lookup and charges only the needle size without scanning the map. Overruns trip `ErrBudgetExceeded` immediately and cannot be absorbed by `||` or `&&`.
