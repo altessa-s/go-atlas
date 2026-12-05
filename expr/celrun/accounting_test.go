@@ -277,12 +277,12 @@ type inputAdaptationAccount struct {
 var inputAdaptationAccountingTable = []inputAdaptationAccount{
 	{"nil / Go scalars (bool, int*, uint*, float*, time.Time, time.Duration)", "O(1) value wrap", "1", "0 (fast-path O(1))", "input.go + EvalAttribute", true},
 	{"string / []byte", "O(1) header wrap", "max(1, len(v))", "0 (fast-path O(1))", "input.go + EvalAttribute", true},
-	{"json.RawMessage", "O(len(raw)) json.Unmarshal + tree build", "len(raw)", "len(raw)", "chargeAdaptation (before NativeToValue)", true},
-	{"json.Number", "O(len(num)) decimal/int parse", "len(num)", "len(num)", "chargeAdaptation (before NativeToValue)", true},
-	{"[N]byte (fixed byte array)", "O(N) copy via reflect.New", "N", "N", "chargeAdaptation (before NativeToValue)", true},
+	{"json.RawMessage", "O(len(raw)) json.Unmarshal + tree build", "len(raw)", "0 (adapted once at the boundary)", "input.go preflight + boundary.go adaptInput", true},
+	{"json.Number", "O(len(num)) decimal/int parse", "len(num)", "0 (adapted once at the boundary)", "input.go preflight + boundary.go adaptInput", true},
+	{"[N]byte (fixed byte array)", "O(N) copy via reflect.New", "N", "0 (adapted once at the boundary)", "input.go preflight + boundary.go adaptInput", true},
 	{"native non-byte slices/arrays/maps", "O(1) wrapper (lazy element adapt on access/scan)", "1 + len + child sum", "0 at root; per-elem on access/scan", "input.go + qual/sizeScanner", true},
-	{"*anypb.Any", "O(len(value)) proto.Unmarshal via UnmarshalNew", "1 + len(type_url) + len(value)", "len(type_url) + len(value)", "chargeAdaptation (before UnmarshalNew)", true},
-	{"*dynamicpb.Message (WKT)", "O(S(msg)) pb.Merge via unwrapDynamic", "S(msg) recorded in ptrSizes", "S(msg) (O(1) lookup or bounded scan)", "chargeAdaptation (before unwrapDynamic)", true},
+	{"*anypb.Any", "O(len(value)) proto.Unmarshal via UnmarshalNew", "1 + len(type_url) + len(value); an Any around an Any is rejected", "0 (adapted once at the boundary)", "input.go preflight + boundary.go adaptInput", true},
+	{"*dynamicpb.Message (WKT)", "O(S(msg)) pb.Merge via unwrapDynamic", "S(msg) recorded in ptrSizes", "0 (adapted once at the boundary)", "input.go preflight + boundary.go adaptInput", true},
 	{"other proto.Message / protoreflect", "O(1) protoObj/ProtoList/ProtoMap wrap", "S(msg) recorded in ptrSizes", "0 at wrap; S(field) on equal/scan", "input.go + boundedEqual/sizeScanner", true},
 	{"lazy func() / custom ref.Val adapter", "Application callback or O(1) ref.Val", "1 (trusted adapter)", "chargeAdaptation on returned value + sizeScanner on uncached container", "evalActivation + chargeAdaptation + sizeScanner", true},
 }
@@ -473,9 +473,28 @@ func TestInputAdaptationAccounting(t *testing.T) {
 		{"lazy_raw_json", `size(x)`, func() any { return longRaw }, uint64(len(longRaw))},
 		{"lazy_slice_raw_json", `x == x`, func() any { return []any{longRaw} }, uint64(len(longRaw))},
 		{"lazy_map_raw_json", `x == x`, func() any { return map[string]any{"k": longRaw} }, uint64(len(longRaw))},
+		{"lazy_slice_anypb", `x == x`, func() any { return []*anypb.Any{anyLong} }, uint64(len(anyLong.GetValue()))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if !strings.HasPrefix(tc.name, "lazy_") {
+				// Activation values are adapted once at the boundary (boundary.go): the work is
+				// bounded by the input limit, not charged to the cost limit, and not repeated per
+				// access. A tight cost limit must not reject the value, a small input limit must.
+				prog := checkExprForTest(t, tightRunner, vars, tc.expr)
+				if got, tightErr := prog.Eval(t.Context(), map[string]any{"x": tc.val}); errors.Is(tightErr, ErrBudgetExceeded) {
+					t.Fatalf("tight cost Eval = %v, %v; want no ErrBudgetExceeded", got, tightErr)
+				}
+				inputRunner, newErr := New(WithInputLimit(tc.minCost / 2))
+				if newErr != nil {
+					t.Fatalf("New input-bound: %v", newErr)
+				}
+				prog = checkExprForTest(t, inputRunner, vars, tc.expr)
+				if got, inputErr := prog.Eval(t.Context(), map[string]any{"x": tc.val}); got != nil || !errors.Is(inputErr, ErrBudgetExceeded) {
+					t.Fatalf("input-bound Eval = %v, %v; want ErrBudgetExceeded", got, inputErr)
+				}
+				return
+			}
 			_, used, evalErr := evalCostInternal(t, runner, vars, tc.expr, map[string]any{"x": tc.val})
 			if evalErr != nil {
 				t.Fatalf("evalCostInternal(%s) err = %v", tc.expr, evalErr)

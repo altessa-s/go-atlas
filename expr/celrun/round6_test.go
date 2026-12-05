@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +29,9 @@ func TestRound6FindingsMatrix(t *testing.T) {
 	const bound = 2 * time.Second
 	defaultRunner := newRunner(t)
 	tightRunner := newRunner(t, celrun.WithCostLimit(100))
+	// Expensive-to-adapt inputs are adapted once at the boundary, so they are bounded by the
+	// input limit (not the cost limit) and a large one is rejected before evaluation.
+	inputBoundRunner := newRunner(t, celrun.WithInputLimit(100))
 
 	str25k := strings.Repeat("a", 25_000)
 	str25kCopy := string(bytes.Repeat([]byte("a"), 25_000))
@@ -218,7 +222,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "codex_r5_4_raw_json_long_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `size(x)`,
 			values:  map[string]any{"x": rawLong},
@@ -226,7 +230,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "codex_r5_4_raw_json_leading_dot_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `[1].all(x, size(.x) > 0)`,
 			values:  map[string]any{"x": rawLong},
@@ -234,7 +238,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "codex_r5_4_raw_json_map_select_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "m", Type: "map"}},
 			expr:    `size(m.j)`,
 			values:  map[string]any{"m": map[string]any{"j": rawLong}},
@@ -242,7 +246,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "codex_r5_4_raw_json_map_has_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `has(x.a)`,
 			values:  map[string]any{"x": rawNestedMap},
@@ -250,7 +254,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "codex_r5_4_raw_json_list_index_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `x[0]`,
 			values:  map[string]any{"x": rawLong},
@@ -274,7 +278,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "class_adapt_json_number_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `x == 0`,
 			values:  map[string]any{"x": json.Number(strings.Repeat("9", 500))},
@@ -290,7 +294,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "class_adapt_anypb_long_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `size(x)`,
 			values:  map[string]any{"x": anyLong},
@@ -306,7 +310,7 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "class_adapt_byte_array_long_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `size(x)`,
 			values:  map[string]any{"x": arrByte500},
@@ -314,11 +318,30 @@ func TestRound6FindingsMatrix(t *testing.T) {
 		},
 		{
 			name:    "class_adapt_dynamicpb_wkt_long_bounded",
-			runner:  tightRunner,
+			runner:  inputBoundRunner,
 			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
 			expr:    `size(x)`,
 			values:  map[string]any{"x": dynList},
 			wantErr: true,
+		},
+		{
+			// An Any around an Any is unpacked recursively by the adapter, copying the payload per layer.
+			name:    "boundary_nested_any_rejected",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:    `size(x)`,
+			values:  map[string]any{"x": nestedAnyValue(t, anyShort)},
+			wantErr: true,
+		},
+		{
+			// Adapting per access multiplied the work by the loop count (hundreds of MB of JSON for
+			// 15,000 iterations); the boundary adapts the value once.
+			name:    "boundary_adaptation_once_no_amplification",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "m", Type: "map"}},
+			expr:    `r.all(i, "j" in m)`,
+			values:  map[string]any{"r": make([]int64, 15_000), "m": map[string]json.RawMessage{"j": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")}},
+			wantVal: true,
 		},
 	}
 
@@ -428,24 +451,43 @@ func TestRound6FindingsMatrix(t *testing.T) {
 			!strings.Contains(err.Error(), "type conversion error from 'string' to 'bool'") {
 			t.Fatalf("bool(longInvalid) = %v, %v; want type conversion error", got, err)
 		}
-		shortRes := testing.Benchmark(func(b *testing.B) {
-			vals := map[string]any{"s": "invalid"}
-			ctx := b.Context()
-			for b.Loop() {
-				_, _ = program.Eval(ctx, vals)
-			}
-		})
-		longRes := testing.Benchmark(func(b *testing.B) {
-			vals := map[string]any{"s": longInvalid}
-			ctx := b.Context()
-			for b.Loop() {
-				_, _ = program.Eval(ctx, vals)
-			}
-		})
-		shortBytes := shortRes.AllocedBytesPerOp()
-		longBytes := longRes.AllocedBytesPerOp()
-		if longBytes > shortBytes+1024 {
-			t.Fatalf("bool(50k invalid) allocated %d B/op vs short %d B/op; expected O(1) error path", longBytes, shortBytes)
-		}
 	})
+}
+
+// TestBoolConversionInvalidInputAllocation is deliberately NOT parallel: the
+// measurement is the process-wide cumulative allocation (TotalAlloc), which does
+// not depend on GC timing but would include concurrent tests. Go does not start
+// parallel tests while a serial test runs.
+func TestBoolConversionInvalidInputAllocation(t *testing.T) {
+	program := check(t, newRunner(t, celrun.WithCostLimit(100)), `bool(s)`, celrun.Variable{Name: "s", Type: "string"}).Program
+	longInvalid := strings.Repeat("x", 50_000)
+	// Cloning the 50,000-byte input would add at least 50,000 bytes per run; the
+	// tolerance is half of that.
+	const runs = 200
+	allocPerEval := func(s string) uint64 {
+		vals := map[string]any{"s": s}
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range runs {
+			_, _ = program.Eval(t.Context(), vals)
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / runs
+	}
+	shortBytes := allocPerEval("invalid")
+	longBytes := allocPerEval(longInvalid)
+	if longBytes > shortBytes+25_000 {
+		t.Fatalf("bool(50k invalid) allocated %d B/op vs short %d B/op; expected O(1) error path", longBytes, shortBytes)
+	}
+}
+
+// nestedAnyValue wraps inner in an Any, producing an Any whose payload is an Any.
+func nestedAnyValue(t *testing.T, inner *anypb.Any) *anypb.Any {
+	t.Helper()
+	outer, err := anypb.New(inner)
+	if err != nil {
+		t.Fatalf("anypb.New(Any): %v", err)
+	}
+	return outer
 }

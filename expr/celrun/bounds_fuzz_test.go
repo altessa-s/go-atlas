@@ -131,9 +131,9 @@ func FuzzEvalBounds(f *testing.F) {
 		celrun.Variable{Name: "p", Type: "dyn"}, celrun.Variable{Name: "xs", Type: "list<int>"}, celrun.Variable{Name: "ys", Type: "list<int>"}).Program
 	boolConv := check(f, newRunner(f, celrun.WithCostLimit(100)), `bool(s)`,
 		celrun.Variable{Name: "s", Type: "string"}).Program
-	adaptSize := check(f, newRunner(f, celrun.WithCostLimit(100)), `size(x)`,
+	adaptSize := check(f, newRunner(f, celrun.WithInputLimit(100)), `size(x)`,
 		celrun.Variable{Name: "x", Type: "dyn"}).Program
-	adaptNum := check(f, newRunner(f, celrun.WithCostLimit(100)), `x == 0`,
+	adaptNum := check(f, newRunner(f, celrun.WithInputLimit(100)), `x == 0`,
 		celrun.Variable{Name: "x", Type: "dyn"}).Program
 
 	largeNestedMap := map[string]any{"a": make([]any, 50_000)}
@@ -382,7 +382,7 @@ func FuzzEvalBounds(f *testing.F) {
 			}
 		}
 
-		// Input adaptation charges raw JSON, json.Number, and *anypb.Any before adaptation.
+		// Expensive-to-adapt inputs (raw JSON, json.Number, *anypb.Any) are bounded by the input limit before the one-time boundary adaptation.
 		rawJSON := json.RawMessage(`"` + text + `"`)
 		got, err = adaptSize.Eval(t.Context(), map[string]any{"x": rawJSON})
 		if len(rawJSON) > 100 {
