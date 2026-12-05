@@ -79,6 +79,23 @@ func (t Scope) Rollback() error {
 	return nil
 }
 
+// ReadOnlyTx runs a read-only operation on a pool connection. A retry starts
+// a fresh transaction with its own local settings.
+func (p Pool) ReadOnlyTx(ctx context.Context, run func(*sql.Tx) error) error {
+	_, conn, err := start(ctx, p.DB, func(c *sql.Conn) (struct{}, error) {
+		tx, err := c.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		return struct{}{}, run(tx)
+	})
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return err
+}
+
 // ExecContext runs a standalone statement. Explicit transactions execute
 // their own statements on *sql.Tx.
 func (p Pool) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {

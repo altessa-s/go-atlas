@@ -5,8 +5,11 @@
 package sqldb_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -16,6 +19,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/altessa-s/go-slogx/handler/masking"
 
 	"github.com/altessa-s/go-atlas/internal/testhelpers"
 	"github.com/altessa-s/go-atlas/reliability/outbox"
@@ -230,6 +235,33 @@ func TestWatchDeliversAndResubscribes(t *testing.T) {
 
 		cancel()
 		require.NoError(t, <-done)
+	})
+}
+
+func TestWatchLogsSubscriptionFailureAsText(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		handler, err := masking.New(slog.NewJSONHandler(&buf, nil), masking.WithDefaults(true))
+		require.NoError(t, err)
+		db, _ := testhelpers.NewFakeSQL(t, ok)
+		listener := &fakeListener{subs: []chan struct{}{nil}}
+		store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithListener(listener), sqldb.WithLogger(slog.New(handler)))
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- store.Watch(ctx, func() {}) }()
+		synctest.Wait()
+		cancel()
+		require.NoError(t, <-done)
+
+		var record struct {
+			Error string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+		require.Equal(t, errBoom.Error(), record.Error)
 	})
 }
 
