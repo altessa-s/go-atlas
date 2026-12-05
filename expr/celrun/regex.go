@@ -25,20 +25,21 @@ var (
 	errInvalidRegex = errors.New("invalid matches argument")
 )
 
-func checkRegex(pattern string) error {
+func checkRegex(pattern string) (int, error) {
 	if len(pattern) > regexLimit {
-		return errRegexLimit
+		return 0, errRegexLimit
 	}
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
-		return errInvalidRegex
+		return 0, errInvalidRegex
 	}
 	// Count expansion before Simplify or Compile can expand bounded repeats.
 	// Reserve the final match and initial fail instructions.
-	if regexWork(parsed) > regexLimit-2 {
-		return errRegexLimit
+	work := regexWork(parsed)
+	if work > regexLimit-2 {
+		return 0, errRegexLimit
 	}
-	return nil
+	return work, nil
 }
 
 // regexWork conservatively counts instructions and work spent on expanded nodes.
@@ -75,10 +76,11 @@ func planMatches(limit uint64) interpreter.InterpretableDecoratorV2 {
 			return node, nil
 		}
 		var compiled *regexp.Regexp
+		var compiledWork int
 		if constant, ok := call.Args()[1].(interpreter.InterpretableConst); ok {
 			if pattern, ok := constant.Value().(types.String); ok {
 				var err error
-				compiled, err = compileRegex(string(pattern))
+				compiled, compiledWork, err = compileRegex(string(pattern))
 				if err != nil {
 					return nil, err
 				}
@@ -88,49 +90,67 @@ func planMatches(limit uint64) interpreter.InterpretableDecoratorV2 {
 			call: call,
 			lhs:  call.Args()[0],
 			rhs:  call.Args()[1],
-			op: func(frame *interpreter.ExecutionFrame, id int64, lhs, rhs ref.Val) ref.Val {
-				input, inputOK := lhs.(types.String)
-				pattern, patternOK := rhs.(types.String)
-				if !inputOK || !patternOK {
-					deductCost(frame, id, 1)
-					return types.NoSuchOverloadErr()
-				}
-				base := uint64(len(input))
-				if compiled == nil {
-					base = safeAddUint64(base, uint64(len(pattern)))
-				}
-				celCost := cost.SafeMultiply(
-					cost.SafeMultiplyByFactor(safeAddUint64(uint64(len(input)), 1), cost.StringTraversalCostFactor),
-					cost.SafeMultiplyByFactor(uint64(len(pattern)), cost.RegexStringLengthCostFactor),
-				)
-				deductCost(frame, id, max(1, max(base, celCost)))
-
-				re := compiled
-				if re == nil {
-					var err error
-					re, err = compileRegex(string(pattern))
-					if errors.Is(err, errRegexLimit) {
-						return exceedBudget(frame, id, limit)
-					}
-					if err != nil {
-						return types.WrapErr(err)
-					}
-				}
-				return types.Bool(re.MatchString(string(input)))
-			},
+			op:   matchEvalOp(limit, compiled, compiledWork),
 		}, nil
 	}
 }
 
-func compileRegex(pattern string) (*regexp.Regexp, error) {
-	if err := checkRegex(pattern); err != nil {
-		return nil, err
+func matchEvalOp(limit uint64, compiled *regexp.Regexp, compiledWork int) binaryOp {
+	return func(frame *interpreter.ExecutionFrame, id int64, lhs, rhs ref.Val) ref.Val {
+		input, inputOK := lhs.(types.String)
+		pattern, patternOK := rhs.(types.String)
+		if !inputOK || !patternOK {
+			deductCost(frame, id, 1)
+			return types.NoSuchOverloadErr()
+		}
+		re := compiled
+		patWork := uint64(max(0, compiledWork))
+		var compileRem uint64
+		if re == nil {
+			if len(pattern) > regexLimit {
+				return exceedBudget(frame, id, limit)
+			}
+			parseCost := max(1, uint64(len(pattern)))
+			deductCost(frame, id, parseCost)
+			work, err := checkRegex(string(pattern))
+			if errors.Is(err, errRegexLimit) {
+				return exceedBudget(frame, id, limit)
+			}
+			if err != nil {
+				return types.WrapErr(err)
+			}
+			patWork = uint64(max(0, work))
+			compileRem = max(parseCost, patWork) - parseCost
+		}
+		patLen := max(uint64(len(pattern)), patWork)
+		celCost := cost.SafeMultiply(
+			cost.SafeMultiplyByFactor(safeAddUint64(uint64(len(input)), 1), cost.StringTraversalCostFactor),
+			cost.SafeMultiplyByFactor(patLen, cost.RegexStringLengthCostFactor),
+		)
+		matchCost := max(1, max(uint64(len(input)), celCost))
+		deductCost(frame, id, safeAddUint64(compileRem, matchCost))
+
+		if re == nil {
+			var err error
+			re, err = regexp.Compile(string(pattern))
+			if err != nil {
+				return types.WrapErr(errInvalidRegex)
+			}
+		}
+		return types.Bool(re.MatchString(string(input)))
+	}
+}
+
+func compileRegex(pattern string) (*regexp.Regexp, int, error) {
+	work, err := checkRegex(pattern)
+	if err != nil {
+		return nil, 0, err
 	}
 	compiled, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, errInvalidRegex
+		return nil, 0, errInvalidRegex
 	}
-	return compiled, nil
+	return compiled, work, nil
 }
 
 type regexLiteralValidator struct{}
@@ -152,7 +172,7 @@ func (regexLiteralValidator) Validate(_ *cel.Env, _ cel.ValidatorConfig, tree *a
 		if !ok {
 			continue
 		}
-		if err := checkRegex(string(pattern)); err != nil {
+		if _, err := checkRegex(string(pattern)); err != nil {
 			issues.ReportErrorAtID(args[index].ID(), "%s", err)
 		}
 	}

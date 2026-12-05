@@ -5,8 +5,12 @@
 package celrun
 
 import (
+	"fmt"
 	"math"
 	"reflect"
+	"strconv"
+	"strings"
+	"time"
 	"unicode/utf8"
 
 	"cel.dev/cel-go/common/cost"
@@ -56,12 +60,18 @@ import (
 //         scanning the map.
 
 const (
-	binaryArity       = 2
-	mapPairArity      = 2
-	containsDivisor   = 100
-	containsRoundBias = containsDivisor - 1
-	lazyVarsInitCap   = 4
-	celrunChargeFn    = "\x00celrun.charge"
+	binaryArity              = 2
+	mapPairArity             = 2
+	containsDivisor          = 100
+	containsRoundBias        = containsDivisor - 1
+	lazyVarsInitCap          = 4
+	timezoneLoadCost         = 500
+	maxTimezoneOffsetHours   = 23
+	maxTimezoneOffsetMinutes = 59
+	minutesPerHour           = 60
+	secondsPerMinute         = 60
+	nanosPerMillisecond      = 1_000_000
+	celrunChargeFn           = "\x00celrun.charge"
 )
 
 type chargeCall struct{}
@@ -146,6 +156,54 @@ func (s *evalSizes) recordNativeMap(v reflect.Value, size uint64) {
 		s.mapSizes = make(map[mapSizeKey]uint64)
 	}
 	s.mapSizes[mapSizeKey{ptr: v.Pointer(), typ: v.Type()}] = size
+}
+
+func (s *evalSizes) invalidateMutableList(mut traits.MutableLister) {
+	if s == nil || mut == nil {
+		return
+	}
+	if s.ptrSizes != nil {
+		delete(s.ptrSizes, mut)
+	}
+	if s.mutableKeys != nil {
+		if prev, exists := s.mutableKeys[mut]; exists {
+			delete(s.sliceSizes, prev)
+			delete(s.mutableKeys, mut)
+		}
+	}
+}
+
+func (s *evalSizes) recordDeepSize(val ref.Val, size uint64) {
+	if s == nil || val == nil {
+		return
+	}
+	if mut, isMutable := val.(traits.MutableLister); isMutable {
+		s.recordMutableList(mut, size)
+		return
+	}
+	s.recordPtr(val, size)
+	// Never call Value() on a lazy concatList, which would materialize all elements.
+	if reflect.TypeOf(val) == concatListType {
+		return
+	}
+	raw := val.Value()
+	if raw == nil {
+		return
+	}
+	rv := reflect.ValueOf(raw)
+	switch rv.Kind() {
+	case reflect.Slice:
+		if rv.Len() > 0 && !isFixedScalarKind(rv.Type().Elem().Kind()) {
+			s.recordNativeSlice(rv, size)
+		}
+	case reflect.Map:
+		if rv.Len() > 0 && !isFixedScalarMapType(rv.Type()) {
+			s.recordNativeMap(rv, size)
+		}
+	case reflect.Pointer:
+		s.recordPtr(raw, size)
+	default:
+	}
 }
 
 func (s *evalSizes) recordMutableList(mut traits.MutableLister, size uint64) {
@@ -323,7 +381,9 @@ func (u *boundedUnary) Exec(frame *interpreter.ExecutionFrame) ref.Val {
 
 type boundedList struct {
 	interpreter.InterpretableConstructor
-	limit uint64
+	elems   []interpreter.InterpretableV2
+	adapter types.Adapter
+	limit   uint64
 }
 
 func (b *boundedList) Eval(ctx interpreter.Activation) ref.Val {
@@ -331,31 +391,50 @@ func (b *boundedList) Eval(ctx interpreter.Activation) ref.Val {
 }
 
 func (b *boundedList) Exec(frame *interpreter.ExecutionFrame) ref.Val {
-	if n := len(b.InitVals()); n > cost.ListCreateBaseCost {
-		deductCost(frame, b.ID(), uint64(n-cost.ListCreateBaseCost))
-	}
-	res := b.InterpretableConstructor.Exec(frame)
-	if sizes := evalSizesFromFrame(frame); sizes != nil && !types.IsUnknownOrError(res) {
-		if list, ok := res.(traits.Lister); ok {
-			if elems, ok := list.Value().([]ref.Val); ok {
-				total := uint64(1)
-				for _, elem := range elems {
-					elemSize, ok := sizes.deepSize(frame, b.ID(), b.limit, elem)
-					if !ok {
-						return types.WrapErr(&BudgetExceededError{})
-					}
+	deductCost(frame, b.ID(), max(cost.ListCreateBaseCost, uint64(len(b.elems))))
+	elemVals := make([]ref.Val, len(b.elems))
+	var unk *types.Unknown
+	sizes := evalSizesFromFrame(frame)
+	total := uint64(1)
+	allKnown := sizes != nil
+	for i, elem := range b.elems {
+		elemVal := elem.Exec(frame)
+		switch v := elemVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
+		default:
+			if allKnown {
+				if elemSize, ok := sizes.peekDeepSize(elemVal, 0); ok {
 					total = safeAddUint64(total, elemSize)
+				} else {
+					allKnown = false
 				}
-				sizes.recordPtr(res, total)
 			}
 		}
+		elemVals[i] = elemVal
+	}
+	if unk != nil {
+		return unk
+	}
+	res := types.NewRefValList(b.adapter, elemVals)
+	if allKnown {
+		sizes.recordPtr(res, total)
 	}
 	return res
 }
 
 type boundedMap struct {
 	interpreter.InterpretableConstructor
-	limit uint64
+	keys    []interpreter.InterpretableV2
+	vals    []interpreter.InterpretableV2
+	adapter types.Adapter
+	limit   uint64
 }
 
 func (b *boundedMap) Eval(ctx interpreter.Activation) ref.Val {
@@ -363,30 +442,155 @@ func (b *boundedMap) Eval(ctx interpreter.Activation) ref.Val {
 }
 
 func (b *boundedMap) Exec(frame *interpreter.ExecutionFrame) ref.Val {
-	if entries := len(b.InitVals()) / mapPairArity; entries > cost.MapCreateBaseCost {
-		deductCost(frame, b.ID(), uint64(entries-cost.MapCreateBaseCost))
-	}
-	res := b.InterpretableConstructor.Exec(frame)
-	if sizes := evalSizesFromFrame(frame); sizes != nil && !types.IsUnknownOrError(res) {
-		if m, ok := res.(traits.Mapper); ok {
-			if entries, ok := m.Value().(map[ref.Val]ref.Val); ok {
-				total := uint64(1)
-				for key, elem := range entries {
-					keySize, ok := sizes.deepSize(frame, b.ID(), b.limit, key)
-					if !ok {
-						return types.WrapErr(&BudgetExceededError{})
-					}
-					elemSize, ok := sizes.deepSize(frame, b.ID(), b.limit, elem)
-					if !ok {
-						return types.WrapErr(&BudgetExceededError{})
-					}
-					total = safeAddUint64(total, safeAddUint64(keySize, elemSize))
-				}
-				sizes.recordPtr(res, total)
+	deductCost(frame, b.ID(), max(cost.MapCreateBaseCost, uint64(len(b.keys))))
+	entries := make(map[ref.Val]ref.Val, len(b.keys))
+	var unk *types.Unknown
+	for i, key := range b.keys {
+		keyVal := key.Exec(frame)
+		switch v := keyVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
 			}
+		}
+		valVal := b.vals[i].Exec(frame)
+		switch v := valVal.(type) {
+		case *types.Err:
+			return v
+		case *types.Unknown:
+			if unk == nil {
+				unk = v
+			} else {
+				unk = types.MergeUnknowns(unk, v)
+			}
+		}
+		if unk != nil {
+			continue
+		}
+		if s, ok := keyVal.(types.String); ok && len(s) > 0 {
+			deductCost(frame, b.ID(), uint64(len(s)))
+		}
+		entries[keyVal] = valVal
+	}
+	if unk != nil {
+		return unk
+	}
+	res := types.NewRefValMap(b.adapter, entries)
+	if sizes := evalSizesFromFrame(frame); sizes != nil {
+		total := uint64(1)
+		allKnown := true
+		for key, elem := range entries {
+			keySize, ok := sizes.peekDeepSize(key, 0)
+			if !ok {
+				allKnown = false
+				break
+			}
+			elemSize, ok := sizes.peekDeepSize(elem, 0)
+			if !ok {
+				allKnown = false
+				break
+			}
+			total = safeAddUint64(total, safeAddUint64(keySize, elemSize))
+		}
+		if allKnown {
+			sizes.recordPtr(res, total)
 		}
 	}
 	return res
+}
+
+type boundedAttr struct {
+	interpreter.InterpretableAttribute
+	fac interpreter.AttributeFactory
+}
+
+func (b *boundedAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attribute, error) {
+	switch q := qual.(type) {
+	case interpreter.ConstantQualifier:
+		if charge := stringQualifierCharge(q); charge > 0 {
+			qual = &boundedConstQual{ConstantQualifier: q, charge: charge}
+		}
+	case interpreter.Attribute:
+		qual = &boundedAttrQual{id: q.ID(), attr: q, optional: q.IsOptional(), fac: b.fac}
+	}
+	_, err := b.InterpretableAttribute.AddQualifier(qual)
+	return b, err
+}
+
+type boundedConstQual struct {
+	interpreter.ConstantQualifier
+	charge uint64
+}
+
+func (q *boundedConstQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
+	chargeQualify(vars, q.ID(), q.charge)
+	return q.ConstantQualifier.Qualify(vars, obj)
+}
+
+func (q *boundedConstQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
+	chargeQualify(vars, q.ID(), q.charge)
+	return q.ConstantQualifier.QualifyIfPresent(vars, obj, presenceOnly)
+}
+
+type boundedAttrQual struct {
+	id       int64
+	attr     interpreter.Attribute
+	optional bool
+	fac      interpreter.AttributeFactory
+}
+
+func (q *boundedAttrQual) ID() int64        { return q.id }
+func (q *boundedAttrQual) IsOptional() bool { return q.optional }
+
+func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpreter.Qualifier, error) {
+	val, err := q.attr.Resolve(vars)
+	if err != nil {
+		return nil, err
+	}
+	constQual, err := q.fac.NewQualifier(nil, q.id, val, q.optional)
+	if err != nil {
+		return nil, err
+	}
+	chargeQualify(vars, q.id, stringQualifierCharge(constQual))
+	return constQual, nil
+}
+
+func (q *boundedAttrQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
+	qual, err := q.resolveQualifier(vars)
+	if err != nil {
+		return nil, err
+	}
+	return qual.Qualify(vars, obj)
+}
+
+func (q *boundedAttrQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
+	qual, err := q.resolveQualifier(vars)
+	if err != nil {
+		return nil, false, err
+	}
+	return qual.QualifyIfPresent(vars, obj, presenceOnly)
+}
+
+func chargeQualify(vars interpreter.Activation, id int64, charge uint64) {
+	if charge == 0 {
+		return
+	}
+	if frame, ok := vars.(*interpreter.ExecutionFrame); ok {
+		deductCost(frame, id, charge)
+	}
+}
+
+func stringQualifierCharge(qual interpreter.Qualifier) uint64 {
+	if cq, ok := qual.(interpreter.ConstantQualifier); ok {
+		if s, isStr := cq.Value().(types.String); isStr && len(s) > 0 {
+			return uint64(len(s))
+		}
+	}
+	return 0
 }
 
 func labelErr(id int64, val ref.Val) ref.Val {
@@ -396,16 +600,44 @@ func labelErr(id int64, val ref.Val) ref.Val {
 	return val
 }
 
-// planAggregateBounds wraps operators and collection constructors so they charge
-// the evaluation's shared cost budget before scanning, copying, or allocating.
-func planAggregateBounds(limit uint64) interpreter.InterpretableDecoratorV2 {
+// planAggregateBounds wraps operators, attribute qualifiers, and collection constructors
+// so they charge the evaluation's shared cost budget before scanning, copying, or allocating.
+func planAggregateBounds(limit uint64, adapter types.Adapter, provider types.Provider) interpreter.InterpretableDecoratorV2 {
+	attrFac := interpreter.NewAttributeFactory(nil, adapter, provider)
 	return func(node interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+		if _, already := node.(*boundedAttr); already {
+			return node, nil
+		}
+		if attr, ok := node.(interpreter.InterpretableAttribute); ok {
+			return &boundedAttr{InterpretableAttribute: attr, fac: attrFac}, nil
+		}
 		if ctor, ok := node.(interpreter.InterpretableConstructor); ok {
 			switch ctor.Type() {
 			case types.ListType:
-				return &boundedList{InterpretableConstructor: ctor, limit: limit}, nil
+				return &boundedList{
+					InterpretableConstructor: ctor,
+					elems:                    ctor.InitVals(),
+					adapter:                  adapter,
+					limit:                    limit,
+				}, nil
 			case types.MapType:
-				return &boundedMap{InterpretableConstructor: ctor, limit: limit}, nil
+				initVals := ctor.InitVals()
+				if len(initVals)%mapPairArity != 0 {
+					return nil, fmt.Errorf("map constructor has odd init value count: %d", len(initVals))
+				}
+				keys := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
+				vals := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
+				for i := 0; i < len(initVals); i += mapPairArity {
+					keys = append(keys, initVals[i])
+					vals = append(vals, initVals[i+1])
+				}
+				return &boundedMap{
+					InterpretableConstructor: ctor,
+					keys:                     keys,
+					vals:                     vals,
+					adapter:                  adapter,
+					limit:                    limit,
+				}, nil
 			default:
 				return node, nil
 			}
@@ -479,6 +711,11 @@ func binaryBoundOp(function string, limit uint64) binaryOp {
 		return boundedAffix(true)
 	case overloads.EndsWith:
 		return boundedAffix(false)
+	case overloads.TimeGetFullYear, overloads.TimeGetMonth, overloads.TimeGetDayOfYear,
+		overloads.TimeGetDayOfMonth, overloads.TimeGetDate, overloads.TimeGetDayOfWeek,
+		overloads.TimeGetHours, overloads.TimeGetMinutes, overloads.TimeGetSeconds,
+		overloads.TimeGetMilliseconds:
+		return boundedTimestampWithTz(function)
 	default:
 		return nil
 	}
@@ -542,12 +779,16 @@ func addBoundedLists(frame *interpreter.ExecutionFrame, id int64, limit uint64, 
 	deductCost(frame, id, charge)
 
 	res := left.Add(right)
-	if sizes != nil && lSizeOK && rSizeOK && !types.IsUnknownOrError(res) {
-		resSize := safeAddUint64(lSize, rSize-1)
-		if mut, isMutable := res.(traits.MutableLister); isMutable {
-			sizes.recordMutableList(mut, resSize)
-		} else {
-			sizes.recordPtr(res, resSize)
+	if sizes != nil && !types.IsUnknownOrError(res) {
+		if lSizeOK && rSizeOK {
+			resSize := safeAddUint64(lSize, rSize-1)
+			if mut, isMutable := res.(traits.MutableLister); isMutable {
+				sizes.recordMutableList(mut, resSize)
+			} else {
+				sizes.recordPtr(res, resSize)
+			}
+		} else if mut, isMutable := res.(traits.MutableLister); isMutable {
+			sizes.invalidateMutableList(mut)
 		}
 	}
 	return res
@@ -617,8 +858,32 @@ func equalCost(
 		}
 		return containerEqualCost(frame, sizes, id, limit, lhs, rhs, l, r)
 	default:
+		return protoEqualCost(frame, sizes, id, limit, lhs, rhs)
+	}
+}
+
+func protoEqualCost(
+	frame *interpreter.ExecutionFrame,
+	sizes *evalSizes,
+	id int64,
+	limit uint64,
+	lhs, rhs ref.Val,
+) (uint64, bool) {
+	if _, lProto := lhs.Value().(proto.Message); !lProto {
 		return 1, true
 	}
+	if _, rProto := rhs.Value().(proto.Message); !rProto {
+		return 1, true
+	}
+	ls, ok := sizes.deepSize(frame, id, limit, lhs)
+	if !ok {
+		return 0, false
+	}
+	rs, ok := sizes.deepSize(frame, id, limit, rhs)
+	if !ok {
+		return 0, false
+	}
+	return max(ls, rs), true
 }
 
 func containerEqualCost(
@@ -673,16 +938,30 @@ func boundedIn(limit uint64) binaryOp {
 			if !ok {
 				return types.WrapErr(&BudgetExceededError{})
 			}
-			needleSize, ok := sizes.deepSize(frame, id, limit, needle)
-			if !ok {
-				return types.WrapErr(&BudgetExceededError{})
+			charge := haySize
+			if !isSimpleNeedle(needle) {
+				needleSize, ok := sizes.deepSize(frame, id, limit, needle)
+				if !ok {
+					return types.WrapErr(&BudgetExceededError{})
+				}
+				charge = max(haySize, safeMulUint64(n, needleSize))
 			}
-			deductCost(frame, id, max(haySize, safeMulUint64(n, needleSize)))
+			deductCost(frame, id, charge)
 			return hay.Contains(needle)
 		default:
 			deductCost(frame, id, 1)
 			return types.MaybeNoSuchOverloadErr(haystack)
 		}
+	}
+}
+
+func isSimpleNeedle(val ref.Val) bool {
+	switch val.(type) {
+	case types.String, types.Bytes, types.Bool, types.Int, types.Uint, types.Double,
+		types.Duration, types.Timestamp, types.Null, *types.Type:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -697,15 +976,16 @@ const (
 
 func boundedCompare(op compareOp) binaryOp {
 	return func(frame *interpreter.ExecutionFrame, id int64, lhs, rhs ref.Val) ref.Val {
+		cmp, ok := lhs.(traits.Comparer)
+		if !ok {
+			deductCost(frame, id, 1)
+			return types.MaybeNoSuchOverloadErr(lhs)
+		}
 		if isNaNDouble(lhs) || isNaNDouble(rhs) {
 			deductCost(frame, id, 1)
 			return types.False
 		}
 		deductCost(frame, id, compareCharge(lhs, rhs))
-		cmp, ok := lhs.(traits.Comparer)
-		if !ok {
-			return types.MaybeNoSuchOverloadErr(lhs)
-		}
 		return evalCompareResult(op, cmp.Compare(rhs))
 	}
 }
@@ -775,6 +1055,10 @@ func boundedContains(limit uint64) binaryOp {
 			deductCost(frame, id, 1)
 			return types.MaybeNoSuchOverloadErr(rhs)
 		}
+		if len(sub) == 0 || len(sub) > len(text) {
+			deductCost(frame, id, 1)
+			return types.StringContains(text, sub)
+		}
 		if productExceeds(limit, len(text), len(sub)) {
 			return exceedBudget(frame, id, limit)
 		}
@@ -829,13 +1113,101 @@ func boundedConvert(target ref.Type) unaryOp {
 	return func(frame *interpreter.ExecutionFrame, id int64, arg ref.Val) ref.Val {
 		switch v := arg.(type) {
 		case types.String:
-			deductCost(frame, id, max(1, uint64(len(v))))
+			if target == types.StringType || target == types.BoolType {
+				deductCost(frame, id, 1)
+			} else {
+				deductCost(frame, id, max(1, uint64(len(v))))
+			}
 		case types.Bytes:
-			deductCost(frame, id, max(1, uint64(len(v))))
+			if target == types.BytesType {
+				deductCost(frame, id, 1)
+			} else {
+				deductCost(frame, id, max(1, uint64(len(v))))
+			}
 		default:
 			deductCost(frame, id, 1)
 		}
 		return arg.ConvertToType(target)
+	}
+}
+
+func boundedTimestampWithTz(function string) binaryOp {
+	return func(frame *interpreter.ExecutionFrame, id int64, lhs, rhs ref.Val) ref.Val {
+		tsVal, tsOK := lhs.(types.Timestamp)
+		tzVal, tzOK := rhs.(types.String)
+		if !tsOK || !tzOK {
+			deductCost(frame, id, 1)
+			return types.NoSuchOverloadErr()
+		}
+		tzStr := string(tzVal)
+		deductCost(frame, id, max(1, uint64(len(tzStr))))
+		inTZ, err := evalInTimeZone(frame, id, tsVal.Time, tzStr)
+		if err != nil {
+			return types.NewErrFromString(err.Error())
+		}
+		return extractTimeField(function, inTZ)
+	}
+}
+
+func evalInTimeZone(frame *interpreter.ExecutionFrame, id int64, ts time.Time, tzStr string) (time.Time, error) {
+	hrStr, minStr, hasColon := strings.Cut(tzStr, ":")
+	if !hasColon {
+		if tzStr != "" && tzStr != "UTC" && tzStr != "Local" {
+			deductCost(frame, id, timezoneLoadCost)
+		}
+		loc, err := time.LoadLocation(tzStr)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return ts.In(loc), nil
+	}
+	hr, err := strconv.Atoi(hrStr)
+	if err != nil {
+		return time.Time{}, err
+	}
+	mins, err := strconv.Atoi(minStr)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if hr < -maxTimezoneOffsetHours || hr > maxTimezoneOffsetHours {
+		return time.Time{}, fmt.Errorf("timezone offset hours out of range [-23, 23]: %s", tzStr)
+	}
+	if mins < 0 || mins > maxTimezoneOffsetMinutes {
+		return time.Time{}, fmt.Errorf("timezone offset minutes out of range [0, 59]: %s", tzStr)
+	}
+	var offset int
+	if tzStr[0] == '-' {
+		offset = hr*minutesPerHour - mins
+	} else {
+		offset = hr*minutesPerHour + mins
+	}
+	return ts.In(time.FixedZone("", offset*secondsPerMinute)), nil
+}
+
+func extractTimeField(function string, t time.Time) ref.Val {
+	switch function {
+	case overloads.TimeGetFullYear:
+		return types.Int(t.Year())
+	case overloads.TimeGetMonth:
+		return types.Int(int(t.Month()) - 1)
+	case overloads.TimeGetDayOfYear:
+		return types.Int(t.YearDay() - 1)
+	case overloads.TimeGetDayOfMonth:
+		return types.Int(t.Day() - 1)
+	case overloads.TimeGetDate:
+		return types.Int(t.Day())
+	case overloads.TimeGetDayOfWeek:
+		return types.Int(t.Weekday())
+	case overloads.TimeGetHours:
+		return types.Int(t.Hour())
+	case overloads.TimeGetMinutes:
+		return types.Int(t.Minute())
+	case overloads.TimeGetSeconds:
+		return types.Int(t.Second())
+	case overloads.TimeGetMilliseconds:
+		return types.Int(t.Nanosecond() / nanosPerMillisecond)
+	default:
+		return types.NoSuchOverloadErr()
 	}
 }
 
@@ -903,6 +1275,9 @@ func (s *evalSizes) peekListSize(list traits.Lister) (uint64, bool) {
 		return safeAddUint64(1, n), true
 	}
 	if elems, ok := raw.([]ref.Val); ok {
+		if len(elems) == 0 {
+			return 1, true
+		}
 		if s == nil || s.sliceSizes == nil {
 			return 0, false
 		}
@@ -915,11 +1290,22 @@ func (s *evalSizes) peekListSize(list traits.Lister) (uint64, bool) {
 		if rv.Len() == 0 {
 			return 1, true
 		}
+		if isFixedScalarKind(rv.Type().Elem().Kind()) {
+			return safeAddUint64(1, n), true
+		}
 		if s == nil || s.sliceSizes == nil {
 			return 0, false
 		}
 		sz, ok := s.sliceSizes[sliceSizeKey{elem: rv.Index(0).Addr().Interface(), length: rv.Len()}]
 		return sz, ok
+	case reflect.Array:
+		if rv.Len() == 0 {
+			return 1, true
+		}
+		if isFixedScalarKind(rv.Type().Elem().Kind()) {
+			return safeAddUint64(1, n), true
+		}
+		return 0, false
 	case reflect.Pointer:
 		return s.lookupPtr(raw)
 	default:
@@ -965,9 +1351,10 @@ func (s *evalSizes) deepSize(frame *interpreter.ExecutionFrame, id int64, limit 
 		return sz, true
 	}
 	sc := sizeScanner{
-		frame:     frame,
-		sizes:     s,
-		remaining: remainingBudget(frame, limit),
+		frame: frame,
+		id:    id,
+		limit: limit,
+		sizes: s,
 	}
 	sz := sc.scan(val, 0)
 	if sc.interrupted {
@@ -977,26 +1364,55 @@ func (s *evalSizes) deepSize(frame *interpreter.ExecutionFrame, id int64, limit 
 		exceedBudget(frame, id, limit)
 		return 0, false
 	}
-	if s != nil {
-		s.recordPtr(val, sz)
-	}
+	s.recordDeepSize(val, sz)
 	return sz, true
 }
 
 type sizeScanner struct {
 	frame       *interpreter.ExecutionFrame
+	id          int64
+	limit       uint64
 	sizes       *evalSizes
-	remaining   uint64
+	workSpent   uint64
+	accSize     uint64
 	exceeded    bool
 	interrupted bool
 }
 
-func (sc *sizeScanner) spend(n uint64) bool {
-	if n > sc.remaining {
+func (sc *sizeScanner) remainingBudget() uint64 {
+	if sc.frame != nil && sc.frame.CostTracker() != nil {
+		return remainingBudget(sc.frame, sc.limit)
+	}
+	if sc.workSpent >= sc.limit {
+		return 0
+	}
+	return sc.limit - sc.workSpent
+}
+
+func (sc *sizeScanner) remainingSize() uint64 {
+	rem := sc.remainingBudget()
+	if sc.accSize >= rem {
+		return 0
+	}
+	return rem - sc.accSize
+}
+
+func (sc *sizeScanner) chargeStep() bool {
+	if 1 > sc.remainingBudget() {
 		sc.exceeded = true
 		return false
 	}
-	sc.remaining -= n
+	sc.workSpent = safeAddUint64(sc.workSpent, 1)
+	deductCost(sc.frame, sc.id, 1)
+	return true
+}
+
+func (sc *sizeScanner) accountSize(n uint64) bool {
+	if n > sc.remainingSize() {
+		sc.exceeded = true
+		return false
+	}
+	sc.accSize = safeAddUint64(sc.accSize, n)
 	return true
 }
 
@@ -1020,14 +1436,14 @@ func (sc *sizeScanner) scan(val ref.Val, depth int) uint64 {
 		return 0
 	}
 	if sz, ok := sc.sizes.peekDeepSize(val, depth); ok {
-		if !sc.spend(sz) {
+		if !sc.chargeStep() || !sc.accountSize(sz) {
 			return 0
 		}
 		return sz
 	}
 	switch v := val.(type) {
 	case *types.Optional:
-		if !sc.spend(1) {
+		if !sc.chargeStep() || !sc.accountSize(1) {
 			return 0
 		}
 		if !v.HasValue() {
@@ -1044,7 +1460,7 @@ func (sc *sizeScanner) scan(val ref.Val, depth int) uint64 {
 				return sc.scanProto(msg.ProtoReflect(), depth)
 			}
 		}
-		if !sc.spend(1) {
+		if !sc.chargeStep() || !sc.accountSize(1) {
 			return 0
 		}
 		return 1
@@ -1053,7 +1469,11 @@ func (sc *sizeScanner) scan(val ref.Val, depth int) uint64 {
 
 func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 	n, ok := uintSize(list.Size())
-	if !ok || !sc.spend(1) {
+	if !ok || !sc.chargeStep() || !sc.accountSize(1) {
+		sc.exceeded = true
+		return 0
+	}
+	if n > sc.remainingSize() {
 		sc.exceeded = true
 		return 0
 	}
@@ -1065,27 +1485,72 @@ func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 		elemSize := sc.scan(list.Get(types.Int(i)), depth+1)
 		total = safeAddUint64(total, elemSize)
 	}
+	if sc.exceeded || sc.interrupted {
+		return 0
+	}
+	sc.sizes.recordDeepSize(list, total)
 	return total
+}
+
+type mapSizeFolder struct {
+	scanner *sizeScanner
+	adapter types.Adapter
+	depth   int
+	total   uint64
+}
+
+func (f *mapSizeFolder) toVal(raw any) ref.Val {
+	if rv, ok := raw.(ref.Val); ok {
+		return rv
+	}
+	if f.adapter != nil {
+		return f.adapter.NativeToValue(raw)
+	}
+	return types.DefaultTypeAdapter.NativeToValue(raw)
+}
+
+func (f *mapSizeFolder) FoldEntry(key, val any) bool {
+	if f.scanner.exceeded || f.scanner.interrupted {
+		return false
+	}
+	keySize := f.scanner.scan(f.toVal(key), f.depth+1)
+	valSize := f.scanner.scan(f.toVal(val), f.depth+1)
+	f.total = safeAddUint64(f.total, safeAddUint64(keySize, valSize))
+	return !f.scanner.exceeded && !f.scanner.interrupted
 }
 
 func (sc *sizeScanner) scanMap(entries traits.Mapper, depth int) uint64 {
 	n, ok := uintSize(entries.Size())
-	if !ok || !sc.spend(1) {
+	if !ok || !sc.chargeStep() || !sc.accountSize(1) {
 		sc.exceeded = true
 		return 0
 	}
-	_ = n
-	total := uint64(1)
-	it := entries.Iterator()
-	for it.HasNext() == types.True {
-		if sc.exceeded || sc.interrupted {
-			return 0
-		}
-		key := it.Next()
-		keySize := sc.scan(key, depth+1)
-		valSize := sc.scan(entries.Get(key), depth+1)
-		total = safeAddUint64(total, safeAddUint64(keySize, valSize))
+	if safeMulUint64(mapPairArity, n) > sc.remainingSize() {
+		sc.exceeded = true
+		return 0
 	}
+	total := uint64(1)
+	if foldable, ok := entries.(traits.Foldable); ok {
+		adapter, _ := entries.(types.Adapter)
+		folder := mapSizeFolder{scanner: sc, adapter: adapter, depth: depth, total: 1}
+		foldable.Fold(&folder)
+		total = folder.total
+	} else {
+		it := entries.Iterator()
+		for it.HasNext() == types.True {
+			if sc.exceeded || sc.interrupted {
+				return 0
+			}
+			key := it.Next()
+			keySize := sc.scan(key, depth+1)
+			valSize := sc.scan(entries.Get(key), depth+1)
+			total = safeAddUint64(total, safeAddUint64(keySize, valSize))
+		}
+	}
+	if sc.exceeded || sc.interrupted {
+		return 0
+	}
+	sc.sizes.recordDeepSize(entries, total)
 	return total
 }
 
@@ -1097,8 +1562,14 @@ func (sc *sizeScanner) scanProto(m protoreflect.Message, depth int) uint64 {
 	if sc.checkInterrupt() {
 		return 0
 	}
+	if !m.IsValid() {
+		if !sc.chargeStep() || !sc.accountSize(1) {
+			return 0
+		}
+		return 1
+	}
 	unknown := safeAddUint64(1, uint64(len(m.GetUnknown())))
-	if !sc.spend(unknown) {
+	if !sc.chargeStep() || !sc.accountSize(unknown) {
 		return 0
 	}
 	total := unknown
@@ -1109,6 +1580,9 @@ func (sc *sizeScanner) scanProto(m protoreflect.Message, depth int) uint64 {
 		total = safeAddUint64(total, sc.scanProtoValue(v.Interface(), depth+1))
 		return !sc.exceeded && !sc.interrupted
 	})
+	if !sc.exceeded && !sc.interrupted {
+		sc.sizes.recordPtr(m.Interface(), total)
+	}
 	return total
 }
 
@@ -1124,50 +1598,70 @@ func (sc *sizeScanner) scanProtoValue(value any, depth int) uint64 {
 	case protoreflect.Message:
 		return sc.scanProto(v, depth)
 	case protoreflect.List:
-		if !sc.spend(1) {
-			return 0
-		}
-		total := uint64(1)
-		for i := range v.Len() {
-			if sc.exceeded || sc.interrupted {
-				return 0
-			}
-			total = safeAddUint64(total, sc.scanProtoValue(v.Get(i).Interface(), depth+1))
-		}
-		return total
+		return sc.scanProtoList(v, depth)
 	case protoreflect.Map:
-		if !sc.spend(1) {
-			return 0
-		}
-		total := uint64(1)
-		v.Range(func(k protoreflect.MapKey, item protoreflect.Value) bool {
-			if sc.exceeded || sc.interrupted {
-				return false
-			}
-			keySize := sc.scanProtoValue(k.Interface(), depth+1)
-			valSize := sc.scanProtoValue(item.Interface(), depth+1)
-			total = safeAddUint64(total, safeAddUint64(keySize, valSize))
-			return !sc.exceeded && !sc.interrupted
-		})
-		return total
+		return sc.scanProtoMap(v, depth)
 	case string:
 		sz := max(1, uint64(len(v)))
-		if !sc.spend(sz) {
+		if !sc.chargeStep() || !sc.accountSize(sz) {
 			return 0
 		}
 		return sz
 	case []byte:
 		sz := max(1, uint64(len(v)))
-		if !sc.spend(sz) {
+		if !sc.chargeStep() || !sc.accountSize(sz) {
 			return 0
 		}
 		return sz
 	default:
-		if !sc.spend(1) {
+		if !sc.chargeStep() || !sc.accountSize(1) {
 			return 0
 		}
 		return 1
 	}
+}
+
+func (sc *sizeScanner) scanProtoList(v protoreflect.List, depth int) uint64 {
+	n := v.Len()
+	if n < 0 || !sc.chargeStep() || !sc.accountSize(1) {
+		sc.exceeded = true
+		return 0
+	}
+	if uint64(n) > sc.remainingSize() {
+		sc.exceeded = true
+		return 0
+	}
+	total := uint64(1)
+	for i := range n {
+		if sc.exceeded || sc.interrupted {
+			return 0
+		}
+		total = safeAddUint64(total, sc.scanProtoValue(v.Get(i).Interface(), depth+1))
+	}
+	return total
+}
+
+func (sc *sizeScanner) scanProtoMap(v protoreflect.Map, depth int) uint64 {
+	n := v.Len()
+	if n < 0 || !sc.chargeStep() || !sc.accountSize(1) {
+		sc.exceeded = true
+		return 0
+	}
+	if safeMulUint64(mapPairArity, uint64(n)) > sc.remainingSize() {
+		sc.exceeded = true
+		return 0
+	}
+	total := uint64(1)
+	v.Range(func(k protoreflect.MapKey, item protoreflect.Value) bool {
+		if sc.exceeded || sc.interrupted {
+			return false
+		}
+		keySize := sc.scanProtoValue(k.Interface(), depth+1)
+		valSize := sc.scanProtoValue(item.Interface(), depth+1)
+		total = safeAddUint64(total, safeAddUint64(keySize, valSize))
+		return !sc.exceeded && !sc.interrupted
+	})
+	return total
 }
 
 func productExceeds(limit uint64, left, right int) bool {

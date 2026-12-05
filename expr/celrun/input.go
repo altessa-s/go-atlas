@@ -135,6 +135,9 @@ func (b *valueBudget) checkProto(m protoreflect.Message, depth int) (uint64, err
 	if depth > maxValueDepth {
 		return 0, &BudgetExceededError{}
 	}
+	if !m.IsValid() {
+		return 1, nil
+	}
 	unknown := len(m.GetUnknown())
 	if err := b.charge(unknown); err != nil {
 		return 0, err
@@ -155,6 +158,9 @@ func (b *valueBudget) checkProto(m protoreflect.Message, depth int) (uint64, err
 	})
 	if err != nil {
 		return 0, err
+	}
+	if b.sizes != nil {
+		b.sizes.recordPtr(m.Interface(), total)
 	}
 	return total, nil
 }
@@ -178,6 +184,9 @@ func (b *valueBudget) checkProtoValue(value any, depth int) (uint64, error) {
 			}
 			total = safeAddUint64(total, elemSize)
 		}
+		if b.sizes != nil {
+			b.sizes.recordPtr(v, total)
+		}
 		return total, nil
 	case protoreflect.Map:
 		if err := b.charge(v.Len()); err != nil {
@@ -198,6 +207,9 @@ func (b *valueBudget) checkProtoValue(value any, depth int) (uint64, error) {
 		})
 		if err != nil {
 			return 0, err
+		}
+		if b.sizes != nil {
+			b.sizes.recordPtr(v, total)
 		}
 		return total, nil
 	case string:
