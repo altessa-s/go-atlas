@@ -146,12 +146,9 @@ func TestEvalPanicBoundary(t *testing.T) {
 func TestInputBoundsBeforeExecution(t *testing.T) {
 	t.Parallel()
 	program := check(t, newRunner(t, celrun.WithInputLimit(32)), "marker", celrun.Variable{Name: "marker", Type: "bool"}).Program
-	type text string
-	large := text(strings.Repeat("a", 32))
 	cycle := make(map[string]any)
 	cycle["self"] = cycle
 	for _, input := range []any{
-		&large,
 		[]any{"abcdefgh", "ijklmnop", "qrstuvwx"},
 		map[string]bool{strings.Repeat("a", 32): true},
 		cycle,

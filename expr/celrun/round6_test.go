@@ -311,12 +311,12 @@ func TestRound6FindingsMatrix(t *testing.T) {
 			wantVal: int64(4),
 		},
 		{
-			name:            "class_adapt_byte_array_long_bounded",
-			runner:          inputBoundRunner,
-			vars:            []celrun.Variable{{Name: "x", Type: "dyn"}},
-			expr:            `size(x)`,
-			values:          map[string]any{"x": arrByte500},
-			wantUnsupported: true,
+			name:    "class_adapt_byte_array_long_bounded",
+			runner:  inputBoundRunner,
+			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:    `size(x)`,
+			values:  map[string]any{"x": arrByte500},
+			wantErr: true,
 		},
 		{
 			name:            "class_adapt_dynamicpb_wkt_long_bounded",
@@ -541,7 +541,6 @@ func TestInputKindAdmission(t *testing.T) {
 	}
 	dyn := dynamicAny("type.googleapis.com/google.protobuf.Value")
 	type structWithRaw struct{ Payload json.RawMessage }
-	ptr := func(s string) *string { return &s }
 
 	accepted := []struct {
 		name string
@@ -555,9 +554,12 @@ func TestInputKindAdmission(t *testing.T) {
 		{"bytes", `size(x)`, []byte("abc"), int64(3)},
 		{"small_byte_array", `size(x)`, [16]byte{}, int64(16)},
 		{"slice_any", `size(x)`, []any{int64(1), "a"}, int64(2)},
+		{"named_plain_octet_list", `size(x)`, []octet{1, 2, 3}, int64(3)},
+		{"named_plain_octet_array", `size(x)`, [300]octet{}, int64(300)},
+		{"recursive_type_empty", `size(x)`, tree{}, int64(0)},
+		{"recursive_type_nested", `size(x)`, tree{{}, {{}}}, int64(2)},
 		{"map_any", `x.k`, map[string]any{"k": int64(7)}, int64(7)},
 		{"typed_numeric_map", `x[1] == "a"`, map[int32]string{1: "a"}, true},
-		{"pointer", `x == "p"`, ptr("p"), true},
 		{"time", `x == timestamp("2026-01-01T00:00:00Z")`, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), true},
 		{"duration", `x == duration("1s")`, time.Second, true},
 		{"top_level_cel_value", `x + 1`, types.Int(7), int64(8)},
@@ -588,7 +590,16 @@ func TestInputKindAdmission(t *testing.T) {
 		{"protoreflect_message", `size(x)`, anyShort.ProtoReflect()},
 		{"struct", `x == 1`, struct{ N int }{1}},
 		{"struct_field_raw_json", `1`, structWithRaw{Payload: raw}},
-		{"large_byte_array", `size(x)`, [257]byte{}},
+		{"pointer", `x == "p"`, new(string)},
+		{"pointer_to_duration", `x == duration("1s")`, new(time.Duration)},
+		{"pointer_to_time", `x == timestamp("2026-01-01T00:00:00Z")`, new(time.Time)},
+		{"large_array", `size(x)`, [2000]byte{}},
+		{"large_array_in_map", `size(x)`, map[string][2000]int64{"k": {}}},
+		{"named_type_with_methods", `size(x)`, withMethod{1}},
+		{"named_string_with_methods", `x == "a"`, json.Number("1")},
+		{"empty_map_with_method_key", `size(x)`, map[methodKey]int{}},
+		{"empty_map_json_number_key", `size(x)`, map[json.Number]int{}},
+		{"struct_in_any_slice", `size(x)`, []any{struct{}{}}},
 		{"slice_of_raw_json", `size(x)`, []json.RawMessage{raw}},
 		{"map_of_raw_json", `size(x)`, map[string]json.RawMessage{"k": raw}},
 		{"numeric_map_of_raw_json", `size(x)`, map[int32]json.RawMessage{1: raw}},
@@ -641,3 +652,19 @@ func TestInputKindAdmission(t *testing.T) {
 		}
 	})
 }
+
+// octet is a defined type over uint8 without methods: CEL sees it as a list element.
+type octet uint8
+
+// tree is a recursive defined type; its emptiness must not depend on the type's recursion.
+type tree []tree
+
+// withMethod has a method, so it may implement an interface the adapter treats specially.
+type withMethod []int
+
+func (withMethod) Len() int { return 0 }
+
+// methodKey is a map key type with a method.
+type methodKey string
+
+func (methodKey) String() string { return "" }

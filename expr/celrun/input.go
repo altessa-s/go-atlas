@@ -6,7 +6,6 @@ package celrun
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -30,9 +29,10 @@ const (
 	// top-level variable: the activation map (0), its entry (1), the concrete
 	// value behind the interface (2).
 	topLevelDepth = 2
-	// maxByteArray is the largest fixed byte array that is accepted; copying it
-	// per access is negligible.
-	maxByteArray = 256
+	// maxArrayBytes is the largest fixed-size array (in bytes) that is accepted;
+	// reflection copies an array element by value, so a large one would be copied
+	// before any budget is checked, and again on every access.
+	maxArrayBytes = 1024
 	// lazyWalkLimit bounds, in nodes, the one-time walk that admitLazy makes over
 	// a lazily resolved value. The application's callback is trusted with the size
 	// of what it returns, but the walk itself must not be unbounded work.
@@ -40,10 +40,10 @@ const (
 )
 
 var (
-	timeType       = reflect.TypeFor[time.Time]()
-	refValType     = reflect.TypeFor[ref.Val]()
-	rawMessageType = reflect.TypeFor[json.RawMessage]()
-	jsonNumberType = reflect.TypeFor[json.Number]()
+	timeType     = reflect.TypeFor[time.Time]()
+	durationType = reflect.TypeFor[time.Duration]()
+	refValType   = reflect.TypeFor[ref.Val]()
+	bytesType    = reflect.TypeFor[[]byte]()
 )
 
 type valueBudget struct {
@@ -67,11 +67,12 @@ func (b *valueBudget) charge(n int) error {
 	return nil
 }
 
-// chargeBytes charges a string or byte leaf by its length (by one unit when only
-// nodes are counted).
+// chargeBytes charges a string or byte leaf by its length. In a nodes-only walk a
+// leaf costs nothing extra: its slot is already paid by the container that holds
+// it (or it is a single top-level value).
 func (b *valueBudget) chargeBytes(n int) error {
 	if b.nodesOnly {
-		return b.charge(1)
+		return b.charge(0)
 	}
 	return b.charge(n)
 }
@@ -82,19 +83,22 @@ func unsupported(t reflect.Type) error {
 
 // supportedType reports whether values of static type t can be accepted. It is
 // decided from the type alone, before any element is read, so a rejected
-// container is never iterated or copied.
-func supportedType(t reflect.Type, depth int) bool {
-	if depth > maxValueDepth {
-		return false
-	}
-	if t == timeType {
+// container is never iterated or copied. A recursive type (type Tree []Tree) is
+// accepted while it is being examined; the walk over a value bounds its depth.
+func supportedType(t reflect.Type) bool {
+	return supportedTypeSeen(t, map[reflect.Type]bool{})
+}
+
+func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == timeType || t == durationType {
 		return true
 	}
-	if t == jsonNumberType {
-		return false // cel-go cannot adapt it: every use would be an error.
+	if seen[t] {
+		return true
 	}
-	if t.Implements(refValType) {
-		return false // A CEL value inside a native container would be sized as one.
+	seen[t] = true
+	if !plainNamedType(t) {
+		return false
 	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String,
@@ -103,25 +107,34 @@ func supportedType(t reflect.Type, depth int) bool {
 		reflect.Float32, reflect.Float64:
 		return true
 	case reflect.Interface:
-		return true // Checked per value.
-	case reflect.Pointer:
-		return supportedType(t.Elem(), depth+1)
+		return t.NumMethod() == 0 // any: every value is checked on its own.
 	case reflect.Slice:
-		return t != rawMessageType && supportedType(t.Elem(), depth+1)
+		return supportedTypeSeen(t.Elem(), seen)
 	case reflect.Array:
-		if t.Elem().Kind() == reflect.Uint8 {
-			return t.Len() <= maxByteArray
-		}
-		return supportedType(t.Elem(), depth+1)
+		return t.Size() <= maxArrayBytes && supportedTypeSeen(t.Elem(), seen)
 	case reflect.Map:
-		return supportedKey(t.Key()) && supportedType(t.Elem(), depth+1)
+		return supportedKey(t.Key()) && supportedTypeSeen(t.Elem(), seen)
 	default:
-		return false
+		return false // Pointers, structs, functions, channels, complex numbers.
 	}
 }
 
-// supportedKey reports the key kinds CEL maps accept.
+// plainNamedType reports a predeclared, unnamed, or method-less defined type. A
+// defined type with methods may implement an interface cel-go's adapter treats
+// specially (ref.Val, proto.Message, protoreflect values, json.Number, ...), so it
+// is not accepted: that decision is by capability, not by Kind.
+func plainNamedType(t reflect.Type) bool {
+	if t.Name() == "" || t.PkgPath() == "" {
+		return true // Unnamed composite or predeclared type.
+	}
+	return t.NumMethod() == 0 && reflect.PointerTo(t).NumMethod() == 0
+}
+
+// supportedKey reports the key types CEL maps accept.
 func supportedKey(t reflect.Type) bool {
+	if !plainNamedType(t) {
+		return false
+	}
 	switch t.Kind() {
 	case reflect.Bool, reflect.String,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
@@ -134,9 +147,11 @@ func supportedKey(t reflect.Type) bool {
 
 // checkInput charges the size of v to the budget and rejects every kind that is
 // not accepted. Supported: nil, bool, integers, floats, strings, time.Time,
-// time.Duration, byte slices and small byte arrays, slices, arrays and maps of
-// supported values, and pointers and interfaces to them. At the top level only,
-// a CEL value (ref.Val) and a lazy func() value are also accepted.
+// time.Duration, []byte, and slices, small arrays and maps of supported values
+// (plain or method-less named types only). Pointers are not accepted. At the top
+// level only, a CEL value (ref.Val) and a lazy func() value are also accepted; a
+// ref.Val is TRUSTED: the application that builds it owns the adaptation work of
+// whatever it wraps (a CEL list over raw JSON, for example).
 func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	if depth > maxValueDepth {
 		return 0, &BudgetExceededError{}
@@ -153,11 +168,11 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 			return 1, nil // Admitted when it is resolved (evalActivation.admitLazy).
 		}
 	}
-	if !supportedType(t, depth) {
+	if !supportedType(t) {
 		return 0, unsupported(t)
 	}
 	switch v.Kind() {
-	case reflect.Interface, reflect.Pointer:
+	case reflect.Interface:
 		if v.IsNil() {
 			return 1, nil
 		}
@@ -172,7 +187,7 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	case reflect.Map:
 		return b.checkInputMap(v, depth)
 	default:
-		return 1, nil // Bool, numbers, time.Time.
+		return 1, nil // Bool, numbers, time.Time, time.Duration.
 	}
 }
 
@@ -187,11 +202,11 @@ func isLazyFunc(t reflect.Type) bool {
 }
 
 func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error) {
-	if v.Type().Elem().Kind() == reflect.Uint8 {
+	if v.Type() == bytesType {
 		if err := b.chargeBytes(v.Len()); err != nil {
 			return 0, err
 		}
-		return max(1, uint64(v.Len())), nil // Byte slices and arrays are bounded by their byte length.
+		return max(1, uint64(v.Len())), nil // []byte is one CEL bytes value bounded by its length.
 	}
 	if err := b.charge(v.Len()); err != nil {
 		return 0, err

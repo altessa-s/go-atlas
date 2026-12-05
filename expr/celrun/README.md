@@ -103,18 +103,34 @@ together with its size accounting.
 | Accepted | Size charge | Note |
 | --- | --- | --- |
 | `nil`, `bool`, integers, floats, `time.Time`, `time.Duration` | `1` | |
-| `string` | `max(1, len)` | `json.Number` is rejected |
-| `[]byte`, `[N]byte` with `N` <= 256 | `max(1, len)` | `json.RawMessage` and larger arrays are rejected |
-| slices, arrays, maps of accepted values | `1 + len + child sum` | map keys: string, integer or bool |
-| pointers and interfaces to accepted values | as the value | |
-| a CEL value (`ref.Val`) | `1`, scanned on use | **top-level variable only**, not inside a container |
+| `string` | `max(1, len)` | |
+| `[]byte` | `max(1, len)` | one CEL bytes value; other byte-like types are ordinary lists |
+| slices, arrays and maps of accepted values | `1 + len + child sum` | map keys: string, integer or bool; an array must not exceed 1024 bytes |
+| `interface{}` holding an accepted value | as the value | |
+| a CEL value (`ref.Val`) | `1`, scanned on use | **top-level variable only**; **trusted**, see below |
 | a lazy `func() any` / `func() ref.Val` | walked once on first read | **top-level variable only**; the result follows the same rules |
 
-Rejected: structs (including fields holding anything), protobuf and `protoreflect`
-values, `json.RawMessage`, `json.Number`, byte arrays longer than 256 bytes, channels,
-other functions, complex numbers, and a CEL value nested in a container (its size
-would be cached as one). The decision is made from the static type before any element
-is read, so a rejected container is neither iterated nor copied. A lazy value is walked
-once per evaluation, counting nodes against 2^20 (a long byte slice or string is a
-single leaf); if it is rejected the whole evaluation fails with `ErrUnsupportedInput`,
-even when the expression would have absorbed the error (`x || true`).
+The decision is made from the **type's capabilities, not its Kind**: a predeclared or
+unnamed type is accepted; a defined type is accepted only if neither it nor its pointer
+type has methods (a type with methods may implement an interface the adapter treats
+specially: `ref.Val`, `proto.Message`, `protoreflect` values, `json.Number`, ...). The
+check runs before any element is read, so a rejected container is neither iterated nor
+copied, and a recursive type (`type Tree []Tree`) is accepted by shape while the walk
+over a value bounds its depth.
+
+Rejected: pointers (the adapter reads `*time.Duration` and `*time.Time` differently from
+the values), structs (and so struct fields), protobuf and `protoreflect` values,
+`json.RawMessage`, `json.Number`, arrays over 1024 bytes, defined types with methods,
+channels, other functions, complex numbers, and a CEL value nested in a container (its
+size would be cached as one).
+
+A lazy value is walked once per evaluation, counting nodes against 2^20; a string or byte
+leaf costs nothing beyond the slot its container already paid for. If it is rejected the
+whole evaluation fails with `ErrUnsupportedInput`, even when the expression would have
+absorbed the error (`x || true`).
+
+**Trust boundary.** A top-level `ref.Val` and the value a lazy `func() ref.Val` returns
+come from the application's own adapter and are trusted: the application owns the
+adaptation work of whatever such a value wraps (for example a CEL list built over raw
+JSON). celrun accounts for the size of CEL collections when they are scanned, not for
+the native values behind an adapter it did not construct.
