@@ -251,7 +251,7 @@ var macroAccountingTable = map[string]string{
 
 var constructAccountingTable = map[ast.ExprKind]costClass{
 	ast.LiteralKind:       costO1,
-	ast.IdentKind:         costProportional, // EvalAttribute + chargeAdaptation before NativeToValue.
+	ast.IdentKind:         costProportional, // EvalAttribute.
 	ast.SelectKind:        costProportional, // boundedAttr + boundedConstQual charges string field length before lookup.
 	ast.CallKind:          costProportional, // Checked against stdlibAccountingTable above.
 	ast.ListKind:          costProportional, // boundedList charges max(ListCreateBaseCost, len) before allocation.
