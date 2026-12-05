@@ -59,12 +59,13 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
-	input := valueBudget{ctx: ctx, remaining: p.inputLimit}
-	if err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
+	act := &evalActivation{vars: values}
+	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
+	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
 		return nil, err
 	}
 
-	result, details, err := p.program.ContextEval(ctx, values)
+	result, details, err := p.program.ContextEval(ctx, act)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, &BudgetExceededError{cause: ctxErr}
 	}

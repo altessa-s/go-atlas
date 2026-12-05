@@ -11,6 +11,7 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/ast"
+	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/overloads"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
@@ -67,40 +68,58 @@ func regexWork(re *syntax.Regexp) int {
 	}
 }
 
-func planMatches(node interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
-	call, ok := node.(interpreter.InterpretableCall)
-	if !ok || call.Function() != overloads.Matches || len(call.Args()) != 2 {
-		return node, nil
+func planMatches(limit uint64) interpreter.InterpretableDecoratorV2 {
+	return func(node interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+		call, ok := node.(interpreter.InterpretableCall)
+		if !ok || call.Function() != overloads.Matches || len(call.Args()) != binaryArity {
+			return node, nil
+		}
+		var compiled *regexp.Regexp
+		if constant, ok := call.Args()[1].(interpreter.InterpretableConst); ok {
+			if pattern, ok := constant.Value().(types.String); ok {
+				var err error
+				compiled, err = compileRegex(string(pattern))
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return &boundedBinary{
+			call: call,
+			lhs:  call.Args()[0],
+			rhs:  call.Args()[1],
+			op: func(frame *interpreter.ExecutionFrame, id int64, lhs, rhs ref.Val) ref.Val {
+				input, inputOK := lhs.(types.String)
+				pattern, patternOK := rhs.(types.String)
+				if !inputOK || !patternOK {
+					deductCost(frame, id, 1)
+					return types.NoSuchOverloadErr()
+				}
+				base := uint64(len(input))
+				if compiled == nil {
+					base = safeAddUint64(base, uint64(len(pattern)))
+				}
+				celCost := cost.SafeMultiply(
+					cost.SafeMultiplyByFactor(safeAddUint64(uint64(len(input)), 1), cost.StringTraversalCostFactor),
+					cost.SafeMultiplyByFactor(uint64(len(pattern)), cost.RegexStringLengthCostFactor),
+				)
+				deductCost(frame, id, max(1, max(base, celCost)))
+
+				re := compiled
+				if re == nil {
+					var err error
+					re, err = compileRegex(string(pattern))
+					if errors.Is(err, errRegexLimit) {
+						return exceedBudget(frame, id, limit)
+					}
+					if err != nil {
+						return types.WrapErr(err)
+					}
+				}
+				return types.Bool(re.MatchString(string(input)))
+			},
+		}, nil
 	}
-	var compiled *regexp.Regexp
-	if constant, ok := call.Args()[1].(interpreter.InterpretableConst); ok {
-		if pattern, ok := constant.Value().(types.String); ok {
-			var err error
-			compiled, err = compileRegex(string(pattern))
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return interpreter.NewCall(call.ID(), call.Function(), call.OverloadID(), call.Args(), func(args ...ref.Val) ref.Val {
-		input, inputOK := args[0].(types.String)
-		pattern, patternOK := args[1].(types.String)
-		if !inputOK || !patternOK {
-			return types.NoSuchOverloadErr()
-		}
-		re := compiled
-		if re == nil {
-			var err error
-			re, err = compileRegex(string(pattern))
-			if errors.Is(err, errRegexLimit) {
-				return types.WrapErr(&BudgetExceededError{})
-			}
-			if err != nil {
-				return types.WrapErr(err)
-			}
-		}
-		return types.Bool(re.MatchString(string(input)))
-	}), nil
 }
 
 func compileRegex(pattern string) (*regexp.Regexp, error) {

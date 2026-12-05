@@ -122,8 +122,9 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 		return result, nil
 	}
 	program, err := cached.env.Program(checked,
-		cel.CustomDecoratorV2(planMatches),
+		cel.CustomDecoratorV2(planMatches(r.options.costLimit)),
 		cel.CustomDecoratorV2(planAggregateBounds(r.options.costLimit)),
+		cel.CostTracking(budgetEstimator{}),
 		cel.CostLimit(r.options.costLimit),
 		cel.InterruptCheckFrequency(r.options.interruptCheckFrequency),
 	)
