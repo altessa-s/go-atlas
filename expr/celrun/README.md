@@ -97,21 +97,29 @@ All aggregate, string, regex, constructor, qualifier, and timezone operations sh
 | --- | --- | --- | --- | --- |
 | `nil` / Go scalars (`bool`, `int*`, `uint*`, `float*`, `time.Time`, `time.Duration`) | O(1) value wrap | `1` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
 | `string` / `[]byte` | O(1) header wrap | `max(1, len(v))` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
-| `json.RawMessage` | O(`len(raw)`) `json.Unmarshal` | `len(raw)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
-| `json.Number` | O(`len(num)`) decimal/int parse | `len(num)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
-| `[N]byte` (fixed byte array) | O(`N`) copy via `reflect.New` | `N` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
+| `json.RawMessage` | O(`len(raw)`) `json.Unmarshal` | `len(raw)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
+| `json.Number` | O(`len(num)`) decimal/int parse | `len(num)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
+| `[N]byte` (fixed byte array, `N` > 256) | O(`N`) copy via `reflect.New` | `N` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
 | Native non-byte slices / arrays / maps | O(1) wrapper (lazy element adapt) | `1 + len + child sum` | `0` at root; per-elem on access/scan | `input.go` + `qual` / `sizeScanner` |
-| `*anypb.Any` | O(`len(value)`) `UnmarshalNew`; an `Any` around an `Any` is rejected | `1 + len(type_url) + len(value)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
-| `*dynamicpb.Message` (well-known type) | O(`S(msg)`) `pb.Merge` unwrap | `S(msg)` in `ptrSizes` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
+| `*anypb.Any` | O(`len(value)`) `UnmarshalNew`; an `Any` around an `Any` is rejected | `1 + len(type_url) + len(value)` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
+| `*dynamicpb.Message` (well-known type) | O(`S(msg)`) `pb.Merge` unwrap | `S(msg)` in `ptrSizes` | `0` top level (adapted once); rejected when nested | `input.go` preflight + `boundary.go` (`adaptTopLevel`) |
 | Other `proto.Message` / `protoreflect` | O(1) `protoObj` / `ProtoList` / `ProtoMap` wrap | `S(msg)` in `ptrSizes` | `0` at wrap; `S(field)` on equal/scan | `input.go` + `boundedEqual` / `sizeScanner` |
 | Lazy `func()` / custom `ref.Val` adapter | Callback or O(1) `ref.Val` | `1` (trusted adapter) | `chargeAdaptation` on return + `sizeScanner` on uncached containers | `aggregate.go` (`evalActivation`, `chargeAdaptation`, `sizeScanner`) |
 
-Values of the five expensive kinds above are adapted **once, before evaluation**
-([boundary.go](boundary.go)): the preflight proves their size is within the input
-limit, `adaptInput` replaces them with ready CEL values (containers without such
-a leaf are left untouched), and evaluation re-adapts nothing. This removes the
-per-access charge and every access-path special case (qualifier, index, `in`,
-fold, scan) for these kinds. Their work is therefore bounded by the **input
-limit**, not the cost limit, and is not repeated per access. Lazy `func()` values
-and custom `ref.Val` adapters cannot be adapted in advance and keep the
-evaluation-time charge in the last row.
+Values of the five expensive kinds above (`json.RawMessage`, `json.Number`, byte arrays
+longer than 256 bytes, `*anypb.Any`, `*dynamicpb.Message`) follow two rules
+([boundary.go](boundary.go)):
+
+- **Top-level variable**: the preflight proves the size is within the input limit and
+  the value is adapted **once**, before evaluation. Evaluation reads a ready CEL value
+  and re-adapts nothing, so the work is bounded by the **input limit**, not the cost
+  limit, and is not repeated per access.
+- **Inside any container** (slice, array, map value or key, struct field): rejected by
+  the preflight with `ErrBudgetExceeded`, because the container would adapt it again on
+  every access. Decode such data to plain Go values or to a CEL value before binding it.
+
+An `Any` whose payload is itself an `Any` is rejected by message descriptor and by the
+last segment of `type_url`, so the generated, dynamic, protoreflect and bare-name forms
+are all covered. A lazy `func()` variable is checked by the same rules once, when it is
+first resolved (walk limited to 2^20 nodes); a top-level expensive lazy value keeps the
+evaluation-time charge in the last row, and a custom `ref.Val` adapter is trusted.
