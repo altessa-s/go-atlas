@@ -97,11 +97,21 @@ All aggregate, string, regex, constructor, qualifier, and timezone operations sh
 | --- | --- | --- | --- | --- |
 | `nil` / Go scalars (`bool`, `int*`, `uint*`, `float*`, `time.Time`, `time.Duration`) | O(1) value wrap | `1` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
 | `string` / `[]byte` | O(1) header wrap | `max(1, len(v))` | `0` (fast-path O(1)) | `input.go` + `EvalAttribute` |
-| `json.RawMessage` | O(`len(raw)`) `json.Unmarshal` | `len(raw)` | `len(raw)` | `aggregate.go` (`chargeAdaptation`) |
-| `json.Number` | O(`len(num)`) decimal/int parse | `len(num)` | `len(num)` | `aggregate.go` (`chargeAdaptation`) |
-| `[N]byte` (fixed byte array) | O(`N`) copy via `reflect.New` | `N` | `N` | `aggregate.go` (`chargeAdaptation`) |
+| `json.RawMessage` | O(`len(raw)`) `json.Unmarshal` | `len(raw)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
+| `json.Number` | O(`len(num)`) decimal/int parse | `len(num)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
+| `[N]byte` (fixed byte array) | O(`N`) copy via `reflect.New` | `N` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
 | Native non-byte slices / arrays / maps | O(1) wrapper (lazy element adapt) | `1 + len + child sum` | `0` at root; per-elem on access/scan | `input.go` + `qual` / `sizeScanner` |
-| `*anypb.Any` | O(`len(value)`) `UnmarshalNew` | `1 + len(type_url) + len(value)` | `len(type_url) + len(value)` | `aggregate.go` (`chargeAdaptation`) |
-| `*dynamicpb.Message` (well-known type) | O(`S(msg)`) `pb.Merge` unwrap | `S(msg)` in `ptrSizes` | `S(msg)` (O(1) lookup or bounded scan) | `aggregate.go` (`chargeAdaptation`) |
+| `*anypb.Any` | O(`len(value)`) `UnmarshalNew`; an `Any` around an `Any` is rejected | `1 + len(type_url) + len(value)` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
+| `*dynamicpb.Message` (well-known type) | O(`S(msg)`) `pb.Merge` unwrap | `S(msg)` in `ptrSizes` | `0` (adapted once at the boundary) | `input.go` preflight + `boundary.go` (`adaptInput`) |
 | Other `proto.Message` / `protoreflect` | O(1) `protoObj` / `ProtoList` / `ProtoMap` wrap | `S(msg)` in `ptrSizes` | `0` at wrap; `S(field)` on equal/scan | `input.go` + `boundedEqual` / `sizeScanner` |
 | Lazy `func()` / custom `ref.Val` adapter | Callback or O(1) `ref.Val` | `1` (trusted adapter) | `chargeAdaptation` on return + `sizeScanner` on uncached containers | `aggregate.go` (`evalActivation`, `chargeAdaptation`, `sizeScanner`) |
+
+Values of the five expensive kinds above are adapted **once, before evaluation**
+([boundary.go](boundary.go)): the preflight proves their size is within the input
+limit, `adaptInput` replaces them with ready CEL values (containers without such
+a leaf are left untouched), and evaluation re-adapts nothing. This removes the
+per-access charge and every access-path special case (qualifier, index, `in`,
+fold, scan) for these kinds. Their work is therefore bounded by the **input
+limit**, not the cost limit, and is not repeated per access. Lazy `func()` values
+and custom `ref.Val` adapters cannot be adapted in advance and keep the
+evaluation-time charge in the last row.
