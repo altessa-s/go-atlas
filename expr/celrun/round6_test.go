@@ -18,6 +18,7 @@ import (
 
 	"github.com/altessa-s/go-atlas/expr/celrun"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -334,13 +335,64 @@ func TestRound6FindingsMatrix(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			// Adapting per access multiplied the work by the loop count (hundreds of MB of JSON for
-			// 15,000 iterations); the boundary adapts the value once.
-			name:    "boundary_adaptation_once_no_amplification",
+			// An expensive value nested in a container would be re-adapted on every access
+			// (hundreds of MB of JSON for 15,000 iterations); the preflight rejects it.
+			name:    "boundary_nested_expensive_rejected_fast",
 			runner:  defaultRunner,
 			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "m", Type: "map"}},
 			expr:    `r.all(i, "j" in m)`,
 			values:  map[string]any{"r": make([]int64, 15_000), "m": map[string]json.RawMessage{"j": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")}},
+			wantErr: true,
+		},
+		{
+			// The same value bound at the top level is adapted once, so the loop is cheap.
+			name:    "boundary_top_level_adapted_once_no_amplification",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}, {Name: "x", Type: "dyn"}},
+			expr:    `r.all(i, size(x) > 0)`,
+			values:  map[string]any{"r": make([]int64, 3_500), "x": json.RawMessage("[" + strings.Repeat("1,", 20_000) + "1]")},
+			wantVal: true,
+		},
+		{
+			// The bare resolver name is accepted by the pinned protobuf registry.
+			name:    "boundary_nested_any_bare_name_rejected",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:    `size(x)`,
+			values:  map[string]any{"x": &anypb.Any{TypeUrl: "google.protobuf.Any", Value: []byte{0x0a, 0x00}}},
+			wantErr: true,
+		},
+		{
+			name:    "boundary_nested_any_dynamic_rejected",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "x", Type: "dyn"}},
+			expr:    `size(x)`,
+			values:  map[string]any{"x": dynamicAny("type.googleapis.com/google.protobuf.Any")},
+			wantErr: true,
+		},
+		{
+			name:    "boundary_nested_numeric_map_rejected",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "dyn"}},
+			expr:    `m[1]`,
+			values:  map[string]any{"m": map[int32]json.RawMessage{1: json.RawMessage("7")}},
+			wantErr: true,
+		},
+		{
+			name:    "boundary_expensive_map_key_rejected",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}},
+			expr:    `size(m)`,
+			values:  map[string]any{"m": map[any]any{json.Number("1"): int64(1)}},
+			wantErr: true,
+		},
+		{
+			// A container without an expensive leaf is untouched: typed numeric keys still resolve.
+			name:    "boundary_typed_numeric_map_lookup_ok",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "dyn"}},
+			expr:    `m[1] == "a"`,
+			values:  map[string]any{"m": map[int32]string{1: "a"}},
 			wantVal: true,
 		},
 	}
@@ -490,4 +542,11 @@ func nestedAnyValue(t *testing.T, inner *anypb.Any) *anypb.Any {
 		t.Fatalf("anypb.New(Any): %v", err)
 	}
 	return outer
+}
+
+// dynamicAny builds a dynamic google.protobuf.Any message with the given type URL.
+func dynamicAny(typeURL string) *dynamicpb.Message {
+	m := dynamicpb.NewMessage((&anypb.Any{}).ProtoReflect().Descriptor())
+	m.Set(m.Descriptor().Fields().ByName("type_url"), protoreflect.ValueOfString(typeURL))
+	return m
 }
