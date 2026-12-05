@@ -43,6 +43,7 @@ func (e *BudgetExceededError) Unwrap() error { return e.cause }
 // Program is a checked CEL program. It is safe for concurrent evaluations.
 type Program struct {
 	program    cel.Program
+	adapter    types.Adapter
 	costLimit  uint64
 	inputLimit uint64
 }
@@ -63,6 +64,16 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
 	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
 		return nil, err
+	}
+	if input.expensive {
+		// The preflight proved the size of every expensive-to-adapt value is
+		// within the input limit. Adapt them once, then describe the adapted
+		// values to the evaluator; nothing is adapted again during evaluation.
+		act = &evalActivation{vars: adaptInput(p.adapter, values)}
+		input = valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
+		if _, err := input.checkInput(reflect.ValueOf(act.vars), 0); err != nil {
+			return nil, err
+		}
 	}
 
 	result, details, err := p.program.ContextEval(ctx, act)

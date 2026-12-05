@@ -2000,10 +2000,10 @@ func chargeDynamicPBAdaptation(frame *interpreter.ExecutionFrame, id int64, limi
 	}
 	sc := sizeScanner{frame: frame, id: id, limit: limit, sizes: sizes}
 	sz := sc.scanProto(val.ProtoReflect(), 0)
-	if sc.interrupted {
-		return
-	}
-	if sc.exceeded {
+	// An interrupted scan must stop the evaluation here: returning would let the
+	// caller adapt (merge) the whole message after cancellation. Program.Eval
+	// reports the context error first.
+	if sc.interrupted || sc.exceeded {
 		exceedBudget(frame, id, limit)
 		return
 	}
@@ -2038,10 +2038,11 @@ func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 	}
 	var anyElems []any
 	var dynElems reflect.Value
-	switch reflect.TypeOf(list) {
-	case anySliceListType:
+	switch lt := reflect.TypeOf(list); {
+	case lt == anySliceListType:
 		anyElems, _ = list.Value().([]any)
-	case dynamicListType:
+	case lt == dynamicListType || isSliceListType(lt):
+		// Value returns the backing slice without copying for these types.
 		rv := reflect.ValueOf(list.Value())
 		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 			dynElems = rv

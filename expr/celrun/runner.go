@@ -135,7 +135,12 @@ func (r *Runner) Check(variables []Variable, expression string, limits Limits) (
 	result.CELType = output.String()
 	result.ResultKind = resultKind(output)
 	result.ResultType = displayType(output)
-	result.Program = &Program{program: program, costLimit: r.options.costLimit, inputLimit: r.options.inputLimit}
+	result.Program = &Program{
+		program:    program,
+		adapter:    cached.env.CELTypeAdapter(),
+		costLimit:  r.options.costLimit,
+		inputLimit: r.options.inputLimit,
+	}
 	return result, nil
 }
 

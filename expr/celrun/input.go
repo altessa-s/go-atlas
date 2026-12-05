@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const maxValueDepth = 64
@@ -19,6 +20,9 @@ type valueBudget struct {
 	ctx       context.Context
 	remaining uint64
 	sizes     *evalSizes
+	// expensive is set when checkInput met a value that cel-go adapts at a cost
+	// proportional to its size on every access (see boundary.go).
+	expensive bool
 }
 
 func (b *valueBudget) charge(n int) error {
@@ -41,6 +45,9 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	}
 	if v.Kind() == reflect.Interface {
 		return b.checkInput(v.Elem(), depth+1)
+	}
+	if expensiveToAdapt(v.Type()) {
+		b.expensive = true
 	}
 	if sz, handled, err := b.checkInputProto(v, depth); handled {
 		return sz, err
@@ -69,6 +76,9 @@ func (b *valueBudget) checkInputProto(v reflect.Value, depth int) (uint64, bool,
 	}
 	switch value := v.Interface().(type) {
 	case proto.Message:
+		if a, isAny := value.(*anypb.Any); isAny && nestedAny(a) {
+			return 0, true, &BudgetExceededError{}
+		}
 		sz, err := b.checkProto(value.ProtoReflect(), depth)
 		if err == nil && b.sizes != nil && v.Kind() == reflect.Pointer {
 			b.sizes.recordPtr(value, sz)
