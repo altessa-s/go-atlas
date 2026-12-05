@@ -61,8 +61,31 @@ Protobuf message construction is rejected while checking.
 
 ### Size and cost accounting
 
-All aggregate and string operations share a single per-evaluation cost budget enforced before the operation runs:
+All aggregate, string, regex, constructor, qualifier, and timezone operations share a single per-evaluation cost budget enforced before the operation runs:
 
-- **Unified size `S(v) >= 1`**: scalars, empty strings, empty bytes, and empty containers each cost at least `1`; non-empty strings and bytes cost their byte length; lists cost `1 + sum(S(elem))`; maps cost `1 + sum(S(key) + S(val))`.
-- **O(1) size lookup**: preflight input checking records `S(v)` for variable-width native slices, native maps, and protobuf messages. Fixed-width native scalar slices and scalar maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` at construction time.
-- **Shared budget deduction**: `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`, `in`, `contains`, `startsWith`, `endsWith`, `matches`, `size`, string/bytes type conversions, and large list/map literals deduct their charge from the evaluation's shared cost tracker before executing. Map `in` performs an O(1) lookup and charges only the needle size without scanning the map. Overruns trip `ErrBudgetExceeded` immediately and cannot be absorbed by `||` or `&&`.
+- **Unified size `S(v) >= 1`**: scalars, empty strings, empty bytes, and empty containers each cost at least `1`; non-empty strings and bytes cost their byte length; lists cost `1 + sum(S(elem))`; maps cost `1 + sum(S(key) + S(val))`; protobuf messages cost `1 + len(unknown) + sum(S(field))`.
+- **O(1) size lookup and no-scan-to-measure rule**: preflight input checking records `S(v)` for variable-width native slices, native maps, and all nested protobuf messages (`*structpb.Struct`, `*structpb.ListValue`, etc.). Fixed-width native scalar slices (named or unnamed) and fixed-width scalar arrays/maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` using O(1) child sizes. When a lazy or custom adapter misses O(1) lookup, `sizeScanner` checks O(1) container `Size()` (`n > remaining` for lists, `2*n > remaining` for maps) BEFORE calling `Fold`, `Iterator`, or `Get`, deducts every traversal step directly from `CostTracker`, and memoizes both the wrapper and underlying native identity.
+- **Executable stdlib coverage**: `TestStdlibAccountingCoverage` in [accounting_test.go](accounting_test.go) walks every function overload and macro in `cel-go`'s standard library and the runner's `cel.Env`, failing if any overload or AST construct is neither O(1)-accounted, intercepted before execution, nor disabled at check time.
+
+| Operator / Construct | Work Unit | Where Charged | Charge Precedes Work |
+| --- | --- | --- | --- |
+| `==`, `!=` | `max(1, len(s))` (same-length string/bytes), `max(S(lhs), S(rhs))` (lists/maps/protos), `1 + inner` (optionals), `1` (mismatch/scalars) | `aggregate.go` (`boundedEqual` -> `equalCost`) | Yes |
+| `+` (string, bytes) | `max(1, len(lhs) + len(rhs))` | `aggregate.go` (`boundedAdd`) | Yes |
+| `+` (list) | `1` (immutable `concatList`) or `max(1, len(rhs))` (mutable comprehension accumulator), plus O(1) `S(result)` propagation | `aggregate.go` (`addBoundedLists`) | Yes |
+| `<`, `<=`, `>`, `>=` | `max(1, min(len(lhs), len(rhs)))` for strings/bytes; `1` for scalars (trait check precedes NaN) | `aggregate.go` (`boundedCompare`) | Yes |
+| `in` (`traits.Lister`) | `S(haystack)` for scalar/string/bytes needles; `max(S(haystack), n * S(needle))` for composite needles | `aggregate.go` (`boundedIn`) | Yes |
+| `in` (`traits.Mapper`) | `S(needle)` (O(1) hash lookup; never scans map) | `aggregate.go` (`boundedIn`) | Yes |
+| `contains` | `1` when `len(sub) == 0 \|\| len(sub) > len(text)`; else `max(len(text)+len(sub), ceil(n*m/100))` | `aggregate.go` (`boundedContains`) | Yes |
+| `startsWith`, `endsWith` | `len(affix)` when `0 < len(affix) <= len(text)`; else `1` | `aggregate.go` (`boundedAffix`) | Yes |
+| `matches` (literal) | Pre-checked and compiled at `Check`; runtime charges `max(1, len(input), celCost(patWork))` | `regex.go` (`planMatches`, `checkRegex`) | Yes |
+| `matches` (dynamic) | `len(pat)` before `syntax.Parse`; repeat-expanded `compileRem + matchCost` before `regexp.Compile` | `regex.go` (`planMatches`, `checkRegex`) | Yes |
+| `size` (string) | `max(1, len(s))` before UTF-8 rune count; `1` for bytes/list/map | `aggregate.go` (`boundedSize`) | Yes |
+| `bytes(s)`, `string(b)`, `int/uint/double/duration/timestamp(s)` | `1` for identity `string(s)` / `bytes(b)` / `bool(s)` and scalar sources; `max(1, len(v))` for string/bytes parsing or UTF-8 validation | `aggregate.go` (`boundedConvert`) | Yes |
+| `getFullYear(tz)` .. `getMilliseconds(tz)` | `max(1, len(tz))`, plus `500` (`timezoneLoadCost`) before `time.LoadLocation` for non-UTC/Local names | `aggregate.go` (`boundedTimestampWithTz`) | Yes |
+| List literal `[...]` | `max(10, len(elems))` before element allocation/evaluation; O(1) `S(result)` from `peekDeepSize` | `aggregate.go` (`boundedList`) | Yes |
+| Map literal `{...}` | `max(30, entries)` before allocation/evaluation, plus `len(key)` per string key before map insert | `aggregate.go` (`boundedMap`) | Yes |
+| Map index `m[k]`, field select `m.f`, `has(m.f)` | `len(key)` for string qualifiers before map lookup/hashing; `1` for integer/bool indices | `aggregate.go` (`boundedAttr`, `boundedConstQual`, `boundedAttrQual`) | Yes |
+| Comprehensions (`all`, `exists`, `exists_one`, `map`, `filter`) | Per-iteration `CostTracker` + `InterruptCheckFrequency`; mutable list accumulators via `addBoundedLists` | `runner.go`, `aggregate.go` | Yes |
+| Fallback deep scan (`sizeScanner`) | O(1) `Size()` pre-check (`n` / `2*n > remaining`) before `Fold`/`Iterator`/`Get`; `1` work per visited node | `aggregate.go` (`evalSizes.deepSize`, `sizeScanner`) | Yes |
+| Result materialization (`normalizeResult`) | `len(list)` / `len(entries)` / `len(concatList)` deducted from remaining budget before cloning/copying | `program.go` (`resultBudget`) | Yes |
+| Protobuf message construction (`T{...}`) | Disabled at check time (`protoConstructorValidator`) and guarded at runtime (`boundedObjectProvider`) | `proto.go` | N/A (Disabled) |
