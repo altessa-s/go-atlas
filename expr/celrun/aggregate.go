@@ -5,6 +5,7 @@
 package celrun
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/cost"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/overloads"
@@ -23,6 +25,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+	"google.golang.org/protobuf/types/known/anypb"
 )
 
 // Unified size and cost accounting model:
@@ -71,7 +75,14 @@ const (
 	minutesPerHour           = 60
 	secondsPerMinute         = 60
 	nanosPerMillisecond      = 1_000_000
+	maxBoolStringLen         = 5
 	celrunChargeFn           = "\x00celrun.charge"
+)
+
+var (
+	byteType         = reflect.TypeFor[byte]()
+	anySliceListType = reflect.TypeOf(types.NewList(types.DefaultTypeAdapter, []any(nil)))
+	dynamicListType  = reflect.TypeOf(types.NewDynamicList(types.DefaultTypeAdapter, [1]string{}))
 )
 
 type chargeCall struct{}
@@ -230,11 +241,12 @@ func (s *evalSizes) recordMutableList(mut traits.MutableLister, size uint64) {
 }
 
 // evalActivation wraps the caller's activation map with per-evaluation deep
-// size metadata and isolated lazy variable caching.
+// size metadata, isolated lazy variable caching, and the active ExecutionFrame.
 type evalActivation struct {
 	vars  map[string]any
 	lazy  map[string]any
 	sizes evalSizes
+	frame *interpreter.ExecutionFrame
 }
 
 func (a *evalActivation) ResolveName(name string) (any, bool) {
@@ -268,23 +280,40 @@ func (a *evalActivation) ResolveName(name string) (any, bool) {
 
 func (*evalActivation) Parent() interpreter.Activation { return nil }
 
-func evalSizesFromFrame(frame *interpreter.ExecutionFrame) *evalSizes {
+func evalActivationFromFrame(frame *interpreter.ExecutionFrame) *evalActivation {
 	if frame == nil {
 		return nil
 	}
 	var cur interpreter.Activation = frame
 	for cur != nil {
 		if act, ok := cur.(*evalActivation); ok {
-			return &act.sizes
+			return act
 		}
 		if scoped, ok := cur.(interface{ Scope() interpreter.Activation }); ok {
 			if act, ok := scoped.Scope().(*evalActivation); ok {
-				return &act.sizes
+				return act
 			}
 		}
 		cur = cur.Parent()
 	}
 	return nil
+}
+
+func evalSizesFromFrame(frame *interpreter.ExecutionFrame) *evalSizes {
+	if act := evalActivationFromFrame(frame); act != nil {
+		return &act.sizes
+	}
+	return nil
+}
+
+func resolveExecutionFrame(vars interpreter.Activation) (*interpreter.ExecutionFrame, bool) {
+	if frame, ok := vars.(*interpreter.ExecutionFrame); ok {
+		return frame, false
+	}
+	if act, ok := vars.(*evalActivation); ok && act.frame != nil {
+		return act.frame, true
+	}
+	return nil, false
 }
 
 func remainingBudget(frame *interpreter.ExecutionFrame, limit uint64) uint64 {
@@ -503,37 +532,154 @@ func (b *boundedMap) Exec(frame *interpreter.ExecutionFrame) ref.Val {
 	return res
 }
 
+func bindActivationFrame(frame *interpreter.ExecutionFrame) func() {
+	act := evalActivationFromFrame(frame)
+	if act == nil {
+		return nil
+	}
+	prev := act.frame
+	act.frame = frame
+	return func() {
+		act.frame = prev
+	}
+}
+
 type boundedAttr struct {
 	interpreter.InterpretableAttribute
-	fac interpreter.AttributeFactory
+	fac           interpreter.AttributeFactory
+	limit         uint64
+	isConditional bool
+	condID        int64
+	isTestOnly    bool
+}
+
+func (b *boundedAttr) Eval(ctx interpreter.Activation) ref.Val {
+	return interpreter.EvalActivation(ctx, b.Exec)
+}
+
+func (b *boundedAttr) Exec(frame *interpreter.ExecutionFrame) ref.Val {
+	if restore := bindActivationFrame(frame); restore != nil {
+		defer restore()
+	}
+	if b.isConditional {
+		deductCost(frame, b.condID, 1)
+	}
+	v, err := b.InterpretableAttribute.Resolve(frame)
+	var res ref.Val
+	if err != nil {
+		res = types.LabelErrNode(b.ID(), types.WrapErr(err))
+	} else if optVal, isOpt := v.(*types.Optional); b.isTestOnly && isOpt {
+		res = types.Bool(optVal.HasValue())
+	} else {
+		chargeAdaptation(frame, b.ID(), b.limit, v)
+		res = b.Adapter().NativeToValue(v)
+	}
+	if !b.isConditional {
+		if costs := frame.CostTracker(); costs != nil {
+			costs.EvalAttribute(b.ID(), b.isTestOnly, res)
+		}
+	}
+	return res
+}
+
+func (b *boundedAttr) Resolve(vars interpreter.Activation) (any, error) {
+	if frame, ok := vars.(*interpreter.ExecutionFrame); ok {
+		if restore := bindActivationFrame(frame); restore != nil {
+			defer restore()
+		}
+	}
+	if b.isConditional {
+		if frame, _ := resolveExecutionFrame(vars); frame != nil {
+			deductCost(frame, b.condID, 1)
+		}
+	}
+	return b.InterpretableAttribute.Resolve(vars)
+}
+
+func (b *boundedAttr) Attr() interpreter.Attribute {
+	return &chargingAttr{
+		Attribute:     b.InterpretableAttribute.Attr(),
+		fac:           b.fac,
+		limit:         b.limit,
+		isConditional: b.isConditional,
+		condID:        b.condID,
+	}
 }
 
 func (b *boundedAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attribute, error) {
-	switch q := qual.(type) {
-	case interpreter.ConstantQualifier:
-		if charge := stringQualifierCharge(q); charge > 0 {
-			qual = &boundedConstQual{ConstantQualifier: q, charge: charge}
-		}
-	case interpreter.Attribute:
-		qual = &boundedAttrQual{id: q.ID(), attr: q, optional: q.IsOptional(), fac: b.fac}
-	}
-	_, err := b.InterpretableAttribute.AddQualifier(qual)
+	_, err := b.InterpretableAttribute.AddQualifier(wrapQualifier(qual, b.fac, b.limit))
 	return b, err
+}
+
+type chargingAttr struct {
+	interpreter.Attribute
+	fac           interpreter.AttributeFactory
+	limit         uint64
+	isConditional bool
+	condID        int64
+}
+
+func (a *chargingAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attribute, error) {
+	_, err := a.Attribute.AddQualifier(wrapQualifier(qual, a.fac, a.limit))
+	return a, err
+}
+
+func (a *chargingAttr) Resolve(vars interpreter.Activation) (any, error) {
+	if frame, ok := vars.(*interpreter.ExecutionFrame); ok {
+		if restore := bindActivationFrame(frame); restore != nil {
+			defer restore()
+		}
+	}
+	if a.isConditional {
+		if frame, _ := resolveExecutionFrame(vars); frame != nil {
+			deductCost(frame, a.condID, 1)
+		}
+	}
+	return a.Attribute.Resolve(vars)
+}
+
+func wrapQualifier(qual interpreter.Qualifier, fac interpreter.AttributeFactory, limit uint64) interpreter.Qualifier {
+	switch q := qual.(type) {
+	case *boundedConstQual, *boundedAttrQual, *boundedQual:
+		return qual
+	case interpreter.ConstantQualifier:
+		return &boundedConstQual{ConstantQualifier: q, charge: stringQualifierCharge(q), limit: limit}
+	case interpreter.Attribute:
+		return &boundedAttrQual{id: q.ID(), attr: q, optional: q.IsOptional(), fac: fac, limit: limit}
+	default:
+		return &boundedQual{Qualifier: qual, limit: limit}
+	}
 }
 
 type boundedConstQual struct {
 	interpreter.ConstantQualifier
 	charge uint64
+	limit  uint64
 }
 
 func (q *boundedConstQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
-	chargeQualify(vars, q.ID(), q.charge)
+	chargeQualifyStep(vars, q.ID(), q.limit, q.charge, obj)
 	return q.ConstantQualifier.Qualify(vars, obj)
 }
 
 func (q *boundedConstQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
-	chargeQualify(vars, q.ID(), q.charge)
+	chargeQualifyStep(vars, q.ID(), q.limit, q.charge, obj)
 	return q.ConstantQualifier.QualifyIfPresent(vars, obj, presenceOnly)
+}
+
+type boundedQual struct {
+	interpreter.Qualifier
+	limit uint64
+}
+
+func (q *boundedQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
+	chargeQualifyStep(vars, q.ID(), q.limit, 0, obj)
+	return q.Qualifier.Qualify(vars, obj)
+}
+
+func (q *boundedQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
+	chargeQualifyStep(vars, q.ID(), q.limit, 0, obj)
+	return q.Qualifier.QualifyIfPresent(vars, obj, presenceOnly)
 }
 
 type boundedAttrQual struct {
@@ -541,46 +687,67 @@ type boundedAttrQual struct {
 	attr     interpreter.Attribute
 	optional bool
 	fac      interpreter.AttributeFactory
+	limit    uint64
 }
 
 func (q *boundedAttrQual) ID() int64        { return q.id }
 func (q *boundedAttrQual) IsOptional() bool { return q.optional }
 
-func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpreter.Qualifier, error) {
-	val, err := q.attr.Resolve(vars)
-	if err != nil {
-		return nil, err
+func (q *boundedAttrQual) resolveQualifier(vars interpreter.Activation) (interpreter.Qualifier, *interpreter.ExecutionFrame, error) {
+	frame, unwrapped := resolveExecutionFrame(vars)
+	resolveVars := vars
+	if frame != nil {
+		resolveVars = frame
 	}
+	val, err := q.attr.Resolve(resolveVars)
+	if err != nil {
+		return nil, frame, err
+	}
+	chargeAdaptation(frame, q.id, q.limit, val)
 	constQual, err := q.fac.NewQualifier(nil, q.id, val, q.optional)
 	if err != nil {
-		return nil, err
+		return nil, frame, err
 	}
-	chargeQualify(vars, q.id, stringQualifierCharge(constQual))
-	return constQual, nil
+	charge := stringQualifierCharge(constQual)
+	if unwrapped {
+		charge = safeAddUint64(charge, 1)
+	}
+	if charge > 0 {
+		deductCost(frame, q.id, charge)
+	}
+	return constQual, frame, nil
 }
 
 func (q *boundedAttrQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
-	qual, err := q.resolveQualifier(vars)
+	qual, frame, err := q.resolveQualifier(vars)
 	if err != nil {
 		return nil, err
 	}
+	chargeAdaptation(frame, q.id, q.limit, obj)
 	return qual.Qualify(vars, obj)
 }
 
 func (q *boundedAttrQual) QualifyIfPresent(vars interpreter.Activation, obj any, presenceOnly bool) (any, bool, error) {
-	qual, err := q.resolveQualifier(vars)
+	qual, frame, err := q.resolveQualifier(vars)
 	if err != nil {
 		return nil, false, err
 	}
+	chargeAdaptation(frame, q.id, q.limit, obj)
 	return qual.QualifyIfPresent(vars, obj, presenceOnly)
 }
 
-func chargeQualify(vars interpreter.Activation, id int64, charge uint64) {
-	if charge == 0 {
+func chargeQualifyStep(vars interpreter.Activation, id int64, limit, keyCharge uint64, obj any) {
+	frame, unwrapped := resolveExecutionFrame(vars)
+	if frame == nil {
 		return
 	}
-	if frame, ok := vars.(*interpreter.ExecutionFrame); ok {
-		deductCost(frame, id, charge)
+	chargeAdaptation(frame, id, limit, obj)
+	total := keyCharge
+	if unwrapped {
+		total = safeAddUint64(total, 1)
+	}
+	if total > 0 {
+		deductCost(frame, id, total)
 	}
 }
 
@@ -600,65 +767,303 @@ func labelErr(id int64, val ref.Val) ref.Val {
 	return val
 }
 
+type boundedLogical struct {
+	id            int64
+	isAnd         bool
+	skipFirstCost bool
+	terms         []interpreter.InterpretableV2
+}
+
+func (l *boundedLogical) ID() int64 { return l.id }
+func (l *boundedLogical) Eval(ctx interpreter.Activation) ref.Val {
+	return interpreter.EvalActivation(ctx, l.Exec)
+}
+
+func (l *boundedLogical) Exec(frame *interpreter.ExecutionFrame) ref.Val {
+	var err ref.Val
+	var unk *types.Unknown
+	shortCircuitVal := types.False
+	if !l.isAnd {
+		shortCircuitVal = types.True
+	}
+	for i, term := range l.terms {
+		if i > 0 || !l.skipFirstCost {
+			deductCost(frame, l.id, 1)
+		}
+		val := term.Exec(frame)
+		boolVal, ok := val.(types.Bool)
+		if ok && boolVal == shortCircuitVal {
+			return shortCircuitVal
+		}
+		if !ok {
+			if unkVal, isUnk := val.(*types.Unknown); isUnk {
+				if unk == nil {
+					unk = unkVal
+				} else {
+					unk = types.MergeUnknowns(unk, unkVal)
+				}
+			} else if err == nil {
+				if types.IsError(val) {
+					err = val
+				} else {
+					err = types.MaybeNoSuchOverloadErr(val)
+				}
+				err = types.LabelErrNode(l.id, err)
+			}
+		}
+	}
+	if unk != nil {
+		return unk
+	}
+	if err != nil {
+		return err
+	}
+	if l.isAnd {
+		return types.True
+	}
+	return types.False
+}
+
+type boundedChargeStep struct {
+	interpreter.InterpretableV2
+}
+
+func (s *boundedChargeStep) Eval(ctx interpreter.Activation) ref.Val {
+	return interpreter.EvalActivation(ctx, s.Exec)
+}
+
+func (s *boundedChargeStep) Exec(frame *interpreter.ExecutionFrame) ref.Val {
+	deductCost(frame, s.ID(), 1)
+	return s.InterpretableV2.Exec(frame)
+}
+
+type logicalCallSpec struct {
+	isAnd bool
+	lhsID int64
+	rhsID int64
+}
+
+type astPlanInfo struct {
+	logicalCalls       map[int64]logicalCallSpec
+	needPlanned        map[int64]bool
+	condIDs            map[int64]bool
+	testOnlyIDs        map[int64]bool
+	compAccuLogicalIDs map[int64]bool
+}
+
+func collectASTPlanInfo(checkedAST *ast.AST) astPlanInfo {
+	info := astPlanInfo{
+		logicalCalls:       make(map[int64]logicalCallSpec),
+		needPlanned:        make(map[int64]bool),
+		condIDs:            make(map[int64]bool),
+		testOnlyIDs:        make(map[int64]bool),
+		compAccuLogicalIDs: make(map[int64]bool),
+	}
+	if checkedAST != nil {
+		info.visit(checkedAST.Expr())
+	}
+	return info
+}
+
+func (info *astPlanInfo) visit(e ast.Expr) {
+	if e == nil {
+		return
+	}
+	switch e.Kind() {
+	case ast.CallKind:
+		info.visitCall(e)
+	case ast.SelectKind:
+		s := e.AsSelect()
+		if s.IsTestOnly() {
+			info.testOnlyIDs[e.ID()] = true
+		}
+		info.visit(s.Operand())
+	case ast.ListKind:
+		for _, el := range e.AsList().Elements() {
+			info.visit(el)
+		}
+	case ast.MapKind:
+		for _, entry := range e.AsMap().Entries() {
+			me := entry.AsMapEntry()
+			info.visit(me.Key())
+			info.visit(me.Value())
+		}
+	case ast.StructKind:
+		for _, field := range e.AsStruct().Fields() {
+			info.visit(field.AsStructField().Value())
+		}
+	case ast.ComprehensionKind:
+		info.visitComprehension(e.AsComprehension())
+	default:
+	}
+}
+
+func (info *astPlanInfo) visitCall(e ast.Expr) {
+	c := e.AsCall()
+	if c.Target() != nil {
+		info.visit(c.Target())
+	}
+	for _, arg := range c.Args() {
+		info.visit(arg)
+	}
+	switch c.FunctionName() {
+	case operators.LogicalAnd, operators.LogicalOr:
+		if args := c.Args(); len(args) == binaryArity {
+			lhsID, rhsID := args[0].ID(), args[1].ID()
+			info.logicalCalls[e.ID()] = logicalCallSpec{
+				isAnd: c.FunctionName() == operators.LogicalAnd,
+				lhsID: lhsID,
+				rhsID: rhsID,
+			}
+			info.needPlanned[lhsID] = true
+			info.needPlanned[rhsID] = true
+		}
+	case operators.Conditional:
+		info.condIDs[e.ID()] = true
+	}
+}
+
+func (info *astPlanInfo) visitComprehension(comp ast.ComprehensionExpr) {
+	if accu := comp.AccuVar(); strings.HasPrefix(accu, "@") {
+		if step := comp.LoopStep(); step != nil && step.Kind() == ast.CallKind {
+			sc := step.AsCall()
+			if (sc.FunctionName() == operators.LogicalAnd || sc.FunctionName() == operators.LogicalOr) &&
+				len(sc.Args()) == binaryArity &&
+				sc.Args()[0].Kind() == ast.IdentKind &&
+				sc.Args()[0].AsIdent() == accu {
+				info.compAccuLogicalIDs[step.ID()] = true
+			}
+		}
+	}
+	info.visit(comp.IterRange())
+	info.visit(comp.AccuInit())
+	info.visit(comp.LoopCondition())
+	info.visit(comp.LoopStep())
+	info.visit(comp.Result())
+}
+
+func appendLogicalTerms(dst []interpreter.InterpretableV2, term interpreter.InterpretableV2, isAnd bool) []interpreter.InterpretableV2 {
+	if child, ok := term.(*boundedLogical); ok && child.isAnd == isAnd && !child.skipFirstCost {
+		return append(dst, child.terms...)
+	}
+	return append(dst, term)
+}
+
+func planLogicalNode(
+	node interpreter.InterpretableV2,
+	lc logicalCallSpec,
+	planned map[int64]interpreter.InterpretableV2,
+	skipFirst bool,
+) interpreter.InterpretableV2 {
+	lhs, lOK := planned[lc.lhsID]
+	rhs, rOK := planned[lc.rhsID]
+	if !lOK || !rOK {
+		return &boundedChargeStep{InterpretableV2: node}
+	}
+	terms := make([]interpreter.InterpretableV2, 0, binaryArity)
+	if !skipFirst {
+		terms = appendLogicalTerms(terms, lhs, lc.isAnd)
+	} else {
+		terms = append(terms, lhs)
+	}
+	terms = appendLogicalTerms(terms, rhs, lc.isAnd)
+	return &boundedLogical{
+		id:            node.ID(),
+		isAnd:         lc.isAnd,
+		skipFirstCost: skipFirst,
+		terms:         terms,
+	}
+}
+
+func planConstructorNode(ctor interpreter.InterpretableConstructor, adapter types.Adapter, limit uint64) (interpreter.InterpretableV2, error) {
+	switch ctor.Type() {
+	case types.ListType:
+		return &boundedList{
+			InterpretableConstructor: ctor,
+			elems:                    ctor.InitVals(),
+			adapter:                  adapter,
+			limit:                    limit,
+		}, nil
+	case types.MapType:
+		initVals := ctor.InitVals()
+		if len(initVals)%mapPairArity != 0 {
+			return nil, fmt.Errorf("map constructor has odd init value count: %d", len(initVals))
+		}
+		keys := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
+		vals := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
+		for i := 0; i < len(initVals); i += mapPairArity {
+			keys = append(keys, initVals[i])
+			vals = append(vals, initVals[i+1])
+		}
+		return &boundedMap{
+			InterpretableConstructor: ctor,
+			keys:                     keys,
+			vals:                     vals,
+			adapter:                  adapter,
+			limit:                    limit,
+		}, nil
+	default:
+		return ctor, nil
+	}
+}
+
+func planCallNode(call interpreter.InterpretableCall, limit uint64) interpreter.InterpretableV2 {
+	args := call.Args()
+	switch len(args) {
+	case 1:
+		if op := unaryBoundOp(call.Function()); op != nil {
+			return &boundedUnary{call: call, arg: args[0], op: op}
+		}
+	case binaryArity:
+		if op := binaryBoundOp(call.Function(), limit); op != nil {
+			return &boundedBinary{call: call, lhs: args[0], rhs: args[1], op: op}
+		}
+	default:
+	}
+	return call
+}
+
 // planAggregateBounds wraps operators, attribute qualifiers, and collection constructors
 // so they charge the evaluation's shared cost budget before scanning, copying, or allocating.
-func planAggregateBounds(limit uint64, adapter types.Adapter, provider types.Provider) interpreter.InterpretableDecoratorV2 {
+func planAggregateBounds(checkedAST *ast.AST, limit uint64, adapter types.Adapter, provider types.Provider) interpreter.InterpretableDecoratorV2 {
 	attrFac := interpreter.NewAttributeFactory(nil, adapter, provider)
+	info := collectASTPlanInfo(checkedAST)
+	planned := make(map[int64]interpreter.InterpretableV2, len(info.needPlanned))
 	return func(node interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+		finish := func(out interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+			if info.needPlanned[out.ID()] {
+				planned[out.ID()] = out
+			}
+			return out, nil
+		}
 		if _, already := node.(*boundedAttr); already {
-			return node, nil
+			return finish(node)
 		}
 		if attr, ok := node.(interpreter.InterpretableAttribute); ok {
-			return &boundedAttr{InterpretableAttribute: attr, fac: attrFac}, nil
+			id := node.ID()
+			return finish(&boundedAttr{
+				InterpretableAttribute: attr,
+				fac:                    attrFac,
+				limit:                  limit,
+				isConditional:          info.condIDs[id],
+				condID:                 id,
+				isTestOnly:             info.testOnlyIDs[id],
+			})
+		}
+		if lc, ok := info.logicalCalls[node.ID()]; ok {
+			return finish(planLogicalNode(node, lc, planned, info.compAccuLogicalIDs[node.ID()]))
 		}
 		if ctor, ok := node.(interpreter.InterpretableConstructor); ok {
-			switch ctor.Type() {
-			case types.ListType:
-				return &boundedList{
-					InterpretableConstructor: ctor,
-					elems:                    ctor.InitVals(),
-					adapter:                  adapter,
-					limit:                    limit,
-				}, nil
-			case types.MapType:
-				initVals := ctor.InitVals()
-				if len(initVals)%mapPairArity != 0 {
-					return nil, fmt.Errorf("map constructor has odd init value count: %d", len(initVals))
-				}
-				keys := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
-				vals := make([]interpreter.InterpretableV2, 0, len(initVals)/mapPairArity)
-				for i := 0; i < len(initVals); i += mapPairArity {
-					keys = append(keys, initVals[i])
-					vals = append(vals, initVals[i+1])
-				}
-				return &boundedMap{
-					InterpretableConstructor: ctor,
-					keys:                     keys,
-					vals:                     vals,
-					adapter:                  adapter,
-					limit:                    limit,
-				}, nil
-			default:
-				return node, nil
+			out, err := planConstructorNode(ctor, adapter, limit)
+			if err != nil {
+				return nil, err
 			}
+			return finish(out)
 		}
-		call, ok := node.(interpreter.InterpretableCall)
-		if !ok {
-			return node, nil
+		if call, ok := node.(interpreter.InterpretableCall); ok {
+			return finish(planCallNode(call, limit))
 		}
-		args := call.Args()
-		switch len(args) {
-		case 1:
-			if op := unaryBoundOp(call.Function()); op != nil {
-				return &boundedUnary{call: call, arg: args[0], op: op}, nil
-			}
-		case binaryArity:
-			if op := binaryBoundOp(call.Function(), limit); op != nil {
-				return &boundedBinary{call: call, lhs: args[0], rhs: args[1], op: op}, nil
-			}
-		default:
-		}
-		return node, nil
+		return finish(node)
 	}
 }
 
@@ -802,11 +1207,66 @@ func boundedEqual(limit uint64, negate bool) binaryOp {
 			return types.WrapErr(&BudgetExceededError{})
 		}
 		deductCost(frame, id, charge)
-		eq := types.Equal(lhs, rhs)
+		eq := evalBoundedEqual(lhs, rhs, 0)
 		if !negate {
 			return eq
 		}
+		if types.IsUnknownOrError(eq) {
+			return eq
+		}
 		return types.Bool(eq != types.True)
+	}
+}
+
+func evalBoundedEqual(lhs, rhs ref.Val, depth int) ref.Val {
+	if depth > maxValueDepth {
+		return types.WrapErr(&BudgetExceededError{})
+	}
+	if lOpt, ok := lhs.(*types.Optional); ok {
+		rOpt, rOK := rhs.(*types.Optional)
+		if !rOK {
+			return types.False
+		}
+		if !lOpt.HasValue() || !rOpt.HasValue() {
+			return types.Bool(lOpt.HasValue() == rOpt.HasValue())
+		}
+		return evalBoundedEqual(lOpt.GetValue(), rOpt.GetValue(), depth+1)
+	}
+	if _, ok := rhs.(*types.Optional); ok {
+		return types.False
+	}
+	if reflect.TypeOf(rhs) == concatListType {
+		if _, isList := lhs.(traits.Lister); !isList {
+			return types.False
+		}
+	}
+	if reflect.TypeOf(lhs) == concatListType {
+		if _, isList := rhs.(traits.Lister); !isList {
+			return types.False
+		}
+	}
+	if canHoldProto(lhs) && !canHoldProto(rhs) {
+		if _, isProto := lhs.Value().(proto.Message); isProto {
+			return types.False
+		}
+	}
+	if canHoldProto(rhs) && !canHoldProto(lhs) {
+		if _, isProto := rhs.Value().(proto.Message); isProto {
+			return types.False
+		}
+	}
+	return types.Equal(lhs, rhs)
+}
+
+func canHoldProto(val ref.Val) bool {
+	switch val.(type) {
+	case types.Bool, types.Int, types.Uint, types.Double, types.String, types.Bytes,
+		types.Duration, types.Timestamp, types.Null, *types.Type,
+		*types.Optional, *types.Err, *types.Unknown,
+		traits.Lister, traits.Mapper:
+		return false
+	default:
+		return reflect.TypeOf(val) != concatListType
 	}
 }
 
@@ -869,6 +1329,9 @@ func protoEqualCost(
 	limit uint64,
 	lhs, rhs ref.Val,
 ) (uint64, bool) {
+	if !canHoldProto(lhs) || !canHoldProto(rhs) {
+		return 1, true
+	}
 	if _, lProto := lhs.Value().(proto.Message); !lProto {
 		return 1, true
 	}
@@ -1113,16 +1576,22 @@ func boundedConvert(target ref.Type) unaryOp {
 	return func(frame *interpreter.ExecutionFrame, id int64, arg ref.Val) ref.Val {
 		switch v := arg.(type) {
 		case types.String:
-			if target == types.StringType || target == types.BoolType {
+			switch target {
+			case types.StringType:
 				deductCost(frame, id, 1)
-			} else {
+			case types.BoolType:
+				deductCost(frame, id, 1)
+				if len(v) > maxBoolStringLen {
+					return types.NewErr("type conversion error from '%s' to '%s'", types.StringType, types.BoolType)
+				}
+			default:
 				deductCost(frame, id, max(1, uint64(len(v))))
 			}
 		case types.Bytes:
-			if target == types.BytesType {
-				deductCost(frame, id, 1)
-			} else {
+			if target == types.StringType {
 				deductCost(frame, id, max(1, uint64(len(v))))
+			} else {
+				deductCost(frame, id, 1)
 			}
 		default:
 			deductCost(frame, id, 1)
@@ -1467,6 +1936,96 @@ func (sc *sizeScanner) scan(val ref.Val, depth int) uint64 {
 	}
 }
 
+func chargeAdaptation(frame *interpreter.ExecutionFrame, id int64, limit uint64, v any) {
+	if frame == nil || v == nil {
+		return
+	}
+	switch v.(type) {
+	case ref.Val, bool, int, int64, int32, uint, uint64, uint32, float64, float32, string, []byte, time.Time, time.Duration:
+		return
+	}
+	v = unwrapProtoAdaptationTarget(v)
+	if v == nil {
+		return
+	}
+	switch val := v.(type) {
+	case json.RawMessage:
+		if len(val) > 0 {
+			deductCost(frame, id, uint64(len(val)))
+		}
+	case json.Number:
+		if len(val) > 0 {
+			deductCost(frame, id, uint64(len(val)))
+		}
+	case *anypb.Any:
+		if val != nil {
+			if n := safeAddUint64(uint64(len(val.GetTypeUrl())), uint64(len(val.GetValue()))); n > 0 {
+				deductCost(frame, id, n)
+			}
+		}
+	case *dynamicpb.Message:
+		chargeDynamicPBAdaptation(frame, id, limit, val)
+	default:
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Array && rv.Type().Elem() == byteType && rv.Len() > 0 {
+			deductCost(frame, id, uint64(rv.Len()))
+		}
+	}
+}
+
+func unwrapProtoAdaptationTarget(v any) any {
+	if pv, ok := v.(protoreflect.Value); ok {
+		v = pv.Interface()
+		if v == nil {
+			return nil
+		}
+	}
+	if pm, ok := v.(protoreflect.Message); ok {
+		if !pm.IsValid() {
+			return nil
+		}
+		return pm.Interface()
+	}
+	return v
+}
+
+func chargeDynamicPBAdaptation(frame *interpreter.ExecutionFrame, id int64, limit uint64, val *dynamicpb.Message) {
+	if val == nil || !isMergeUnwrappedWKT(string(val.Descriptor().FullName())) {
+		return
+	}
+	sizes := evalSizesFromFrame(frame)
+	if sz, ok := sizes.lookupPtr(val); ok {
+		deductCost(frame, id, sz)
+		return
+	}
+	sc := sizeScanner{frame: frame, id: id, limit: limit, sizes: sizes}
+	sz := sc.scanProto(val.ProtoReflect(), 0)
+	if sc.interrupted {
+		return
+	}
+	if sc.exceeded {
+		exceedBudget(frame, id, limit)
+		return
+	}
+	if sz > sc.workSpent {
+		deductCost(frame, id, sz-sc.workSpent)
+	}
+}
+
+func isMergeUnwrappedWKT(name string) bool {
+	switch name {
+	case "google.protobuf.Any",
+		"google.protobuf.Duration",
+		"google.protobuf.ListValue",
+		"google.protobuf.Struct",
+		"google.protobuf.Timestamp",
+		"google.protobuf.Value":
+		return true
+	default:
+		return false
+	}
+}
+
 func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 	n, ok := uintSize(list.Size())
 	if !ok || !sc.chargeStep() || !sc.accountSize(1) {
@@ -1477,10 +2036,26 @@ func (sc *sizeScanner) scanList(list traits.Lister, depth int) uint64 {
 		sc.exceeded = true
 		return 0
 	}
+	var anyElems []any
+	var dynElems reflect.Value
+	switch reflect.TypeOf(list) {
+	case anySliceListType:
+		anyElems, _ = list.Value().([]any)
+	case dynamicListType:
+		rv := reflect.ValueOf(list.Value())
+		if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+			dynElems = rv
+		}
+	}
 	total := uint64(1)
 	for i := range n {
 		if sc.exceeded || sc.interrupted {
 			return 0
+		}
+		if anyElems != nil && i < uint64(len(anyElems)) {
+			chargeAdaptation(sc.frame, sc.id, sc.limit, anyElems[i])
+		} else if dynElems.IsValid() && i < uint64(dynElems.Len()) {
+			chargeAdaptation(sc.frame, sc.id, sc.limit, dynElems.Index(int(i)).Interface())
 		}
 		elemSize := sc.scan(list.Get(types.Int(i)), depth+1)
 		total = safeAddUint64(total, elemSize)
@@ -1513,6 +2088,8 @@ func (f *mapSizeFolder) FoldEntry(key, val any) bool {
 	if f.scanner.exceeded || f.scanner.interrupted {
 		return false
 	}
+	chargeAdaptation(f.scanner.frame, f.scanner.id, f.scanner.limit, key)
+	chargeAdaptation(f.scanner.frame, f.scanner.id, f.scanner.limit, val)
 	keySize := f.scanner.scan(f.toVal(key), f.depth+1)
 	valSize := f.scanner.scan(f.toVal(val), f.depth+1)
 	f.total = safeAddUint64(f.total, safeAddUint64(keySize, valSize))
