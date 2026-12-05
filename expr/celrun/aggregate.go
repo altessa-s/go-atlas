@@ -5,6 +5,7 @@
 package celrun
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -243,10 +244,12 @@ func (s *evalSizes) recordMutableList(mut traits.MutableLister, size uint64) {
 // evalActivation wraps the caller's activation map with per-evaluation deep
 // size metadata, isolated lazy variable caching, and the active ExecutionFrame.
 type evalActivation struct {
-	vars  map[string]any
-	lazy  map[string]any
-	sizes evalSizes
-	frame *interpreter.ExecutionFrame
+	vars       map[string]any
+	lazy       map[string]any
+	sizes      evalSizes
+	frame      *interpreter.ExecutionFrame
+	ctx        context.Context
+	inputLimit uint64
 }
 
 func (a *evalActivation) ResolveName(name string) (any, bool) {
@@ -271,11 +274,41 @@ func (a *evalActivation) ResolveName(name string) (any, bool) {
 	default:
 		return v, true
 	}
+	resolved = a.admitLazy(resolved)
 	if a.lazy == nil {
 		a.lazy = make(map[string]any, lazyVarsInitCap)
 	}
 	a.lazy[name] = resolved
 	return resolved, true
+}
+
+// lazyWalkLimit bounds the one-time walk that admitLazy makes over a lazily
+// resolved value. The application's callback is trusted with the size of what it
+// returns (it is not part of the input limit), but the walk itself must not be
+// unbounded work.
+const lazyWalkLimit = 1 << 20
+
+// admitLazy applies the input rules of boundary.go to a lazily resolved value,
+// once, when it is first read: an expensive-to-adapt value nested inside a
+// container, an Any around an Any, or a value too large to walk makes the
+// variable a budget error. A top-level expensive value keeps the evaluation-time
+// charge of chargeAdaptation.
+func (a *evalActivation) admitLazy(resolved any) any {
+	if resolved == nil {
+		return resolved
+	}
+	if _, isVal := resolved.(ref.Val); isVal {
+		return resolved
+	}
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	budget := valueBudget{ctx: ctx, remaining: lazyWalkLimit}
+	if _, err := budget.checkInput(reflect.ValueOf(resolved), topLevelDepth); err != nil {
+		return types.WrapErr(err)
+	}
+	return resolved
 }
 
 func (*evalActivation) Parent() interpreter.Activation { return nil }
@@ -1967,7 +2000,7 @@ func chargeAdaptation(frame *interpreter.ExecutionFrame, id int64, limit uint64,
 		chargeDynamicPBAdaptation(frame, id, limit, val)
 	default:
 		rv := reflect.ValueOf(v)
-		if rv.Kind() == reflect.Array && rv.Type().Elem() == byteType && rv.Len() > 0 {
+		if rv.Kind() == reflect.Array && rv.Type().Elem() == byteType && rv.Len() > maxCheapByteArray {
 			deductCost(frame, id, uint64(rv.Len()))
 		}
 	}

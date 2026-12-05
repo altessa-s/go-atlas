@@ -11,7 +11,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/anypb"
 )
 
 const maxValueDepth = 64
@@ -47,6 +46,9 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 		return b.checkInput(v.Elem(), depth+1)
 	}
 	if expensiveToAdapt(v.Type()) {
+		if depth > topLevelDepth {
+			return 0, &BudgetExceededError{} // Nested: the container would re-adapt it on every access.
+		}
 		b.expensive = true
 	}
 	if sz, handled, err := b.checkInputProto(v, depth); handled {
@@ -76,9 +78,6 @@ func (b *valueBudget) checkInputProto(v reflect.Value, depth int) (uint64, bool,
 	}
 	switch value := v.Interface().(type) {
 	case proto.Message:
-		if a, isAny := value.(*anypb.Any); isAny && nestedAny(a) {
-			return 0, true, &BudgetExceededError{}
-		}
 		sz, err := b.checkProto(value.ProtoReflect(), depth)
 		if err == nil && b.sizes != nil && v.Kind() == reflect.Pointer {
 			b.sizes.recordPtr(value, sz)
@@ -147,6 +146,9 @@ func (b *valueBudget) checkProto(m protoreflect.Message, depth int) (uint64, err
 	}
 	if !m.IsValid() {
 		return 1, nil
+	}
+	if anyEnvelopesAny(m) {
+		return 0, &BudgetExceededError{}
 	}
 	unknown := len(m.GetUnknown())
 	if err := b.charge(unknown); err != nil {

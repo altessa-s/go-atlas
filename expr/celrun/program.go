@@ -60,20 +60,16 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
-	act := &evalActivation{vars: values}
+	act := &evalActivation{vars: values, ctx: ctx, inputLimit: p.inputLimit}
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
 	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
 		return nil, err
 	}
 	if input.expensive {
-		// The preflight proved the size of every expensive-to-adapt value is
-		// within the input limit. Adapt them once, then describe the adapted
-		// values to the evaluator; nothing is adapted again during evaluation.
-		act = &evalActivation{vars: adaptInput(p.adapter, values)}
-		input = valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
-		if _, err := input.checkInput(reflect.ValueOf(act.vars), 0); err != nil {
-			return nil, err
-		}
+		// The preflight proved the size of every top-level expensive-to-adapt value is
+		// within the input limit. Adapt them once; nothing is adapted again during
+		// evaluation (boundary.go).
+		act.vars = adaptTopLevel(p.adapter, values)
 	}
 
 	result, details, err := p.program.ContextEval(ctx, act)
