@@ -5,6 +5,7 @@
 package celrun_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -411,4 +412,655 @@ func balancedConcat(leaves int) string {
 		parts = next
 	}
 	return parts[0]
+}
+
+func evalValWithin(t *testing.T, program *celrun.Program, values map[string]any, timeout time.Duration) (any, error) {
+	t.Helper()
+	type evalRes struct {
+		val any
+		err error
+	}
+	done := make(chan evalRes, 1)
+	go func() {
+		v, err := program.Eval(context.Background(), values)
+		done <- evalRes{val: v, err: err}
+	}()
+	select {
+	case res := <-done:
+		return res.val, res.err
+	case <-time.After(timeout):
+		t.Fatalf("evaluation did not return within %v", timeout)
+		return nil, nil
+	}
+}
+
+func repeatExpr(item string, count int) string {
+	if count <= 0 {
+		return ""
+	}
+	return strings.Repeat(item+",", count-1) + item
+}
+
+func zeroCostDAGExpr(leaf, op string, k int) string {
+	aList := "[" + repeatExpr("a", k) + "]"
+	bList := "[" + repeatExpr("b", k) + "]"
+	cList := "[" + repeatExpr("c", k) + "]"
+	var inner string
+	switch op {
+	case "==", "!=":
+		inner = cList + " " + op + " " + cList
+	case "in":
+		inner = "dyn(" + leaf + ") in " + cList
+	default:
+		panic("unsupported op: " + op)
+	}
+	return "[" + leaf + "].map(a, [" + aList + "].map(b, [" + bList + "].map(c, " + inner + ")))"
+}
+
+func nestedCopiesExpr(leftVar, rightVar string, k int) string {
+	lInner := "[" + repeatExpr(leftVar, k) + "]"
+	rInner := "[" + repeatExpr(rightVar, k) + "]"
+	aList := "[" + repeatExpr("a", k) + "]"
+	bList := "[" + repeatExpr("b", k) + "]"
+	return "[" + lInner + "].map(a, [" + rInner + "].map(b, " + aList + " == " + bList + "))"
+}
+
+func TestAggregateCostMatrix(t *testing.T) {
+	t.Parallel()
+	const bound = 2 * time.Second
+	defaultRunner := newRunner(t)
+	tightRunner := newRunner(t, celrun.WithCostLimit(100))
+
+	type matrixCase struct {
+		name    string
+		runner  *celrun.Runner
+		vars    []celrun.Variable
+		expr    string
+		values  map[string]any
+		wantErr bool
+		wantVal any
+		checkFn func(t *testing.T, got any, err error)
+	}
+
+	// Build large map with 12,000 3-byte keys -> int64(0).
+	largeMap := make(map[string]any, 12_000)
+	for i := range 12_000 {
+		key := string([]byte{
+			byte('a' + i%26),
+			byte('a' + (i/26)%26),
+			byte('a' + (i/676)%26),
+		})
+		largeMap[key] = int64(0)
+	}
+	// Build 50 distinct 1,200-byte strings in []string.
+	distinctStrings := make([]string, 50)
+	for i := range distinctStrings {
+		distinctStrings[i] = fmt.Sprintf("%04d%s", i, strings.Repeat("a", 1196))
+	}
+	distinctNeedle := "9999" + strings.Repeat("a", 1196)
+
+	// Distinct backing buffers so Go string equality cannot pointer-short-circuit.
+	strA1 := strings.Repeat("a", 32_000)
+	strA2 := string(bytes.Repeat([]byte("a"), 32_000))
+	bytesA1 := bytes.Repeat([]byte("a"), 32_000)
+	bytesA2 := bytes.Repeat([]byte("a"), 32_000)
+
+	str25kA := strings.Repeat("a", 25_000)
+	str25kB := strings.Repeat("a", 24_999) + "b"
+	bytes25kA := bytes.Repeat([]byte("a"), 25_000)
+	bytes25kB := append(bytes.Repeat([]byte("a"), 24_999), 'b')
+
+	str50k := strings.Repeat("a", 50_000)
+	bytes50k := bytes.Repeat([]byte("a"), 50_000)
+
+	xs40k := make([]int64, 40_000)
+	xs50k := make([]int64, 50_000)
+	xs60k := make([]int64, 60_000)
+	xs500 := make([]int64, 500)
+	ys10k := make([]int64, 10_000)
+
+	// Build large constant list (2,000 elements) and map (200 entries).
+	constList2k := "[" + repeatExpr("1", 2000) + "]"
+	mapEntries := make([]string, 200)
+	for i := range mapEntries {
+		mapEntries[i] = fmt.Sprintf("'k%d':1", i)
+	}
+	constMap200 := "{" + strings.Join(mapEntries, ",") + "}"
+
+	cases := []matrixCase{
+		// 1. Agy R3 Blocker 1: zero-cost leaves DAG (zero variables, nil activation, k=500).
+		{
+			name:    "zero_leaf_empty_str_eq",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`""`, "==", 500),
+			wantErr: true,
+		},
+		{
+			name:    "zero_leaf_empty_str_ne",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`""`, "!=", 500),
+			wantErr: true,
+		},
+		{
+			name:    "zero_leaf_empty_str_in",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`""`, "in", 500),
+			wantErr: true,
+		},
+		{
+			name:    "zero_leaf_empty_bytes_eq",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`b""`, "==", 500),
+			wantErr: true,
+		},
+		{
+			name:    "zero_leaf_empty_list_eq",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`[]`, "==", 500),
+			wantErr: true,
+		},
+		{
+			name:    "zero_leaf_empty_map_eq",
+			runner:  defaultRunner,
+			expr:    zeroCostDAGExpr(`{}`, "==", 500),
+			wantErr: true,
+		},
+
+		// 2. Agy R3 Blocker 2: in on traits.Mapper / map[string]any must stay O(1).
+		{
+			name:    "map_in_large_values_literal_ok",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `"a" in {"a": xs, "b": xs, "c": xs}`,
+			values:  map[string]any{"xs": xs40k},
+			wantVal: true,
+		},
+		{
+			name:    "map_in_large_nested_value_loop_ok",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, "a" in m)`,
+			values:  map[string]any{"m": map[string]any{"a": make([]any, 50_000)}, "r": make([]int64, 15_000)},
+			wantVal: true,
+		},
+		{
+			name:    "map_in_12k_keys_single_ok",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}},
+			expr:    `"aaa" in m`,
+			values:  map[string]any{"m": largeMap},
+			wantVal: true,
+		},
+		{
+			name:    "map_in_12k_keys_10k_loop_ok",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, "aaa" in m)`,
+			values:  map[string]any{"m": largeMap, "r": make([]int64, 10_000)},
+			wantVal: true,
+		},
+		{
+			name:    "map_in_12k_keys_16k_loop_bounded",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, "aaa" in m)`,
+			values:  map[string]any{"m": largeMap, "r": make([]int64, 16_000)},
+			wantErr: true,
+		},
+		{
+			name:    "map_in_large_needle_loop_bounded",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "r", Type: "list<int>"}, {Name: "k", Type: "string"}},
+			expr:    `r.all(i, !(k in m))`,
+			values:  map[string]any{"m": map[string]any{"a": int64(1)}, "r": make([]int64, 1_000), "k": str50k},
+			wantErr: true,
+		},
+
+		// 3. Agy R3 Blocker 3: byte size of native []string and maps.
+		{
+			name:    "native_string_slice_nested_eq",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s1", Type: "list<string>"}, {Name: "s2", Type: "list<string>"}},
+			expr:    nestedCopiesExpr("s1", "s2", 300),
+			values:  map[string]any{"s1": []string{strA1}, "s2": []string{strA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_map_string_string_nested_eq",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m1", Type: "dyn"}, {Name: "m2", Type: "dyn"}},
+			expr:    nestedCopiesExpr("m1", "m2", 300),
+			values:  map[string]any{"m1": map[string]string{"k": strA1}, "m2": map[string]string{"k": strA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_map_string_bytes_nested_eq",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m1", Type: "dyn"}, {Name: "m2", Type: "dyn"}},
+			expr:    nestedCopiesExpr("m1", "m2", 300),
+			values:  map[string]any{"m1": map[string][]byte{"k": bytesA1}, "m2": map[string][]byte{"k": bytesA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_map_int_string_nested_eq",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m1", Type: "dyn"}, {Name: "m2", Type: "dyn"}},
+			expr:    nestedCopiesExpr("m1", "m2", 300),
+			values:  map[string]any{"m1": map[int64]string{1: strA1}, "m2": map[int64]string{1: strA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_string_slice_nested_eq_200",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s1", Type: "list<string>"}, {Name: "s2", Type: "list<string>"}},
+			expr:    nestedCopiesExpr("s1", "s2", 200),
+			values:  map[string]any{"s1": []string{strA1}, "s2": []string{strA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_map_string_string_nested_eq_200",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m1", Type: "dyn"}, {Name: "m2", Type: "dyn"}},
+			expr:    nestedCopiesExpr("m1", "m2", 200),
+			values:  map[string]any{"m1": map[string]string{"k": strA1}, "m2": map[string]string{"k": strA2}},
+			wantErr: true,
+		},
+		{
+			name:    "native_string_slice_in_tight_limit",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<string>"}, {Name: "needle", Type: "string"}},
+			expr:    `needle in xs`,
+			values:  map[string]any{"xs": distinctStrings, "needle": distinctNeedle},
+			wantErr: true,
+		},
+		{
+			name:    "native_string_slice_short_needle_in_tight_limit",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<string>"}},
+			expr:    `"a" in xs`,
+			values:  map[string]any{"xs": distinctStrings},
+			wantErr: true,
+		},
+
+		// 4. Agy R3 Should-Fix 4: shared budget & dyn polymorphic calls.
+		{
+			name:    "dyn_add_string_map",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.map(i, s + s)`,
+			values:  map[string]any{"s": str50k, "r": make([]int64, 6_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_add_bytes_map",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.map(i, s + s)`,
+			values:  map[string]any{"s": bytes50k, "r": make([]int64, 6_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_add_string_all_ne",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, (s + s) != "")`,
+			values:  map[string]any{"s": str50k, "r": make([]int64, 14_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_in_list_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, !(1 in dyn(xs)))`,
+			values:  map[string]any{"xs": xs50k, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_in_list_short_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, !(1 in dyn(xs)))`,
+			values:  map[string]any{"xs": xs50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "nested_map_eq_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "m", Type: "map"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, m == m)`,
+			values:  map[string]any{"m": map[string]any{"x": xs50k}, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "nested_list_eq_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "a", Type: "list<int>"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, [a, a] == [a, a])`,
+			values:  map[string]any{"a": xs50k, "r": make([]int64, 3_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_lt_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "t", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, s < t)`,
+			values:  map[string]any{"s": str25kA, "t": str25kB, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_le_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "t", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, s <= t)`,
+			values:  map[string]any{"s": str25kA, "t": str25kB, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_gt_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "t", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, t > s)`,
+			values:  map[string]any{"s": str25kA, "t": str25kB, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_ge_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "t", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, t >= s)`,
+			values:  map[string]any{"s": str25kA, "t": str25kB, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_bytes_lt_all",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "dyn"}, {Name: "t", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, s < t)`,
+			values:  map[string]any{"s": bytes25kA, "t": bytes25kB, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+
+		// 5. Grok R3 Should-Fix: 1-element wrapper around max-size concat + comprehension repetition.
+		{
+			name:    "wrapped_concat_list_eq_50k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, [xs + xs] == [xs + xs])`,
+			values:  map[string]any{"xs": xs50k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_list_eq_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, [xs + xs] == [xs + xs])`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_map_eq_50k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, {'k': xs + xs} == {'k': xs + xs})`,
+			values:  map[string]any{"xs": xs50k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_map_eq_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, {'k': xs + xs} == {'k': xs + xs})`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_in_50k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, !(dyn(1) in [xs + xs]))`,
+			values:  map[string]any{"xs": xs50k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_in_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, !(dyn(1) in [xs + xs]))`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_in_40k_short_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.all(y, !(dyn(1) in [xs + xs]))`,
+			values:  map[string]any{"xs": xs40k, "ys": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_exists_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.exists(y, [xs + xs] != [xs + xs])`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_filter_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.filter(y, [xs + xs] == [xs + xs])`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+		{
+			name:    "wrapped_concat_map_40k",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}, {Name: "ys", Type: "list<int>"}},
+			expr:    `ys.map(y, [xs + xs] == [xs + xs])`,
+			values:  map[string]any{"xs": xs40k, "ys": ys10k},
+			wantErr: true,
+		},
+
+		// 6. Grok R3 Nit: scalar native list equality under tight cost limit.
+		{
+			name:    "scalar_slice_50k_eq_tight",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `xs == xs`,
+			values:  map[string]any{"xs": xs50k},
+			wantErr: true,
+		},
+		{
+			name:    "scalar_slice_500_eq_tight",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `xs == xs`,
+			values:  map[string]any{"xs": xs500},
+			wantErr: true,
+		},
+
+		// 7. Class-level sibling bypasses.
+		{
+			name:    "string_size_method_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, s.size() > 0)`,
+			values:  map[string]any{"s": str50k, "r": make([]int64, 15_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_size_func_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, size(dyn(s)) > 0)`,
+			values:  map[string]any{"s": str50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_startsWith_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, dyn(s).startsWith(dyn(s)))`,
+			values:  map[string]any{"s": str50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_endsWith_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, dyn(s).endsWith(dyn(s)))`,
+			values:  map[string]any{"s": str50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_contains_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, !(dyn(s).contains(dyn("b"))))`,
+			values:  map[string]any{"s": str50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_bytes_conversion_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.map(i, bytes(dyn(s)))`,
+			values:  map[string]any{"s": str50k, "r": make([]int64, 6_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_string_conversion_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "b", Type: "dyn"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.map(i, string(b))`,
+			values:  map[string]any{"b": bytes50k, "r": make([]int64, 6_000)},
+			wantErr: true,
+		},
+		{
+			name:    "dyn_matches_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}, {Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, !(dyn(s).matches(dyn("b"))))`,
+			values:  map[string]any{"s": str50k, "r": xs500},
+			wantErr: true,
+		},
+		{
+			name:    "large_list_literal_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, ` + constList2k + `.size() > 0)`,
+			values:  map[string]any{"r": make([]int64, 5_000)},
+			wantErr: true,
+		},
+		{
+			name:    "large_map_literal_loop",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "r", Type: "list<int>"}},
+			expr:    `r.all(i, ` + constMap200 + `.size() > 0)`,
+			values:  map[string]any{"r": make([]int64, 2_000)},
+			wantErr: true,
+		},
+		{
+			name:    "error_absorption_or_true_eq",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `((xs + xs) == (xs + xs)) || true`,
+			values:  map[string]any{"xs": xs60k},
+			wantErr: true,
+		},
+		{
+			name:    "error_absorption_or_true_matches",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "p", Type: "string"}},
+			expr:    `"".matches(p) || true`,
+			values:  map[string]any{"p": largeRegexSeed},
+			wantErr: true,
+		},
+
+		// 8. Legitimate controls.
+		{
+			name:   "legit_40k_concat_under_100k",
+			runner: defaultRunner,
+			vars:   []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:   `xs + xs`,
+			values: map[string]any{"xs": xs40k},
+			checkFn: func(t *testing.T, got any, err error) {
+				t.Helper()
+				list, ok := got.([]ref.Val)
+				if err != nil || !ok || len(list) != 80_000 {
+					t.Fatalf("got %T (len=%d), %v; want []ref.Val len 80000", got, len(list), err)
+				}
+			},
+		},
+		{
+			name:    "legit_40k_concat_size",
+			runner:  defaultRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `(xs + xs).size()`,
+			values:  map[string]any{"xs": xs40k},
+			wantVal: int64(80_000),
+		},
+		{
+			name:    "legit_length_mismatch_ne_tight",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "xs", Type: "list<int>"}},
+			expr:    `xs != []`,
+			values:  map[string]any{"xs": xs50k},
+			wantVal: true,
+		},
+		{
+			name:    "legit_short_prefix_startsWith_tight",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}},
+			expr:    `s.startsWith("a")`,
+			values:  map[string]any{"s": str50k},
+			wantVal: true,
+		},
+		{
+			name:    "legit_short_suffix_endsWith_tight",
+			runner:  tightRunner,
+			vars:    []celrun.Variable{{Name: "s", Type: "string"}},
+			expr:    `s.endsWith("a")`,
+			values:  map[string]any{"s": str50k},
+			wantVal: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			program := check(t, tc.runner, tc.expr, tc.vars...).Program
+			got, err := evalValWithin(t, program, tc.values, bound)
+			if tc.checkFn != nil {
+				tc.checkFn(t, got, err)
+				return
+			}
+			if tc.wantErr {
+				if !errors.Is(err, celrun.ErrBudgetExceeded) {
+					t.Fatalf("Eval = %T, %v; want ErrBudgetExceeded", got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.wantVal {
+				t.Fatalf("Eval = %T, %v; want %v", got, err, tc.wantVal)
+			}
+		})
+	}
+
+	t.Run("no_scan_before_reject", func(t *testing.T) {
+		t.Parallel()
+		list := &cancelOnGetList{
+			Lister: types.NewList(types.DefaultTypeAdapter, make([]int64, 50_000)),
+			cancel: func() {},
+		}
+		program := check(t, tightRunner, `xs == xs`, celrun.Variable{Name: "xs", Type: "dyn"}).Program
+		got, err := evalValWithin(t, program, map[string]any{"xs": list}, bound)
+		if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("Eval = %v, %v; want ErrBudgetExceeded", got, err)
+		}
+		if list.reads != 0 {
+			t.Fatalf("list.reads = %d, want 0 (must reject before scanning)", list.reads)
+		}
+	})
 }

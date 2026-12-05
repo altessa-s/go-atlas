@@ -5,6 +5,7 @@
 package celrun_test
 
 import (
+	"bytes"
 	"errors"
 	"regexp"
 	"regexp/syntax"
@@ -34,6 +35,15 @@ func FuzzEvalBounds(f *testing.F) {
 	f.Add("xs == xs", uint8(3))
 	copies := strings.Repeat("xs,", 999) + "xs"
 	f.Add("google.protobuf.ListValue{values: ["+copies+"]}", uint8(1))
+	// Round-4 adversarial corpus seeds (zero-cost leaves, map in, []string, dyn ops, wrapped concat).
+	f.Add(zeroCostDAGExpr(`""`, "==", 16), uint8(10))
+	f.Add(`r.all(i, "a" in m)`, uint8(15))
+	f.Add(nestedCopiesExpr("s1", "s2", 16), uint8(120))
+	f.Add("r.map(i, dyn(s) + dyn(s))", uint8(100))
+	f.Add("ys.all(y, [xs + xs] == [xs + xs])", uint8(40))
+	f.Add("r.all(i, dyn(s) < dyn(t))", uint8(100))
+	f.Add("r.all(i, dyn(s).startsWith(dyn(s)))", uint8(100))
+	f.Add("r.all(i, size(dyn(s)) > 0)", uint8(100))
 
 	runner := newRunner(f)
 	limits := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}
@@ -63,6 +73,18 @@ func FuzzEvalBounds(f *testing.F) {
 	const containsLimit = 100
 	contains := check(f, newRunner(f, celrun.WithCostLimit(containsLimit)), "s.contains(s)",
 		celrun.Variable{Name: "s", Type: "string"}).Program
+	strEq := check(f, newRunner(f, celrun.WithCostLimit(100)), "xs == ys",
+		celrun.Variable{Name: "xs", Type: "list<string>"}, celrun.Variable{Name: "ys", Type: "list<string>"}).Program
+	mapIn := check(f, newRunner(f, celrun.WithCostLimit(200)), `r.all(i, "a" in m)`,
+		celrun.Variable{Name: "m", Type: "map"}, celrun.Variable{Name: "r", Type: "list<int>"}).Program
+	wrapEq := check(f, newRunner(f, celrun.WithCostLimit(100)), "r.all(i, [xs + xs] == [xs + xs])",
+		celrun.Variable{Name: "xs", Type: "list<int>"}, celrun.Variable{Name: "r", Type: "list<int>"}).Program
+	dynStr := check(f, newRunner(f, celrun.WithCostLimit(100)), `dyn(s) < dyn(t) && dyn(s).startsWith(dyn("a")) && size(dyn(s)) >= 0`,
+		celrun.Variable{Name: "s", Type: "string"}, celrun.Variable{Name: "t", Type: "string"}).Program
+	zeroLeaf := check(f, newRunner(f, celrun.WithCostLimit(100)), `r.all(i, ["", "", "", "", ""] == ["", "", "", "", ""])`,
+		celrun.Variable{Name: "r", Type: "list<int>"}).Program
+
+	largeNestedMap := map[string]any{"a": make([]any, 50_000)}
 
 	f.Fuzz(func(t *testing.T, pattern string, count uint8) {
 		if len(pattern) > 256 {
@@ -144,6 +166,53 @@ func FuzzEvalBounds(f *testing.F) {
 			}
 		} else if err != nil || got != true {
 			t.Fatalf("contains(%d) = %v, %v; want true", count, got, err)
+		}
+
+		// []string equality must account for byte size, not element count.
+		s1 := []string{text}
+		s2 := []string{string(bytes.Repeat([]byte("a"), int(count)))}
+		got, err = strEq.Eval(t.Context(), map[string]any{"xs": s1, "ys": s2})
+		if 3+max(1, int(count)) > 100 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("strEq(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		} else if err != nil || got != true {
+			t.Fatalf("strEq(%d) = %v, %v; want true", count, got, err)
+		}
+
+		// Map `in` must stay O(1) without scanning large nested map values.
+		got, err = mapIn.Eval(t.Context(), map[string]any{"m": largeNestedMap, "r": make([]int64, int(count)%20)})
+		if err != nil || got != true {
+			t.Fatalf("mapIn(%d) = %v, %v; want true", count, got, err)
+		}
+
+		// Comprehension repeating wrapped concatenation must charge the shared budget.
+		if count > 20 {
+			got, err = wrapEq.Eval(t.Context(), map[string]any{"xs": make([]int64, count), "r": make([]int64, 5)})
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("wrapEq(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		}
+
+		// Dynamic string comparison, prefix, and size must charge byte size.
+		got, err = dynStr.Eval(t.Context(), map[string]any{"s": text, "t": text + "b"})
+		if count > 96 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("dynStr(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		} else if count >= 1 && count <= 20 && (err != nil || got != true) {
+			t.Fatalf("dynStr(%d) = %v, %v; want true", count, got, err)
+		}
+
+		// Nested empty strings cannot stack at zero cost.
+		loopLen := int(count)%20 + 1
+		got, err = zeroLeaf.Eval(t.Context(), map[string]any{"r": make([]int64, loopLen)})
+		if loopLen >= 5 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("zeroLeaf(%d) = %v, %v; want ErrBudgetExceeded", loopLen, got, err)
+			}
+		} else if loopLen <= 2 && (err != nil || got != true) {
+			t.Fatalf("zeroLeaf(%d) = %v, %v; want true", loopLen, got, err)
 		}
 	})
 }
