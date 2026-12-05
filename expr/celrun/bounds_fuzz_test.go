@@ -6,6 +6,7 @@ package celrun_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -19,7 +20,9 @@ import (
 
 	"github.com/altessa-s/go-atlas/expr/celrun"
 
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 func FuzzEvalBounds(f *testing.F) {
@@ -59,6 +62,14 @@ func FuzzEvalBounds(f *testing.F) {
 	f.Add("string(s)", uint8(128))
 	f.Add("bytes(b)", uint8(128))
 	f.Add("ts.getFullYear(tz)", uint8(16))
+	// Round-6 adversarial corpus seeds (leading-dot attrs, logical/conditional chains, proto vs concatList, bool(long), input adaptation).
+	f.Add("r.all(m, .m[s] == 1)", uint8(150))
+	f.Add("[1].all(m, .m[s + s] == 1 || true)", uint8(100))
+	f.Add("true && true && true", uint8(3))
+	f.Add("true ? (true ? true : false) : false", uint8(3))
+	f.Add("p == (xs + ys)", uint8(40))
+	f.Add("bool(s)", uint8(200))
+	f.Add("size(x)", uint8(150))
 
 	runner := newRunner(f)
 	limits := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}
@@ -112,6 +123,18 @@ func FuzzEvalBounds(f *testing.F) {
 		celrun.Variable{Name: "e1", Type: "dyn"}, celrun.Variable{Name: "e2", Type: "dyn"}).Program
 	tzCheck := check(f, newRunner(f, celrun.WithCostLimit(100)), `ts.getFullYear(tz) >= 0`,
 		celrun.Variable{Name: "ts", Type: "timestamp"}, celrun.Variable{Name: "tz", Type: "string"}).Program
+	dotIdx := check(f, newRunner(f, celrun.WithCostLimit(100)), `[1].all(m, .m[s + s] == 1 || true)`,
+		celrun.Variable{Name: "m", Type: "map"}, celrun.Variable{Name: "s", Type: "string"}).Program
+	logicTight := check(f, newRunner(f, celrun.WithCostLimit(1)), `true && true && true`).Program
+	condTight := check(f, newRunner(f, celrun.WithCostLimit(1)), `true ? (true ? true : false) : false`).Program
+	protoConcatEq := check(f, newRunner(f, celrun.WithCostLimit(100)), `p == (xs + ys)`,
+		celrun.Variable{Name: "p", Type: "dyn"}, celrun.Variable{Name: "xs", Type: "list<int>"}, celrun.Variable{Name: "ys", Type: "list<int>"}).Program
+	boolConv := check(f, newRunner(f, celrun.WithCostLimit(100)), `bool(s)`,
+		celrun.Variable{Name: "s", Type: "string"}).Program
+	adaptSize := check(f, newRunner(f, celrun.WithCostLimit(100)), `size(x)`,
+		celrun.Variable{Name: "x", Type: "dyn"}).Program
+	adaptNum := check(f, newRunner(f, celrun.WithCostLimit(100)), `x == 0`,
+		celrun.Variable{Name: "x", Type: "dyn"}).Program
 
 	largeNestedMap := map[string]any{"a": make([]any, 50_000)}
 	smallStrMap := map[string]any{"a": int64(1)}
@@ -323,6 +346,66 @@ func FuzzEvalBounds(f *testing.F) {
 		got, err = tzCheck.Eval(t.Context(), map[string]any{"ts": sampleTS, "tz": "UTC"})
 		if err != nil || got != true {
 			t.Fatalf("tzCheck(UTC) = %v, %v; want true", got, err)
+		}
+
+		// Leading-dot index subexpression preserves CostTracker and charges string concatenation + lookup.
+		if count > 50 {
+			got, err = dotIdx.Eval(t.Context(), map[string]any{"m": smallStrMap, "s": text})
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("dotIdx(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		}
+
+		// Logical chains and nested conditionals exceed WithCostLimit(1).
+		if got, err = logicTight.Eval(t.Context(), nil); got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("logicTight = %v, %v; want ErrBudgetExceeded", got, err)
+		}
+		if got, err = condTight.Eval(t.Context(), nil); got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("condTight = %v, %v; want ErrBudgetExceeded", got, err)
+		}
+
+		// Proto equality vs lazy concatList never materializes elements.
+		if count > 0 && count <= 40 {
+			clX := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, xs)}
+			clY := &round5CountingList{Lister: types.NewList(types.DefaultTypeAdapter, xs)}
+			got, err = protoConcatEq.Eval(t.Context(), map[string]any{"p": &emptypb.Empty{}, "xs": clX, "ys": clY})
+			if err != nil || got != false || clX.reads != 0 || clY.reads != 0 {
+				t.Fatalf("protoConcatEq(%d) = (%v, %v), reads=(%d,%d); want false, nil, (0,0)", count, got, err, clX.reads, clY.reads)
+			}
+		}
+
+		// Invalid string-to-bool conversion rejects >5 bytes in O(1) without ErrBudgetExceeded.
+		if count > 5 {
+			got, err = boolConv.Eval(t.Context(), map[string]any{"s": text})
+			if got != nil || err == nil || errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("boolConv(%d) = %v, %v; want type conversion error", count, got, err)
+			}
+		}
+
+		// Input adaptation charges raw JSON, json.Number, and *anypb.Any before adaptation.
+		rawJSON := json.RawMessage(`"` + text + `"`)
+		got, err = adaptSize.Eval(t.Context(), map[string]any{"x": rawJSON})
+		if len(rawJSON) > 100 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("adaptSize(rawJSON %d) = %v, %v; want ErrBudgetExceeded", len(rawJSON), got, err)
+			}
+		} else if len(rawJSON) <= 45 && (err != nil || got != int64(count)) {
+			t.Fatalf("adaptSize(rawJSON %d) = %v, %v; want %d", len(rawJSON), got, err, count)
+		}
+
+		if count > 100 {
+			got, err = adaptNum.Eval(t.Context(), map[string]any{"x": json.Number(strings.Repeat("9", int(count)))})
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("adaptNum(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+			anyVal, anyErr := anypb.New(structpb.NewStringValue(text))
+			if anyErr != nil {
+				t.Fatal(anyErr)
+			}
+			got, err = adaptSize.Eval(t.Context(), map[string]any{"x": anyVal})
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("adaptSize(anypb %d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
 		}
 	})
 }
