@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -217,8 +218,29 @@ func validColor(value string) bool {
 }
 
 func namedColor(value string) bool {
-	_, ok := cssColors[strings.ToLower(value)]
+	folded, ok := asciiLower(value)
+	if !ok {
+		return false
+	}
+	_, ok = cssColors[folded]
 	return ok
+}
+
+// asciiLower maps A-Z to a-z. A non-ASCII byte is rejected so Unicode case
+// mapping cannot treat U+212A (Kelvin sign) as 'k' or U+0130 as 'i'.
+func asciiLower(value string) (string, bool) {
+	folded := make([]byte, len(value))
+	for i := range len(value) {
+		c := value[i]
+		if c >= utf8.RuneSelf {
+			return "", false
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		folded[i] = c
+	}
+	return string(folded), true
 }
 
 // cssColors is the CSS Color Level 4 named colors plus the SVG paint keywords

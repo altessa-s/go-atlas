@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func FuzzSanitize(f *testing.F) {
@@ -35,6 +36,10 @@ func FuzzSanitize(f *testing.F) {
 	f.Add([]byte(open + `<g transform="scale(0)">` + strings.Repeat(`<g transform="scale(1000000)">`, 8) + `<rect width="1" height="1"/>` + strings.Repeat("</g>", 9) + `</svg>`))
 	f.Add([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10000 10000"><rect stroke-width="10000%" width="1000000%" height="100%" fill="style"/></svg>`))
 	f.Add([]byte(open + `<rect fill="http" stroke="href" width="1" height="1"/><linearGradient><stop stop-color="red"/></linearGradient></svg>`))
+	f.Add([]byte(open + "<rect fill=\"blac\u212A\" stroke=\"pin\u212A\" width=\"1\" height=\"1\"/>" +
+		"<linearGradient><stop stop-color=\"\u212Ahaki\"/></linearGradient></svg>"))
+	f.Add([]byte(open + "<rect fill=\"p\u0130nk\" stroke=\"l\u0130me\" width=\"1\" height=\"1\"/></svg>"))
+	f.Add([]byte(open + `<rect fill="blac&#x212A;" width="1" height="1" stroke-width="10PX" transform="SCALE(2)"/></svg>`))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		out, _, err := Sanitize(src, Limits{})
 		if err != nil {
@@ -73,6 +78,9 @@ func (l outputLevel) budget() transformValue {
 }
 
 func validateOutput(out []byte) error {
+	if i := bytes.IndexFunc(out, func(r rune) bool { return r >= utf8.RuneSelf }); i >= 0 {
+		return fmt.Errorf("non-ASCII output at byte %d", i)
+	}
 	if err := forbiddenMarkup(out); err != nil {
 		return err
 	}
@@ -235,14 +243,17 @@ func forbiddenMarkup(out []byte) error {
 }
 
 func forbiddenAttribute(attr xml.Attr) error {
-	name := strings.ToLower(attr.Name.Local)
-	if forbiddenAttributeName(name) {
+	name, ok := asciiLower(attr.Name.Local)
+	if !ok || forbiddenAttributeName(name) {
 		return fmt.Errorf("forbidden markup %q", attr.Name.Local)
 	}
 	if name == "xmlns" && attr.Name.Space == "" && attr.Value == svgNamespace {
 		return nil
 	}
-	value := strings.ToLower(attr.Value)
+	value, ok := asciiLower(attr.Value)
+	if !ok {
+		return fmt.Errorf("non-ASCII attribute value %q", attr.Name.Local)
+	}
 	for _, scheme := range [...]string{"javascript:", "data:", "https:", "http:"} {
 		if strings.Contains(value, scheme) {
 			return fmt.Errorf("forbidden markup %q", scheme)

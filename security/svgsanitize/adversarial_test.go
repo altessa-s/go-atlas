@@ -52,6 +52,12 @@ func TestAdversarialCorpus(t *testing.T) {
 		{name: "color style", src: open + `<rect fill="style" width="1" height="1"/></svg>`, absent: `fill="style"`},
 		{name: "color http", src: open + `<rect fill="http" stroke="http" width="1" height="1"/></svg>`, absent: `="http"`},
 		{name: "color href", src: open + `<rect fill="href" width="1" height="1"/><linearGradient><stop stop-color="href"/></linearGradient></svg>`, absent: "href"},
+		{name: "kelvin color", src: open + "<rect fill=\"blac\u212A\" width=\"1\" height=\"1\"/></svg>", absent: "\u212A"},
+		{name: "kelvin pink", src: open + "<rect fill=\"pin\u212A\" stroke=\"dar\u212Ablue\" width=\"1\" height=\"1\"/></svg>", absent: "\u212A"},
+		{name: "kelvin khaki", src: open + "<linearGradient><stop stop-color=\"\u212Ahaki\"/></linearGradient>" + rect + "</svg>", absent: "\u212A"},
+		{name: "dotted i color", src: open + "<rect fill=\"p\u0130nk\" stroke=\"l\u0130me\" width=\"1\" height=\"1\"/></svg>", absent: "\u0130"},
+		{name: "kelvin color reference", src: open + `<rect fill="blac&#x212A;" width="1" height="1"/></svg>`, absent: "\u212A"},
+		{name: "dotted i reference", src: open + `<rect fill="p&#x130;nk" width="1" height="1"/></svg>`, absent: "\u0130"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,6 +100,10 @@ func TestForbiddenMarkupStructure(t *testing.T) {
 		`<rect fill="https://evil.example/a" width="1" height="1"/>`,
 		`<rect fill="data:text/plain,x" width="1" height="1"/>`,
 		`<rect fill="javascript:alert(1)" width="1" height="1"/>`,
+		`<rect fill="HTTP://evil.example/a" width="1" height="1"/>`,
+		`<rect fill="JavaScript:alert(1)" width="1" height="1"/>`,
+		"<rect fill=\"blac\u212A\" width=\"1\" height=\"1\"/>",
+		`<rect HREF="https://evil.example/a" width="1" height="1"/>`,
 	} {
 		doc := decl + open + bad + "</svg>"
 		if err := forbiddenMarkup([]byte(doc)); err == nil {

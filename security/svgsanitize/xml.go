@@ -26,7 +26,7 @@ const (
 // Match declaration fields in XML order and require matching quotation marks.
 var declaration = regexp.MustCompile(
 	`^[ \t\r\n]*version[ \t\r\n]*=[ \t\r\n]*("1\.0"|'1\.0')` +
-		`([ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*("(?i:utf-8)"|'(?i:utf-8)'))?` +
+		`([ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*("(?:[Uu][Tt][Ff]-8)"|'(?:[Uu][Tt][Ff]-8)'))?` +
 		`([ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*("(yes|no)"|'(yes|no)'))?[ \t\r\n]*$`)
 
 type frame struct {

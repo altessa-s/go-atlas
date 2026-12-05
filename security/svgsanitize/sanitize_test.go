@@ -29,7 +29,12 @@ func TestNamedColorAllowlist(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"style", "http", "href", "javascript", "expression", "ActiveBorder"} {
+	for _, name := range []string{
+		"style", "http", "href", "javascript", "expression", "ActiveBorder",
+		// U+212A KELVIN SIGN and U+0130 LATIN CAPITAL LETTER I WITH DOT ABOVE
+		// are Unicode-lowercase 'k' and 'i'. CSS named colors are ASCII-only.
+		"blac\u212A", "pin\u212A", "dar\u212Ablue", "\u212Ahaki", "p\u0130nk", "l\u0130me",
+	} {
 		t.Run("drop "+name, func(t *testing.T) {
 			t.Parallel()
 			raw := svg(`<rect fill="` + name + `" stroke="` + name + `" width="1" height="1"/>` +
@@ -43,6 +48,95 @@ func TestNamedColorAllowlist(t *testing.T) {
 			}
 			if err := svgsanitize.Verify(got, svgsanitize.Limits{}); err != nil {
 				t.Fatalf("Verify(output) = %v", err)
+			}
+		})
+	}
+}
+
+func TestKelvinSignIsNotAColorLetter(t *testing.T) {
+	t.Parallel()
+	// Reviewer's input: U+212A KELVIN SIGN stands in for the last letter of "black".
+	const src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><rect fill=\"blac\u212A\" width=\"1\" height=\"1\"/></svg>"
+	if !strings.Contains(src, "\u212A") {
+		t.Fatal("fixture lost U+212A")
+	}
+	got, report, err := svgsanitize.Sanitize([]byte(src), svgsanitize.Limits{})
+	if err != nil {
+		t.Fatalf("Sanitize = %v", err)
+	}
+	if bytes.Contains(got, []byte("fill=")) || bytes.Contains(got, []byte("\u212A")) {
+		t.Fatalf("kept Kelvin color (%d attributes removed): %s", report.RemovedAttributes, got)
+	}
+	if report.RemovedAttributes < 1 {
+		t.Fatalf("report = %+v", report)
+	}
+	if err := svgsanitize.Verify(got, svgsanitize.Limits{}); err != nil {
+		t.Fatalf("Verify(output) = %v", err)
+	}
+}
+
+func TestASCIICaseFoldBoundaries(t *testing.T) {
+	t.Parallel()
+	const kelvin = "\u212A"
+	const dotI = "\u0130"
+	for _, tc := range []struct {
+		name, body string
+		absent     string
+		kept       string
+		reject     bool
+	}{
+		{name: "ascii color case", body: `<rect fill="ReD" stroke="NONE" width="1" height="1"/>`, kept: `fill="ReD"`},
+		{name: "kelvin reference", body: `<rect fill="blac&#x212A;" width="1" height="1"/>`, absent: kelvin},
+		{name: "dotted i reference", body: `<rect fill="p&#x130;nk" stroke="p&#x130;nk" width="1" height="1"/>`, absent: dotI},
+		{name: "stop kelvin", body: `<linearGradient><stop stop-color="&#x212A;haki"/></linearGradient><rect width="1" height="1"/>`, absent: kelvin},
+		{name: "px kept", body: `<rect stroke-width="10px" width="1" height="1"/>`, kept: `stroke-width="10px"`},
+		{name: "PX dropped", body: `<rect stroke-width="10PX" width="1" height="1"/>`, absent: "stroke-width"},
+		{name: "Px dropped", body: `<rect stroke-width="10Px" width="1" height="1"/>`, absent: "stroke-width"},
+		{name: "kelvin unit dropped", body: `<rect stroke-width="10p` + kelvin + `" width="1" height="1"/>`, absent: kelvin},
+		{name: "scale kept", body: `<rect transform="scale(2)" width="1" height="1"/>`, kept: `transform="scale(2)"`},
+		{name: "SCALE dropped", body: `<rect transform="SCALE(2)" width="1" height="1"/>`, absent: "transform"},
+		{name: "kelvin scale dropped", body: `<rect transform="s` + kelvin + `ale(2)" width="1" height="1"/>`, absent: kelvin},
+		{name: "rgb kept", body: `<rect fill="rgb(1,2,3)" width="1" height="1"/>`, kept: `fill="rgb(1,2,3)"`},
+		{name: "RGB dropped", body: `<rect fill="RGB(1,2,3)" width="1" height="1"/>`, absent: "fill="},
+		{name: "kelvin rgb dropped", body: `<rect fill="r` + kelvin + `b(1,2,3)" width="1" height="1"/>`, absent: kelvin},
+		{name: "url kept", body: `<defs><linearGradient id="g"/></defs><rect fill="url(#g)" width="1" height="1"/>`, kept: `fill="url(#atlas-svg-1)"`},
+		{name: "URL dropped", body: `<defs><linearGradient id="g"/></defs><rect fill="URL(#g)" width="1" height="1"/>`, absent: "fill="},
+		{name: "kelvin url dropped", body: `<defs><linearGradient id="g"/></defs><rect fill="` + kelvin + `rl(#g)" width="1" height="1"/>`, absent: kelvin},
+		{name: "element case", body: `<RECT width="1" height="1"/><rect width="1" height="1"/>`, absent: "RECT"},
+		{name: "attribute case", body: `<rect FILL="red" width="1" height="1"/>`, absent: "FILL"},
+		{
+			name:   "encoding ascii case",
+			body:   `<?xml version="1.0" encoding="UTF-8"?><rect width="1" height="1"/>`,
+			kept:   `encoding="UTF-8"`,
+			reject: false,
+		},
+		{name: "encoding kelvin", body: `<?xml version="1.0" encoding="ut` + kelvin + `f-8"?><rect width="1" height="1"/>`, reject: true},
+		{name: "encoding long s", body: "<?xml version=\"1.0\" encoding=\"\u017Ftf-8\"?><rect width=\"1\" height=\"1\"/>", reject: true},
+		{name: "long s color", body: "<rect fill=\"bla\u017Fk\" width=\"1\" height=\"1\"/>", absent: "\u017F"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := tc.body
+			if !strings.HasPrefix(strings.TrimLeft(raw, " \t\r\n"), "<?xml") && !strings.Contains(raw, "<svg") {
+				raw = svg(raw)
+			} else if strings.HasPrefix(strings.TrimLeft(raw, " \t\r\n"), "<?xml") {
+				raw = strings.Replace(raw, "<rect", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect`, 1) + "</svg>"
+			}
+			got, _, err := svgsanitize.Sanitize([]byte(raw), svgsanitize.Limits{})
+			if tc.reject {
+				if err == nil {
+					t.Fatalf("Sanitize accepted %s", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Sanitize = %v\n%s", err, raw)
+			}
+			if tc.absent != "" && strings.Contains(string(got), tc.absent) {
+				t.Fatalf("output still contains %q\n%s", tc.absent, got)
+			}
+			if tc.kept != "" && !strings.Contains(string(got), tc.kept) {
+				t.Fatalf("output missing %q\n%s", tc.kept, got)
 			}
 		})
 	}

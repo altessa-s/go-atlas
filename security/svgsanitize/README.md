@@ -33,7 +33,7 @@ Amplification multiplies. Translation length accumulates after that amplificatio
 `pattern` and `use` are discarded, so `patternTransform` and `use` references are not a second transform channel.
 Stroke width is non-negative and at most 10000. A percentage is resolved against the maximum viewBox side: stroke-width percentages are at most 100%, and other lengths and coordinates are at most 10000% in absolute value. `px` is one user unit.
 `stroke-miterlimit` is a unitless number from 1 to 100.
-Paint is a CSS color keyword, `none`, `currentColor`, or `transparent` (ASCII case-insensitive), or `#rgb` / `#rrggbb` / `#rrggbbaa`, or `rgb()` / `rgba()`.
+Paint is a CSS color keyword, `none`, `currentColor`, or `transparent` (ASCII case-insensitive; a non-ASCII letter is not a match), or `#rgb` / `#rrggbb` / `#rrggbbaa`, or `rgb()` / `rgba()`.
 Opacity and gradient offsets are a unitless number from 0 to 1 or a percentage from 0% to 100%. Width, height, and radii are non-negative.
 Coordinates may be negative. `id` is kept only on gradients and clip paths, then rewritten to `atlas-svg-N` in document order, and `url(#...)` references are rewritten to match.
 Shapes, groups, definitions, gradients and clip paths can survive filtering.
