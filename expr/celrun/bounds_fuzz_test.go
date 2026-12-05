@@ -7,15 +7,19 @@ package celrun_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
 	"regexp/syntax"
 	"strings"
 	"testing"
+	"time"
 
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 
 	"github.com/altessa-s/go-atlas/expr/celrun"
+
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func FuzzEvalBounds(f *testing.F) {
@@ -44,6 +48,17 @@ func FuzzEvalBounds(f *testing.F) {
 	f.Add("r.all(i, dyn(s) < dyn(t))", uint8(100))
 	f.Add("r.all(i, dyn(s).startsWith(dyn(s)))", uint8(100))
 	f.Add("r.all(i, size(dyn(s)) > 0)", uint8(100))
+	// Round-5 adversarial corpus seeds (map literal keys, map indexing, proto equal, dynamic regex repeat, tight const-time ops, tz).
+	f.Add("r.all(i, [xs].size() > 0)", uint8(16))
+	f.Add("r.all(i, {s:1,s:1}.size() > 0)", uint8(32))
+	f.Add("r.all(i, m[s] == 1)", uint8(32))
+	f.Add("e1 != e2", uint8(32))
+	f.Add("a{12}", uint8(12))
+	f.Add("s in ['allow', 'deny']", uint8(128))
+	f.Add("s.contains('')", uint8(128))
+	f.Add("string(s)", uint8(128))
+	f.Add("bytes(b)", uint8(128))
+	f.Add("ts.getFullYear(tz)", uint8(16))
 
 	runner := newRunner(f)
 	limits := celrun.Limits{MaxCodePoints: 8192, MaxRecursion: 64, MaxNesting: 3}
@@ -83,8 +98,24 @@ func FuzzEvalBounds(f *testing.F) {
 		celrun.Variable{Name: "s", Type: "string"}, celrun.Variable{Name: "t", Type: "string"}).Program
 	zeroLeaf := check(f, newRunner(f, celrun.WithCostLimit(100)), `r.all(i, ["", "", "", "", ""] == ["", "", "", "", ""])`,
 		celrun.Variable{Name: "r", Type: "list<int>"}).Program
+	dupMap := check(f, newRunner(f, celrun.WithCostLimit(100)), `{s: 1, s: 1}`,
+		celrun.Variable{Name: "s", Type: "string"}).Program
+	mapIdx := check(f, newRunner(f, celrun.WithCostLimit(100)), `m[s]`,
+		celrun.Variable{Name: "m", Type: "map"}, celrun.Variable{Name: "s", Type: "string"}).Program
+	dynRegex := check(f, newRunner(f, celrun.WithCostLimit(20)), `"".matches(p)`,
+		celrun.Variable{Name: "p", Type: "string"}).Program
+	constStrOps := check(f, newRunner(f, celrun.WithCostLimit(100)), `s.contains("") && !(s in ["allow", "deny"])`,
+		celrun.Variable{Name: "s", Type: "string"}).Program
+	strId := check(f, newRunner(f, celrun.WithCostLimit(100)), `string(s)`,
+		celrun.Variable{Name: "s", Type: "string"}).Program
+	protoEq := check(f, newRunner(f, celrun.WithCostLimit(100)), `e1 == e2`,
+		celrun.Variable{Name: "e1", Type: "dyn"}, celrun.Variable{Name: "e2", Type: "dyn"}).Program
+	tzCheck := check(f, newRunner(f, celrun.WithCostLimit(100)), `ts.getFullYear(tz) >= 0`,
+		celrun.Variable{Name: "ts", Type: "timestamp"}, celrun.Variable{Name: "tz", Type: "string"}).Program
 
 	largeNestedMap := map[string]any{"a": make([]any, 50_000)}
+	smallStrMap := map[string]any{"a": int64(1)}
+	sampleTS := time.Date(2023, 7, 14, 10, 30, 45, 0, time.UTC)
 
 	f.Fuzz(func(t *testing.T, pattern string, count uint8) {
 		if len(pattern) > 256 {
@@ -214,5 +245,90 @@ func FuzzEvalBounds(f *testing.F) {
 		} else if loopLen <= 2 && (err != nil || got != true) {
 			t.Fatalf("zeroLeaf(%d) = %v, %v; want true", loopLen, got, err)
 		}
+
+		// Map literal charges base cost and per-entry string key bytes before insertion.
+		got, err = dupMap.Eval(t.Context(), map[string]any{"s": text})
+		if count >= 35 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("dupMap(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		} else if count <= 30 {
+			m, ok := got.(map[ref.Val]ref.Val)
+			if err != nil || !ok || len(m) != 1 {
+				t.Fatalf("dupMap(%d) = %T, %v; want 1-entry map", count, got, err)
+			}
+		} else if err != nil && !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("dupMap(%d) = %v, %v; unexpected error", count, got, err)
+		}
+
+		// Map indexing charges string key bytes before lookup.
+		if count > 98 {
+			got, err = mapIdx.Eval(t.Context(), map[string]any{"m": smallStrMap, "s": text})
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("mapIdx(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		} else if count == 1 {
+			got, err = mapIdx.Eval(t.Context(), map[string]any{"m": smallStrMap, "s": "a"})
+			if err != nil || got != int64(1) {
+				t.Fatalf("mapIdx(1) = %v, %v; want 1", got, err)
+			}
+		}
+
+		// Dynamic regex charges expanded repeat cost before compiling.
+		rep := int(count)%32 + 1
+		got, err = dynRegex.Eval(t.Context(), map[string]any{"p": fmt.Sprintf("a{%d}", rep)})
+		if rep >= 10 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("dynRegex(%d) = %v, %v; want ErrBudgetExceeded", rep, got, err)
+			}
+		} else if rep <= 4 && (err != nil || got != false) {
+			t.Fatalf("dynRegex(%d) = %v, %v; want false", rep, got, err)
+		}
+
+		// Constant-time string ops, identity string(s), and allowlist `in` succeed on long strings under tight limits.
+		got, err = constStrOps.Eval(t.Context(), map[string]any{"s": text})
+		if err != nil || got != true {
+			t.Fatalf("constStrOps(%d) = %v, %v; want true", count, got, err)
+		}
+		got, err = strId.Eval(t.Context(), map[string]any{"s": text})
+		if err != nil || got != text {
+			t.Fatalf("strId(%d) = %v, %v; want %d-byte string", count, got, err, len(text))
+		}
+
+		// Protobuf equality must charge deepSize(proto) before pb.Equal.
+		msgA := &emptypb.Empty{}
+		msgB := &emptypb.Empty{}
+		if count > 0 {
+			rawUnknown := append([]byte{0x0a, byte(count)}, bytes.Repeat([]byte{'a'}, int(count))...)
+			if count >= 128 {
+				rawUnknown = append([]byte{0x0a, byte(count&0x7f) | 0x80, byte(count >> 7)}, bytes.Repeat([]byte{'a'}, int(count))...)
+			}
+			msgA.ProtoReflect().SetUnknown(rawUnknown)
+			msgB.ProtoReflect().SetUnknown(slicesCloneBytes(rawUnknown))
+		}
+		got, err = protoEq.Eval(t.Context(), map[string]any{"e1": msgA, "e2": msgB})
+		if count > 100 {
+			if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+				t.Fatalf("protoEq(%d) = %v, %v; want ErrBudgetExceeded", count, got, err)
+			}
+		} else if count <= 50 && (err != nil || got != true) {
+			t.Fatalf("protoEq(%d) = %v, %v; want true", count, got, err)
+		}
+
+		// Timezone-bearing timestamp calls charge IANA LoadLocation cost.
+		got, err = tzCheck.Eval(t.Context(), map[string]any{"ts": sampleTS, "tz": "x" + text})
+		if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("tzCheck(non-UTC) = %v, %v; want ErrBudgetExceeded", got, err)
+		}
+		got, err = tzCheck.Eval(t.Context(), map[string]any{"ts": sampleTS, "tz": "UTC"})
+		if err != nil || got != true {
+			t.Fatalf("tzCheck(UTC) = %v, %v; want true", got, err)
+		}
 	})
+}
+
+func slicesCloneBytes(b []byte) []byte {
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
 }
