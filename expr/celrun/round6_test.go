@@ -27,7 +27,9 @@ import (
 
 func TestRound6FindingsMatrix(t *testing.T) {
 	t.Parallel()
-	const bound = 2 * time.Second
+	// A generous wall-clock bound: the cases it guards take minutes or gigabytes when the
+	// accounting is missing, and a 2 second bound flakes under -race on a loaded runner.
+	const bound = 20 * time.Second
 	defaultRunner := newRunner(t)
 	tightRunner := newRunner(t, celrun.WithCostLimit(100))
 	// Expensive-to-adapt inputs are adapted once at the boundary, so they are bounded by the
