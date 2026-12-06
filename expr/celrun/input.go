@@ -100,7 +100,7 @@ func (b *valueBudget) supported(t reflect.Type) bool {
 func unsupported(t reflect.Type) error {
 	name := t.String()
 	if len(name) > maxTypeNameInError {
-		cut := maxTypeNameInError
+		cut := maxTypeNameInError - len("...") // The ellipsis stays inside the limit.
 		for cut > 0 && !utf8.RuneStart(name[cut]) {
 			cut-- // Never split a multi-byte rune.
 		}

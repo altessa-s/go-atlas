@@ -77,8 +77,6 @@ const (
 	celrunChargeFn           = "\x00celrun.charge"
 )
 
-var ()
-
 type chargeCall struct{}
 
 func (chargeCall) Function() string   { return celrunChargeFn }

@@ -69,16 +69,28 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
-	act := &evalActivation{vars: values, ctx: ctx}
+	act := &evalActivation{ctx: ctx}
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
-	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
+	// Admission walks the bindings one entry at a time and moves every admitted entry into the
+	// evaluation's own map. The count of live entries is charged first, so the copy is bounded by the
+	// input limit and not by the capacity of the caller's map. A callback is application code that
+	// may update the caller's map: the evaluation reads this snapshot, so a binding admitted here is
+	// the binding that is read. Values reachable from a binding (nested slices and maps) are shared
+	// with the caller and must not be modified during Eval. The root map itself is never registered
+	// as a sized value: nothing evaluates it and it is not retained.
+	if err := input.charge(len(values)); err != nil {
 		return nil, err
 	}
-	// The preflight has bounded the size of the bindings, so the snapshot is bounded too. A callback
-	// is application code that may update the caller's map: evaluate a shallow copy, so a binding
-	// admitted by the preflight is the binding that is read. Values reachable from a binding (nested
-	// slices and maps) are shared with the caller and must not be modified during Eval.
-	act.vars = maps.Clone(values)
+	act.vars = make(map[string]any, len(values))
+	for name, v := range values {
+		if err := input.charge(len(name)); err != nil {
+			return nil, err
+		}
+		if _, err := input.checkInput(reflect.ValueOf(v), topLevelDepth); err != nil {
+			return nil, err
+		}
+		act.vars[name] = v
+	}
 
 	result, details, err := p.program.ContextEval(ctx, act)
 	if ctxErr := ctx.Err(); ctxErr != nil {

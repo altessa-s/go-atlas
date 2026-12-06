@@ -120,7 +120,7 @@ over a value bounds its depth.
 
 Rejected: pointers (the adapter reads `*time.Duration` and `*time.Time` differently from
 the values), structs (and so struct fields), protobuf and `protoreflect` values,
-`json.RawMessage`, `json.Number`, arrays over 1024 bytes, defined types with methods,
+`json.RawMessage`, `json.Number`, arrays over 1024 bytes, defined types with exported methods (on the value or its pointer type),
 channels, other functions, complex numbers, and a CEL value nested in a container (its
 size would be cached as one).
 

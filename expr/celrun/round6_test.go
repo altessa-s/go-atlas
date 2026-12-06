@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
@@ -667,11 +668,22 @@ func TestInputKindAdmission(t *testing.T) {
 		}
 	})
 
+	// A bindings map with a huge capacity hint and one scalar costs only its live entries.
+	t.Run("sparse_bindings_map_is_cheap", func(t *testing.T) {
+		t.Parallel()
+		vals := make(map[string]any, 1<<22)
+		vals["x"] = int64(1)
+		got, err := check(t, runner, `x == 1`, vars...).Program.Eval(t.Context(), vals)
+		if err != nil || got != true {
+			t.Fatalf("Eval = %v, %v; want true", got, err)
+		}
+	})
+
 	// The type named in an error is bounded, however deeply the type is nested.
 	t.Run("error_names_a_bounded_type", func(t *testing.T) {
 		t.Parallel()
 		_, err := check(t, runner, `size(x)`, vars...).Program.Eval(t.Context(), map[string]any{"x": reflect.MakeSlice(deepSliceType(500), 0, 0).Interface()})
-		if !errors.Is(err, celrun.ErrUnsupportedInput) || len(err.Error()) > 300 {
+		if !errors.Is(err, celrun.ErrUnsupportedInput) || !utf8.ValidString(err.Error()) || len(err.Error()) > len(celrun.ErrUnsupportedInput.Error())+2+120 {
 			t.Fatalf("err = %q (len %d); want ErrUnsupportedInput with a bounded message", err, len(err.Error()))
 		}
 	})
