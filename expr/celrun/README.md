@@ -64,7 +64,7 @@ Protobuf message construction is rejected while checking.
 All aggregate, string, regex, constructor, qualifier, and timezone operations share a single per-evaluation cost budget enforced before the operation runs:
 
 - **Unified size `S(v) >= 1`**: scalars, empty strings, empty bytes, and empty containers each cost at least `1`; non-empty strings and bytes cost their byte length; lists cost `1 + sum(S(elem))`; maps cost `1 + sum(S(key) + S(val))`; protobuf messages cost `1 + len(unknown) + sum(S(field))`.
-- **O(1) size lookup and no-scan-to-measure rule**: preflight input checking records `S(v)` for variable-width native slices, native maps, and all nested CEL protobuf messages (`*structpb.Struct`, `*structpb.ListValue`, etc.). Fixed-width native scalar slices (named or unnamed) and fixed-width scalar arrays/maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` using O(1) child sizes. When a lazy or custom adapter misses O(1) lookup, `sizeScanner` checks O(1) container `Size()` (`n > remaining` for lists, `2*n > remaining` for maps) BEFORE calling `Fold`, `Iterator`, or `Get`, deducts every traversal step directly from `CostTracker`, and memoizes both the wrapper and underlying native identity.
+- **O(1) size lookup and no-scan-to-measure rule**: preflight input checking records `S(v)` for variable-width native slices and native maps. Protobuf values are not accepted as variables; CEL protobuf values (a trusted top-level `ref.Val`) are sized on use by the scanner. Fixed-width native scalar slices (named or unnamed) and fixed-width scalar arrays/maps compute `S(v)` in O(1) from their length. CEL constructors and list `+` propagate `S(result)` using O(1) child sizes. When a lazy or custom adapter misses O(1) lookup, `sizeScanner` checks O(1) container `Size()` (`n > remaining` for lists, `2*n > remaining` for maps) BEFORE calling `Fold`, `Iterator`, or `Get`, deducts every traversal step directly from `CostTracker`, and memoizes both the wrapper and underlying native identity.
 - **Executable stdlib and planner coverage**: `TestStdlibAccountingCoverage`, `TestInputKindAdmission`, and `TestPlannerPathCoverage` in [accounting_test.go](accounting_test.go) verify every function overload, macro, AST construct, planner attribute/qualifier form (including leading-dot disambiguation), and input adaptation path.
 
 | Operator / Construct | Work Unit | Where Charged | Charge Precedes Work |
@@ -124,10 +124,18 @@ the values), structs (and so struct fields), protobuf and `protoreflect` values,
 channels, other functions, complex numbers, and a CEL value nested in a container (its
 size would be cached as one).
 
-A lazy value is walked once per evaluation, counting nodes against 2^20; a string or byte
-leaf costs nothing beyond the slot its container already paid for. If it is rejected the
-whole evaluation fails with `ErrUnsupportedInput`, even when the expression would have
-absorbed the error (`x || true`).
+A lazy value is walked once per evaluation, counting nodes against 2^20 (a map entry counts
+its key and its value; a string, byte or scalar slice costs nothing beyond the slot its
+container already paid for). A value that is rejected makes the whole evaluation fail,
+even when the expression would have absorbed the error (`x || true`), with
+`ErrUnsupportedInput` for a kind outside the closed world (including a callback that
+returns another callback) and with `ErrBudgetExceeded` when the walk limit or the depth
+limit is exhausted. After the first rejection no further callback runs. The lazy variable
+itself must be exactly `func() any` or `func() ref.Val`: a defined function type or a nil
+function is rejected. A slice whose element type is exactly `byte` is one CEL bytes value,
+whatever the slice type is called; other byte-like element types are ordinary lists. The
+type of a value is inspected to the same depth limit as the value, so an empty slice of a
+deeply nested type is rejected too.
 
 **Trust boundary.** A top-level `ref.Val` and the value a lazy `func() ref.Val` returns
 come from the application's own adapter and are trusted: the application owns the
