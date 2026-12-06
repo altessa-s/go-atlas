@@ -258,6 +258,11 @@ func (a *evalActivation) ResolveName(name string) (any, bool) {
 			return resolved, true
 		}
 	}
+	if a.admitErr != nil {
+		// An earlier lazy value was rejected: the evaluation is already failed, so no
+		// further callback runs and nothing more is walked.
+		return types.WrapErr(a.admitErr), true
+	}
 	var resolved any
 	switch fn := v.(type) {
 	case func() ref.Val:
@@ -286,6 +291,13 @@ func (a *evalActivation) admitLazy(resolved any) any {
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if reflect.TypeOf(resolved).Kind() == reflect.Func {
+		// A callback may return a value, never another callback.
+		if a.admitErr == nil {
+			a.admitErr = unsupported(reflect.TypeOf(resolved))
+		}
+		return types.WrapErr(a.admitErr)
 	}
 	budget := valueBudget{ctx: ctx, remaining: lazyWalkLimit, nodesOnly: true}
 	if _, err := budget.checkInput(reflect.ValueOf(resolved), topLevelDepth); err != nil {
@@ -625,7 +637,7 @@ func (b *boundedAttr) Attr() interpreter.Attribute {
 }
 
 func (b *boundedAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attribute, error) {
-	_, err := b.InterpretableAttribute.AddQualifier(wrapQualifier(qual, b.fac, b.limit))
+	_, err := b.InterpretableAttribute.AddQualifier(wrapQualifier(qual, b.fac))
 	return b, err
 }
 
@@ -638,7 +650,7 @@ type chargingAttr struct {
 }
 
 func (a *chargingAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attribute, error) {
-	_, err := a.Attribute.AddQualifier(wrapQualifier(qual, a.fac, a.limit))
+	_, err := a.Attribute.AddQualifier(wrapQualifier(qual, a.fac))
 	return a, err
 }
 
@@ -656,23 +668,22 @@ func (a *chargingAttr) Resolve(vars interpreter.Activation) (any, error) {
 	return a.Attribute.Resolve(vars)
 }
 
-func wrapQualifier(qual interpreter.Qualifier, fac interpreter.AttributeFactory, limit uint64) interpreter.Qualifier {
+func wrapQualifier(qual interpreter.Qualifier, fac interpreter.AttributeFactory) interpreter.Qualifier {
 	switch q := qual.(type) {
 	case *boundedConstQual, *boundedAttrQual, *boundedQual:
 		return qual
 	case interpreter.ConstantQualifier:
-		return &boundedConstQual{ConstantQualifier: q, charge: stringQualifierCharge(q), limit: limit}
+		return &boundedConstQual{ConstantQualifier: q, charge: stringQualifierCharge(q)}
 	case interpreter.Attribute:
-		return &boundedAttrQual{id: q.ID(), attr: q, optional: q.IsOptional(), fac: fac, limit: limit}
+		return &boundedAttrQual{id: q.ID(), attr: q, optional: q.IsOptional(), fac: fac}
 	default:
-		return &boundedQual{Qualifier: qual, limit: limit}
+		return &boundedQual{Qualifier: qual}
 	}
 }
 
 type boundedConstQual struct {
 	interpreter.ConstantQualifier
 	charge uint64
-	limit  uint64
 }
 
 func (q *boundedConstQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
@@ -687,7 +698,6 @@ func (q *boundedConstQual) QualifyIfPresent(vars interpreter.Activation, obj any
 
 type boundedQual struct {
 	interpreter.Qualifier
-	limit uint64
 }
 
 func (q *boundedQual) Qualify(vars interpreter.Activation, obj any) (any, error) {
@@ -705,7 +715,6 @@ type boundedAttrQual struct {
 	attr     interpreter.Attribute
 	optional bool
 	fac      interpreter.AttributeFactory
-	limit    uint64
 }
 
 func (q *boundedAttrQual) ID() int64        { return q.id }

@@ -43,7 +43,7 @@ var (
 	timeType     = reflect.TypeFor[time.Time]()
 	durationType = reflect.TypeFor[time.Duration]()
 	refValType   = reflect.TypeFor[ref.Val]()
-	bytesType    = reflect.TypeFor[[]byte]()
+	byteType     = reflect.TypeFor[byte]()
 )
 
 type valueBudget struct {
@@ -86,10 +86,15 @@ func unsupported(t reflect.Type) error {
 // container is never iterated or copied. A recursive type (type Tree []Tree) is
 // accepted while it is being examined; the walk over a value bounds its depth.
 func supportedType(t reflect.Type) bool {
-	return supportedTypeSeen(t, map[reflect.Type]bool{})
+	return supportedTypeSeen(t, map[reflect.Type]bool{}, 0)
 }
 
-func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
+// supportedTypeSeen bounds the nesting of the type by maxValueDepth too: an empty
+// slice has no value to walk, but its element type is still inspected here.
+func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool, depth int) bool {
+	if depth > maxValueDepth {
+		return false
+	}
 	if t == timeType || t == durationType {
 		return true
 	}
@@ -109,11 +114,11 @@ func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool) bool {
 	case reflect.Interface:
 		return t.NumMethod() == 0 // any: every value is checked on its own.
 	case reflect.Slice:
-		return supportedTypeSeen(t.Elem(), seen)
+		return supportedTypeSeen(t.Elem(), seen, depth+1)
 	case reflect.Array:
-		return t.Size() <= maxArrayBytes && supportedTypeSeen(t.Elem(), seen)
+		return t.Size() <= maxArrayBytes && supportedTypeSeen(t.Elem(), seen, depth+1)
 	case reflect.Map:
-		return supportedKey(t.Key()) && supportedTypeSeen(t.Elem(), seen)
+		return supportedKey(t.Key()) && supportedTypeSeen(t.Elem(), seen, depth+1)
 	default:
 		return false // Pointers, structs, functions, channels, complex numbers.
 	}
@@ -165,6 +170,9 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 			return 1, nil // Trusted CEL value; its size is accounted when it is scanned.
 		}
 		if t.Kind() == reflect.Func && isLazyFunc(t) {
+			if v.IsNil() {
+				return 0, unsupported(t) // The resolver would call a nil function.
+			}
 			return 1, nil // Admitted when it is resolved (evalActivation.admitLazy).
 		}
 	}
@@ -191,28 +199,38 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 	}
 }
 
-// isLazyFunc reports the two lazy variable shapes the activation resolves:
-// func() any and func() ref.Val.
-func isLazyFunc(t reflect.Type) bool {
-	if t.NumIn() != 0 || t.NumOut() != 1 {
-		return false
-	}
-	out := t.Out(0)
-	return out.Kind() == reflect.Interface && (out.NumMethod() == 0 || out == refValType)
-}
+var (
+	lazyAnyType    = reflect.TypeFor[func() any]()
+	lazyRefValType = reflect.TypeFor[func() ref.Val]()
+)
+
+// isLazyFunc reports the two lazy variable shapes the activation resolves, by exact
+// type: the resolver switches on func() any and func() ref.Val, so a defined function
+// type with the same signature would be admitted here and never resolved.
+func isLazyFunc(t reflect.Type) bool { return t == lazyAnyType || t == lazyRefValType }
 
 func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error) {
-	if v.Type() == bytesType {
+	if v.Kind() == reflect.Slice && v.Type().Elem() == byteType {
 		if err := b.chargeBytes(v.Len()); err != nil {
 			return 0, err
 		}
-		return max(1, uint64(v.Len())), nil // []byte is one CEL bytes value bounded by its length.
+		return max(1, uint64(v.Len())), nil // A slice of byte is one CEL bytes value bounded by its length.
+	}
+	if isFixedScalarKind(v.Type().Elem().Kind()) {
+		if v.Len() > 0 && depth+1 > maxValueDepth {
+			return 0, &BudgetExceededError{}
+		}
+		n := v.Len()
+		if b.nodesOnly {
+			n = 1 // Reading a scalar slice is O(1): nothing is walked.
+		}
+		if err := b.charge(n); err != nil {
+			return 0, err
+		}
+		return safeAddUint64(1, uint64(v.Len())), nil // Each scalar is covered by the collection charge.
 	}
 	if err := b.charge(v.Len()); err != nil {
 		return 0, err
-	}
-	if isFixedScalarKind(v.Type().Elem().Kind()) {
-		return safeAddUint64(1, uint64(v.Len())), nil // Each scalar is covered by the collection charge.
 	}
 	total := uint64(1)
 	for i := range v.Len() {
@@ -229,7 +247,11 @@ func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error
 }
 
 func (b *valueBudget) checkInputMap(v reflect.Value, depth int) (uint64, error) {
-	if err := b.charge(v.Len()); err != nil {
+	n := v.Len()
+	if b.nodesOnly {
+		n *= 2 // The walk visits the key and the value of every entry.
+	}
+	if err := b.charge(n); err != nil {
 		return 0, err
 	}
 	total := uint64(1)
