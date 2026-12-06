@@ -668,17 +668,6 @@ func TestInputKindAdmission(t *testing.T) {
 		}
 	})
 
-	// A bindings map with a huge capacity hint and one scalar costs only its live entries.
-	t.Run("sparse_bindings_map_is_cheap", func(t *testing.T) {
-		t.Parallel()
-		vals := make(map[string]any, 1<<22)
-		vals["x"] = int64(1)
-		got, err := check(t, runner, `x == 1`, vars...).Program.Eval(t.Context(), vals)
-		if err != nil || got != true {
-			t.Fatalf("Eval = %v, %v; want true", got, err)
-		}
-	})
-
 	// The type named in an error is bounded, however deeply the type is nested.
 	t.Run("error_names_a_bounded_type", func(t *testing.T) {
 		t.Parallel()
@@ -753,4 +742,32 @@ func deepSliceType(depth int) reflect.Type {
 		t = reflect.SliceOf(t)
 	}
 	return t
+}
+
+// TestSparseBindingsMapAllocatesForLiveEntries is deliberately NOT parallel: the measurement is the
+// process-wide cumulative allocation, which would include concurrent tests. A bindings map with a huge
+// capacity hint and one scalar must allocate only for its live entries: the snapshot must not copy the
+// capacity of the caller's map.
+func TestSparseBindingsMapAllocatesForLiveEntries(t *testing.T) {
+	program := check(t, newRunner(t), `x == 1`, celrun.Variable{Name: "x", Type: "dyn"}).Program
+	sparse := make(map[string]any, 1<<20)
+	sparse["x"] = int64(1)
+	dense := map[string]any{"x": int64(1)}
+	const runs = 20
+	alloc := func(vals map[string]any) uint64 {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		for range runs {
+			if got, err := program.Eval(t.Context(), vals); err != nil || got != true {
+				t.Errorf("Eval = %v, %v; want true", got, err)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		return (after.TotalAlloc - before.TotalAlloc) / runs
+	}
+	denseBytes, sparseBytes := alloc(dense), alloc(sparse)
+	if sparseBytes > denseBytes+64<<10 {
+		t.Fatalf("sparse map allocated %d B/op vs dense %d B/op: the snapshot copied the capacity of the caller's map", sparseBytes, denseBytes)
+	}
 }

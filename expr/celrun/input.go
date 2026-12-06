@@ -153,7 +153,7 @@ func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool, depth int) bo
 }
 
 // plainNamedType reports a predeclared, unnamed, or method-less defined type. A
-// defined type with methods may implement an interface cel-go's adapter treats
+// defined type with exported methods may implement an interface cel-go's adapter treats
 // specially (ref.Val, proto.Message, protoreflect values, json.Number, ...), so it
 // is not accepted: that decision is by capability, not by Kind.
 func plainNamedType(t reflect.Type) bool {

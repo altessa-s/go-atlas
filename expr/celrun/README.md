@@ -140,5 +140,5 @@ deeply nested type is rejected too.
 **Trust boundary.** A top-level `ref.Val`, the value a lazy `func() ref.Val` returns and a `ref.Val` returned by a `func() any`
 come from the application's own adapter and are trusted: the application owns the
 adaptation work of whatever such a value wraps (for example a CEL list built over raw
-JSON). Callbacks are application code and are trusted not to modify the bindings (or anything reachable from them) during `Eval`; only the top-level map is snapshotted. celrun accounts for the size of CEL collections when they are scanned, not for
+JSON). Callbacks are application code and are trusted not to modify the bindings (or anything reachable from them) during `Eval`; only the top-level map is snapshotted. Go iterates a map by scanning its backing storage, so a caller's map with a huge capacity and few entries costs the time of that scan (not allocation, and nothing is charged for it); size the map you pass. celrun accounts for the size of CEL collections when they are scanned, not for
 the native values behind an adapter it did not construct.
