@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -557,6 +558,9 @@ func TestInputKindAdmission(t *testing.T) {
 		{"small_byte_array", `size(x)`, [16]byte{}, int64(16)},
 		{"slice_any", `size(x)`, []any{int64(1), "a"}, int64(2)},
 		{"named_plain_octet_list", `size(x)`, []octet{1, 2, 3}, int64(3)},
+		{"named_byte_slice_is_bytes", `type(x) == bytes`, blob("abc"), true},
+		{"octet_list_is_list", `type(x) == list`, []octet{1, 2}, true},
+		{"lazy_long_scalar_slice", `size(x)`, func() any { return make([]int64, 2<<20) }, int64(2 << 20)},
 		{"named_plain_octet_array", `size(x)`, [300]octet{}, int64(300)},
 		{"recursive_type_empty", `size(x)`, tree{}, int64(0)},
 		{"recursive_type_nested", `size(x)`, tree{{}, {{}}}, int64(2)},
@@ -618,6 +622,10 @@ func TestInputKindAdmission(t *testing.T) {
 		{"lazy_raw_json", `size(x)`, func() any { return raw }},
 		{"lazy_slice_of_raw_json", `size(x)`, func() any { return []any{raw} }},
 		{"lazy_struct", `x == 1`, func() any { return struct{ N int }{1} }},
+		{"lazy_returning_func", `size(x)`, func() any { return func() any { return int64(1) } }},
+		{"lazy_defined_func_type", `size(x)`, loaderFunc(func() any { return []byte("a") })},
+		{"lazy_nil_func", `x == 1`, (func() any)(nil)},
+		{"deep_empty_slice_type", `size(x)`, reflect.MakeSlice(deepSliceType(70), 0, 0).Interface()},
 	}
 	for _, tc := range rejected {
 		t.Run("rejected_"+tc.name, func(t *testing.T) {
@@ -645,6 +653,32 @@ func TestInputKindAdmission(t *testing.T) {
 		})
 	}
 
+	// After the first rejection no further callback runs.
+	t.Run("no_callback_after_a_rejection", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		got, err := check(t, runner, `x || y`, celrun.Variable{Name: "x", Type: "dyn"}, celrun.Variable{Name: "y", Type: "dyn"}).Program.Eval(t.Context(), map[string]any{
+			"x": func() any { return []any{raw} },
+			"y": func() any { calls++; return true },
+		})
+		if got != nil || !errors.Is(err, celrun.ErrUnsupportedInput) || calls != 0 {
+			t.Fatalf("Eval = %v, %v, second callback calls = %d; want ErrUnsupportedInput and 0 calls", got, err, calls)
+		}
+	})
+
+	// A lazy value nested past the depth limit fails with the budget error.
+	t.Run("lazy_depth_limit_is_a_budget_error", func(t *testing.T) {
+		t.Parallel()
+		var deep any = []int{1}
+		for range 70 {
+			deep = []any{deep}
+		}
+		got, err := check(t, runner, `x == x`, vars...).Program.Eval(t.Context(), map[string]any{"x": func() any { return deep }})
+		if got != nil || !errors.Is(err, celrun.ErrBudgetExceeded) {
+			t.Fatalf("Eval = %v, %v; want ErrBudgetExceeded", got, err)
+		}
+	})
+
 	// A lazy leaf is read by its header only: a long byte slice is not walked.
 	t.Run("lazy_long_byte_slice_ok", func(t *testing.T) {
 		t.Parallel()
@@ -670,3 +704,18 @@ func (withMethod) Len() int { return 0 }
 type methodKey string
 
 func (methodKey) String() string { return "" }
+
+// blob is a defined byte-slice type: the adapter decides by the element type, so it is CEL bytes.
+type blob []byte
+
+// loaderFunc has the signature of a lazy variable but is not the exact type the resolver switches on.
+type loaderFunc func() any
+
+// deepSliceType builds [][]...[]int with the given nesting.
+func deepSliceType(depth int) reflect.Type {
+	t := reflect.TypeFor[int]()
+	for range depth {
+		t = reflect.SliceOf(t)
+	}
+	return t
+}
