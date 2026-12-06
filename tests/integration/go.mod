@@ -31,10 +31,10 @@ require (
 	cel.dev/expr v0.25.3 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/adrg/postcode v0.1.0 // indirect
-	github.com/altessa-s/go-atlas-net v0.6.0 // indirect
+	github.com/altessa-s/go-atlas-net v0.6.1 // indirect
 	github.com/altessa-s/go-convert v0.1.2 // indirect
-	github.com/altessa-s/go-horai v0.3.0 // indirect
-	github.com/altessa-s/go-kryptos v0.2.0 // indirect
+	github.com/altessa-s/go-horai v0.4.1 // indirect
+	github.com/altessa-s/go-kryptos v0.2.1 // indirect
 	github.com/altessa-s/go-nomos v0.2.6 // indirect
 	github.com/altessa-s/go-slogx v0.3.0 // indirect
 	github.com/altessa-s/go-tlsutils v0.3.1 // indirect
@@ -46,7 +46,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-ozzo/ozzo-validation/v4 v4.5.0 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

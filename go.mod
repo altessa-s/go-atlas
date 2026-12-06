@@ -7,42 +7,42 @@ require (
 	buf.build/go/protovalidate v1.4.1
 	cel.dev/cel-go v0.33.4
 	cloud.google.com/go v0.123.0
-	github.com/ClickHouse/clickhouse-go/v2 v2.51.0
+	github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 	github.com/MicahParks/jwkset v0.12.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/altessa-s/go-aip v0.3.0
 	github.com/altessa-s/go-atlas-core v0.5.0
-	github.com/altessa-s/go-atlas-net v0.6.0
+	github.com/altessa-s/go-atlas-net v0.6.1
 	github.com/altessa-s/go-convert v0.1.2
-	github.com/altessa-s/go-horai v0.3.0
-	github.com/altessa-s/go-horai/storage/clickhouse v0.3.0
-	github.com/altessa-s/go-horai/storage/mongo v0.3.0
-	github.com/altessa-s/go-horai/storage/redis v0.3.0
-	github.com/altessa-s/go-kryptos v0.2.0
-	github.com/altessa-s/go-kryptos/providers/gcp v0.2.0
-	github.com/altessa-s/go-kryptos/providers/lockbox v0.2.0
-	github.com/altessa-s/go-kryptos/providers/vault v0.2.0
+	github.com/altessa-s/go-horai v0.4.1
+	github.com/altessa-s/go-horai/storage/clickhouse v0.4.1
+	github.com/altessa-s/go-horai/storage/mongo v0.4.1
+	github.com/altessa-s/go-horai/storage/redis v0.4.1
+	github.com/altessa-s/go-kryptos v0.2.1
+	github.com/altessa-s/go-kryptos/providers/gcp v0.2.1
+	github.com/altessa-s/go-kryptos/providers/lockbox v0.2.1
+	github.com/altessa-s/go-kryptos/providers/vault v0.2.1
 	github.com/altessa-s/go-mongox v0.1.3
 	github.com/altessa-s/go-nomos v0.2.6
 	github.com/altessa-s/go-slogx v0.3.0
 	github.com/altessa-s/go-tlsutils v0.3.1
-	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.5
-	github.com/altessa-s/go-tlsutils/providers/vault v0.1.5
+	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.6
+	github.com/altessa-s/go-tlsutils/providers/vault v0.1.6
 	github.com/altessa-s/go-tlsutils/spiffe v0.1.5
 	github.com/altessa-s/ozzo-rules v1.20.0
 	github.com/altessa-s/proto-gen-go v0.3.0
 	github.com/aohorodnyk/mimeheader v0.0.6
-	github.com/aws/aws-sdk-go-v2 v1.48.2
-	github.com/aws/aws-sdk-go-v2/config v1.33.23
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.5
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.2
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	github.com/aws/aws-sdk-go-v2/config v1.33.26
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.11
 	github.com/bits-and-blooms/bloom/v3 v3.7.2
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/coocood/freecache v1.2.7
 	github.com/go-ozzo/ozzo-validation/v4 v4.5.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/hashicorp/vault/api/auth/approle v0.12.0
@@ -86,29 +86,29 @@ require (
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/iam v1.15.1 // indirect
 	cloud.google.com/go/secretmanager v1.24.0 // indirect
-	github.com/ClickHouse/ch-go v0.75.0 // indirect
+	github.com/ClickHouse/ch-go v0.76.0 // indirect
 	github.com/MakeNowJust/heredoc v1.0.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/adrg/postcode v0.1.0 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
 	github.com/altessa-s/go-optgen v0.4.2 // indirect
-	github.com/andybalholm/brotli v1.2.7 // indirect
+	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29 // indirect
-	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.11 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.14 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.14 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.15 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.14 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.14 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.14.2 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.39.7 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.7 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.53.2 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.16 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
@@ -185,7 +185,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4 // indirect
 	github.com/xeipuuv/gojsonpointer v0.0.0-20190905194746-02993c407bfb // indirect
 	github.com/xeipuuv/gojsonreference v0.0.0-20180127040603-bd5ef7bd5415 // indirect
-	github.com/yandex-cloud/go-genproto v0.144.0 // indirect
+	github.com/yandex-cloud/go-genproto v0.146.0 // indirect
 	github.com/yashtewari/glob-intersection v0.2.0 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
 	github.com/yuin/gopher-lua v1.1.1 // indirect
