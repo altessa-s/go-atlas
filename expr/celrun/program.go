@@ -25,7 +25,7 @@ var ErrBudgetExceeded = errors.New("CEL evaluation budget exceeded")
 // ErrUnsupportedInput reports a variable value whose kind celrun does not accept.
 // Accepted: nil, bool, integers, floats, strings, time.Time, time.Duration, []byte,
 // and slices, arrays (up to 1024 bytes) and maps (string, integer or bool keys) of
-// accepted values, where every defined type must have no methods; and, as a
+// accepted values, where every defined type must have no exported methods; and, as a
 // top-level variable only, a CEL value or a lazy func() any / func() ref.Val. A CEL
 // value is trusted: its adaptation cost belongs to the application. Pointers,
 // structs, protobuf and protoreflect values, json.RawMessage, json.Number and a CEL

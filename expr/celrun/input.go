@@ -152,7 +152,7 @@ func supportedTypeSeen(t reflect.Type, seen map[reflect.Type]bool, depth int) bo
 	}
 }
 
-// plainNamedType reports a predeclared, unnamed, or method-less defined type. A
+// plainNamedType reports a predeclared, unnamed, or defined type without exported methods. A
 // defined type with exported methods may implement an interface cel-go's adapter treats
 // specially (ref.Val, proto.Message, protoreflect values, json.Number, ...), so it
 // is not accepted: that decision is by capability, not by Kind.
@@ -181,7 +181,7 @@ func supportedKey(t reflect.Type) bool {
 // checkInput charges the size of v to the budget and rejects every kind that is
 // not accepted. Supported: nil, bool, integers, floats, strings, time.Time,
 // time.Duration, []byte, and slices, small arrays and maps of supported values
-// (plain or method-less named types only). Pointers are not accepted. At the top
+// (plain named types without exported methods only). Pointers are not accepted. At the top
 // level only, a CEL value (ref.Val) and a lazy func() value are also accepted; a
 // ref.Val is TRUSTED: the application that builds it owns the adaptation work of
 // whatever it wraps (a CEL list over raw JSON, for example).
