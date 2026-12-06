@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -62,6 +63,10 @@ type Store struct {
 	listener           Listener // nil: Watch is unsupported
 	logger             *slog.Logger
 	keyOrder           bool
+	probeCheck         chan struct{}
+	probeChecked       atomic.Bool
+	probeRetryAt       atomic.Pointer[time.Time]
+	probeErrorLogged   atomic.Bool
 }
 
 var (
@@ -75,6 +80,7 @@ type statements struct {
 	confirmHeads                                                                     string
 	fetchPending, fetchFailed, unlock, stuck, deleteProcessed, update, expire, stats string
 	release                                                                          string
+	predecessorAlias                                                                 string
 }
 
 // New creates a Store over db for the given dialect. It performs no I/O; call
@@ -128,6 +134,9 @@ func New(db *sql.DB, d Dialect, opts ...Option) (*Store, error) {
 	} else if s.channel, err = notifyChannel(o.notifyChannel, o.tableName); err != nil && (s.notify || s.listener != nil) {
 		return nil, err
 	}
+	if s.keyOrder && d == DialectPostgres {
+		s.probeCheck = make(chan struct{}, 1)
+	}
 	s.stmts = s.buildStatements()
 	return s, nil
 }
@@ -141,29 +150,19 @@ func (s *Store) buildStatements() statements {
 	// (status, created_at, seq) returns rows already in ORDER BY order, so each
 	// stops at its LIMIT. A single statement over both statuses has to sort
 	// the whole backlog first — and on MySQL locks every row it sorted.
-	var confirmHeads string
+	var confirmHeads, predecessorAlias string
 	from := t
 	unexpired := " AND (expires_at IS NULL OR expires_at > " + now + ")"
 	ready := unexpired
 	if s.keyOrder {
 		from += " AS candidate"
-		const candidateKey = "COALESCE(candidate.order_key, candidate.topic)"
-		// Older writers omit order_key. Keep the MySQL indexed column bare.
-		sameKey := "(earlier.order_key = " + candidateKey + " OR (earlier.order_key IS NULL AND earlier.topic = " + candidateKey + "))"
+		heads, confirm := mysqlHeadGuards(t)
 		if d.name == DialectPostgres {
-			// Match the bounded index expression while comparing the complete binary keys.
-			const earlierKey = "COALESCE(earlier.order_key, earlier.topic)"
-			sameKey = earlierKey + " = " + candidateKey + " AND substr(" + earlierKey + ", 1, 255) = substr(" + candidateKey + ", 1, 255)"
+			predecessorAlias = "earlier"
+			heads, confirm = postgresHeadGuards(t, predecessorAlias)
 		}
-		blockers := " AND NOT EXISTS (SELECT 1 FROM " + t + " AS earlier WHERE " + sameKey +
-			" AND earlier.status IN " + undeliveredStatuses + " AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'"
-		ready += blockers + "))"
-		// A competing claim may hold a successor whose status change hasn't
-		// committed. Probe visible successors by primary key after locking the
-		// candidates. A skipped lock or a newly committed claim blocks the key.
-		confirmHeads = "SELECT candidate.id FROM " + from + " WHERE candidate.id IN (%s)" + blockers +
-			" OR (earlier.seq > candidate.seq AND COALESCE((SELECT peer.status FROM " + t + " AS peer WHERE peer.id = earlier.id" +
-			" FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress')))"
+		ready += heads
+		confirmHeads = "SELECT candidate.id FROM " + from + " WHERE candidate.id IN (%s)" + confirm
 	}
 	fetch := func(backoff string) string {
 		candidates := " FROM " + from + " WHERE status = ?" + backoff + ready + " ORDER BY created_at, seq LIMIT ?"
@@ -185,9 +184,10 @@ func (s *Store) buildStatements() statements {
 	limit := " LIMIT " + strconv.Itoa(deleteChunk)
 
 	st := statements{
-		confirmHeads: confirmHeads,
-		fetchPending: fetch(""),
-		fetchFailed:  fetch(" AND (next_attempt_at IS NULL OR next_attempt_at <= " + now + ")"),
+		confirmHeads:     confirmHeads,
+		predecessorAlias: predecessorAlias,
+		fetchPending:     fetch(""),
+		fetchFailed:      fetch(" AND (next_attempt_at IS NULL OR next_attempt_at <= " + now + ")"),
 		// The locking subselect takes the row locks in primary-key order, the
 		// order UpdateEvents takes them in, so the two cannot deadlock.
 		unlock: d.bind("UPDATE " + t + unlockSet +
@@ -222,6 +222,64 @@ func (s *Store) buildStatements() statements {
 	}
 
 	return st
+}
+
+// mysqlHeadGuards renders the conditions that keep a candidate only while it
+// heads its ordering group: heads filters the claim statements, confirm the
+// re-check of the locked candidates.
+func mysqlHeadGuards(t string) (heads, confirm string) {
+	const candidateKey = "COALESCE(candidate.order_key, candidate.topic)"
+	// Older writers omit order_key. Keep the MySQL indexed column bare.
+	sameKey := "(earlier.order_key = " + candidateKey + " OR (earlier.order_key IS NULL AND earlier.topic = " + candidateKey + "))"
+	blockers := " AND NOT EXISTS (SELECT 1 FROM " + t + " AS earlier WHERE " + sameKey +
+		" AND earlier.status IN " + undeliveredStatuses + " AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'"
+	// A competing claim may hold a successor whose status change hasn't
+	// committed. Probe visible successors by primary key after locking the
+	// candidates. A skipped lock or a newly committed claim blocks the key.
+	return blockers + "))", blockers + " OR (earlier.seq > candidate.seq AND COALESCE((SELECT peer.status FROM " + t +
+		" AS peer WHERE peer.id = earlier.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress')))"
+}
+
+// postgresHeadGuards renders the PostgreSQL form of [mysqlHeadGuards]. Each
+// candidate runs its own probes as subplans with its key and sequence as
+// parameters. This avoids an anti join that can rescan the ordering index
+// for each candidate when it is planned from statistics taken before a backlog.
+//
+// The first probe walks the ordering index back from the candidate and reads one
+// entry: the nearest undelivered event of the candidate's 255-byte key prefix.
+// Its ORDER BY and LIMIT favor a backward scan of the partial ordering index
+// over collecting and sorting all earlier rows with that prefix. A second probe
+// compares complete keys only when the entry belongs to a longer key with the
+// same prefix. A CASE fixes the probe order: the successor probe reads the rest
+// of the matching prefix for candidates that pass the predecessor checks,
+// including heads that may later be skipped because their rows are locked.
+func postgresHeadGuards(t, predecessorAlias string) (heads, confirm string) {
+	const (
+		candidateKey = "COALESCE(candidate.order_key, candidate.topic)"
+		laterKey     = "COALESCE(later.order_key, later.topic)"
+	)
+	earlierKey := "COALESCE(" + predecessorAlias + ".order_key, " + predecessorAlias + ".topic)"
+	prefix := func(key string) string { return "substr(" + key + ", 1, 255)" }
+	earlier := " FROM " + t + " AS " + predecessorAlias + " WHERE " + prefix(earlierKey) + " = " + prefix(candidateKey) +
+		" AND " + predecessorAlias + ".status IN " + undeliveredStatuses + " AND " + predecessorAlias + ".seq < candidate.seq"
+	nearest := "(SELECT " + earlierKey + " = " + candidateKey + earlier +
+		" ORDER BY " + prefix(earlierKey) + " DESC, " + predecessorAlias + ".seq DESC LIMIT 1)"
+	sameKeyEarlier := "NOT EXISTS (SELECT 1" + earlier + " AND " + earlierKey + " = " + candidateKey + ")"
+	successorsClear := func(blocking string) string {
+		return "NOT EXISTS (SELECT 1 FROM " + t + " AS later WHERE " + prefix(laterKey) + " = " + prefix(candidateKey) +
+			" AND later.status IN " + undeliveredStatuses + " AND later.seq > candidate.seq AND " + laterKey + " = " + candidateKey +
+			" AND " + blocking + ")"
+	}
+	guard := func(successors string) string {
+		return " AND CASE " + nearest + " WHEN true THEN false WHEN false THEN " + sameKeyEarlier + " AND " + successors + " ELSE " + successors + " END"
+	}
+	const inProgress = "later.status = 'in-progress'"
+	// A competing claim may hold a successor whose status change hasn't
+	// committed. Probe visible successors by primary key after locking the
+	// candidates. A skipped lock or a newly committed claim blocks the key.
+	held := "(" + inProgress + " OR COALESCE((SELECT peer.status FROM " + t +
+		" AS peer WHERE peer.id = later.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress')"
+	return guard(successorsClear(inProgress)), guard(successorsClear(held))
 }
 
 // oldestAge renders the age in milliseconds of the oldest waiting event,
@@ -419,6 +477,11 @@ func (s *Store) FetchUnprocessedEvents(ctx context.Context, batchSize uint32) ([
 	if batchSize == 0 {
 		return nil, coreerrs.Wrap(coreerrs.ErrInvalidArgument, "outbox fetch batch size must be positive")
 	}
+	if s.probeCheck != nil {
+		if err := s.checkProbeForClaim(ctx); err != nil {
+			return nil, coreerrs.WrapOperation(err, "claim outbox events")
+		}
+	}
 	events, err := dispatchTx(ctx, s, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(tx *sql.Tx) ([]outbox.Event, error) {
 		return s.claim(ctx, tx, batchSize)
 	})
@@ -426,6 +489,14 @@ func (s *Store) FetchUnprocessedEvents(ctx context.Context, batchSize uint32) ([
 }
 
 func (s *Store) claim(ctx context.Context, tx *sql.Tx, batchSize uint32) ([]outbox.Event, error) {
+	if s.keyOrder && s.dialect.name == DialectPostgres {
+		// The head probes run once per candidate, so the estimated cost of an
+		// ordered claim grows with the backlog. Past jit_above_cost, compiling
+		// the plan takes longer than running it.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL jit = off"); err != nil {
+			return nil, coreerrs.WrapOperation(err, "disable JIT for the outbox claim")
+		}
+	}
 	events, err := s.selectReady(ctx, tx, batchSize)
 	if err != nil || len(events) == 0 {
 		return events, err

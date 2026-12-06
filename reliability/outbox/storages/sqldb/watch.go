@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/altessa-s/go-atlas/internal/diagnostics"
 	"github.com/altessa-s/go-atlas/internal/sqlident"
 	"github.com/altessa-s/go-atlas/reliability/outbox"
 	"github.com/altessa-s/go-atlas/reliability/outbox/internal/watchutil"
@@ -132,7 +133,7 @@ func (s *Store) Watch(ctx context.Context, notify func()) error {
 		attempt++
 		if watchutil.ShouldLogFailure(attempt) {
 			s.logger.WarnContext(ctx, "outbox notification subscription failed, resubscribing",
-				slog.Int("failures", attempt), slog.Duration("delay", delay), slog.Any("error", err))
+				slog.Int("failures", attempt), slog.Duration("delay", delay), slog.Any("error", diagnostics.LogError(err)))
 		}
 		if !sleep(ctx, delay) {
 			return nil

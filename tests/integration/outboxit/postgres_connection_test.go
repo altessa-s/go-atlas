@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"database/sql/driver"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -87,6 +88,8 @@ func TestPostgresRetryBeforeSend(t *testing.T) {
 	var connections atomic.Int32
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
 	cfg.StatementCacheCapacity = 16
+	trace := new(probeConnectionTrace)
+	cfg.Tracer = trace
 	dial := cfg.DialFunc
 	cfg.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -134,6 +137,18 @@ func TestPostgresRetryBeforeSend(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, warm+1, connections.Load())
 
+	ordered, err := outboxsql.New(db, spec.dialect, outboxsql.WithTableName(f.sql.events), outboxsql.WithKeyOrder())
+	require.NoError(t, err)
+	require.NoError(t, ordered.EnsureSchema(ctx)) // Warm EXPLAIN in the driver's statement cache.
+	ordered, err = outboxsql.New(db, spec.dialect, outboxsql.WithTableName(f.sql.events), outboxsql.WithKeyOrder())
+	require.NoError(t, err)
+	warm = connections.Load()
+	trace.drop.Store(current.Load())
+	require.NoError(t, ordered.EnsureSchema(ctx))
+	require.Nil(t, trace.drop.Load(), "the fault must reach EXPLAIN after DDL commits")
+	require.Equal(t, warm+1, connections.Load())
+	warm = connections.Load()
+
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
@@ -141,6 +156,24 @@ func TestPostgresRetryBeforeSend(t *testing.T) {
 	err = store.SaveEvents(outboxsql.WithTx(ctx, tx), event("failed before send", "body"))
 	require.Error(t, err)
 	require.Error(t, tx.Commit())
-	require.Equal(t, warm+1, connections.Load())
+	require.Equal(t, warm, connections.Load(), "the caller transaction must not reconnect")
+	_, err = store.Stats(ctx)
+	require.NoError(t, err)
+	require.Equal(t, warm+1, connections.Load(), "the next pool operation replaces the dead connection")
 	require.Zero(t, f.sql.count(t, f.sql.events))
 }
+
+type probeConnectionTrace struct {
+	drop atomic.Pointer[dropWriteConn]
+}
+
+func (t *probeConnectionTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "EXPLAIN ") {
+		if conn := t.drop.Swap(nil); conn != nil {
+			conn.drop.Store(true)
+		}
+	}
+	return ctx
+}
+
+func (*probeConnectionTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
