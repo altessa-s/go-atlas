@@ -561,6 +561,8 @@ func TestInputKindAdmission(t *testing.T) {
 		{"named_byte_slice_is_bytes", `type(x) == bytes`, blob("abc"), true},
 		{"octet_list_is_list", `type(x) == list`, []octet{1, 2}, true},
 		{"lazy_long_scalar_slice", `size(x)`, func() any { return make([]int64, 2<<20) }, int64(2 << 20)},
+		{"byte_array_is_bytes", `type(x) == bytes`, [16]byte{}, true},
+		{"lazy_nested_scalar_slices", `size(x)`, func() any { return make([][]int, 600_000) }, int64(600_000)},
 		{"named_plain_octet_array", `size(x)`, [300]octet{}, int64(300)},
 		{"recursive_type_empty", `size(x)`, tree{}, int64(0)},
 		{"recursive_type_nested", `size(x)`, tree{{}, {{}}}, int64(2)},
@@ -652,6 +654,27 @@ func TestInputKindAdmission(t *testing.T) {
 			}
 		})
 	}
+
+	// A callback that updates another binding of the caller's map cannot swap in a value the preflight
+	// did not admit: the evaluation reads a snapshot.
+	t.Run("callback_cannot_replace_an_admitted_binding", func(t *testing.T) {
+		t.Parallel()
+		vals := map[string]any{"y": int64(1)}
+		vals["x"] = func() any { vals["y"] = raw; return true }
+		got, err := check(t, runner, `x && y == 1`, celrun.Variable{Name: "x", Type: "dyn"}, celrun.Variable{Name: "y", Type: "dyn"}).Program.Eval(t.Context(), vals)
+		if err != nil || got != true {
+			t.Fatalf("Eval = %v, %v; want true", got, err)
+		}
+	})
+
+	// The type named in an error is bounded, however deeply the type is nested.
+	t.Run("error_names_a_bounded_type", func(t *testing.T) {
+		t.Parallel()
+		_, err := check(t, runner, `size(x)`, vars...).Program.Eval(t.Context(), map[string]any{"x": reflect.MakeSlice(deepSliceType(500), 0, 0).Interface()})
+		if !errors.Is(err, celrun.ErrUnsupportedInput) || len(err.Error()) > 300 {
+			t.Fatalf("err = %q (len %d); want ErrUnsupportedInput with a bounded message", err, len(err.Error()))
+		}
+	})
 
 	// After the first rejection no further callback runs.
 	t.Run("no_callback_after_a_rejection", func(t *testing.T) {
