@@ -112,8 +112,8 @@ together with its size accounting.
 
 The decision is made from the **type's capabilities, not its Kind**: a predeclared or
 unnamed type is accepted; a defined type is accepted only if neither it nor its pointer
-type has methods (a type with methods may implement an interface the adapter treats
-specially: `ref.Val`, `proto.Message`, `protoreflect` values, `json.Number`, ...). The
+type has exported methods (an unexported method cannot satisfy an interface of another package); a type with exported methods may implement an interface the adapter treats
+specially: `ref.Val`, `proto.Message`, `protoreflect` values, `json.Number`, ... The
 check runs before any element is read, so a rejected container is neither iterated nor
 copied, and a recursive type (`type Tree []Tree`) is accepted by shape while the walk
 over a value bounds its depth.
@@ -137,8 +137,8 @@ whatever the type is called; other byte-like element types are ordinary lists. T
 type of a value is inspected to the same depth limit as the value, so an empty slice of a
 deeply nested type is rejected too.
 
-**Trust boundary.** A top-level `ref.Val` and the value a lazy `func() ref.Val` returns
+**Trust boundary.** A top-level `ref.Val`, the value a lazy `func() ref.Val` returns and a `ref.Val` returned by a `func() any`
 come from the application's own adapter and are trusted: the application owns the
 adaptation work of whatever such a value wraps (for example a CEL list built over raw
-JSON). celrun accounts for the size of CEL collections when they are scanned, not for
+JSON). Callbacks are application code and are trusted not to modify the bindings (or anything reachable from them) during `Eval`; only the top-level map is snapshotted. celrun accounts for the size of CEL collections when they are scanned, not for
 the native values behind an adapter it did not construct.
