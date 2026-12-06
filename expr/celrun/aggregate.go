@@ -292,7 +292,7 @@ func (a *evalActivation) admitLazy(resolved any) any {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if reflect.TypeOf(resolved).Kind() == reflect.Func {
+	if _, isVal := resolved.(ref.Val); !isVal && reflect.TypeOf(resolved).Kind() == reflect.Func {
 		// A callback may return a value, never another callback.
 		if a.admitErr == nil {
 			a.admitErr = unsupported(reflect.TypeOf(resolved))

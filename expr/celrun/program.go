@@ -69,6 +69,9 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
+	// A callback may run application code that updates the caller's map: evaluate a snapshot of the
+	// bindings, so a value admitted by the preflight is the value that is read.
+	values = maps.Clone(values)
 	act := &evalActivation{vars: values, ctx: ctx}
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
 	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {

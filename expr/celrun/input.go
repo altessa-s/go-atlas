@@ -50,6 +50,9 @@ type valueBudget struct {
 	ctx       context.Context
 	remaining uint64
 	sizes     *evalSizes
+	// types memoizes supportedType: the decision depends on the type alone, and a
+	// slice or map of a million elements has one element type.
+	types map[reflect.Type]bool
 	// nodesOnly makes a string or byte leaf cost one unit instead of its length:
 	// the walk of a lazily resolved value counts nodes, because reading a leaf
 	// header is O(1).
@@ -77,8 +80,28 @@ func (b *valueBudget) chargeBytes(n int) error {
 	return b.charge(n)
 }
 
+// maxTypeNameInError bounds the type name placed in an error: the type of an adversarial
+// binding can be nested to any depth and its full name would be formatted into the message.
+const maxTypeNameInError = 120
+
+func (b *valueBudget) supported(t reflect.Type) bool {
+	if ok, seen := b.types[t]; seen {
+		return ok
+	}
+	if b.types == nil {
+		b.types = make(map[reflect.Type]bool)
+	}
+	ok := supportedType(t)
+	b.types[t] = ok
+	return ok
+}
+
 func unsupported(t reflect.Type) error {
-	return fmt.Errorf("%w: %s", ErrUnsupportedInput, t)
+	name := t.String()
+	if len(name) > maxTypeNameInError {
+		name = name[:maxTypeNameInError] + "..."
+	}
+	return fmt.Errorf("%w: %s", ErrUnsupportedInput, name)
 }
 
 // supportedType reports whether values of static type t can be accepted. It is
@@ -176,7 +199,7 @@ func (b *valueBudget) checkInput(v reflect.Value, depth int) (uint64, error) {
 			return 1, nil // Admitted when it is resolved (evalActivation.admitLazy).
 		}
 	}
-	if !supportedType(t) {
+	if !b.supported(t) {
 		return 0, unsupported(t)
 	}
 	switch v.Kind() {
@@ -210,11 +233,11 @@ var (
 func isLazyFunc(t reflect.Type) bool { return t == lazyAnyType || t == lazyRefValType }
 
 func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error) {
-	if v.Kind() == reflect.Slice && v.Type().Elem() == byteType {
+	if v.Type().Elem() == byteType {
 		if err := b.chargeBytes(v.Len()); err != nil {
 			return 0, err
 		}
-		return max(1, uint64(v.Len())), nil // A slice of byte is one CEL bytes value bounded by its length.
+		return max(1, uint64(v.Len())), nil // A slice or array of byte is one CEL bytes value bounded by its length.
 	}
 	if isFixedScalarKind(v.Type().Elem().Kind()) {
 		if v.Len() > 0 && depth+1 > maxValueDepth {
@@ -222,7 +245,7 @@ func (b *valueBudget) checkInputSlice(v reflect.Value, depth int) (uint64, error
 		}
 		n := v.Len()
 		if b.nodesOnly {
-			n = 1 // Reading a scalar slice is O(1): nothing is walked.
+			n = 0 // Reading a scalar slice is O(1): nothing is walked, and its slot is paid by its container.
 		}
 		if err := b.charge(n); err != nil {
 			return 0, err
