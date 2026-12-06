@@ -69,14 +69,16 @@ func (p *Program) Eval(ctx context.Context, values map[string]any) (value any, e
 	if ctx == nil {
 		return nil, errors.New("CEL evaluation requires a context")
 	}
-	// A callback may run application code that updates the caller's map: evaluate a snapshot of the
-	// bindings, so a value admitted by the preflight is the value that is read.
-	values = maps.Clone(values)
 	act := &evalActivation{vars: values, ctx: ctx}
 	input := valueBudget{ctx: ctx, remaining: p.inputLimit, sizes: &act.sizes}
 	if _, err := input.checkInput(reflect.ValueOf(values), 0); err != nil {
 		return nil, err
 	}
+	// The preflight has bounded the size of the bindings, so the snapshot is bounded too. A callback
+	// is application code that may update the caller's map: evaluate a shallow copy, so a binding
+	// admitted by the preflight is the binding that is read. Values reachable from a binding (nested
+	// slices and maps) are shared with the caller and must not be modified during Eval.
+	act.vars = maps.Clone(values)
 
 	result, details, err := p.program.ContextEval(ctx, act)
 	if ctxErr := ctx.Err(); ctxErr != nil {

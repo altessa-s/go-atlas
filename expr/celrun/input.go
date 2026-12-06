@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"time"
+	"unicode/utf8"
 
 	"cel.dev/cel-go/common/types/ref"
 )
@@ -53,9 +54,9 @@ type valueBudget struct {
 	// types memoizes supportedType: the decision depends on the type alone, and a
 	// slice or map of a million elements has one element type.
 	types map[reflect.Type]bool
-	// nodesOnly makes a string or byte leaf cost one unit instead of its length:
-	// the walk of a lazily resolved value counts nodes, because reading a leaf
-	// header is O(1).
+	// nodesOnly makes a string or byte leaf cost nothing beyond the slot its container
+	// already paid for: the walk of a lazily resolved value counts nodes, because
+	// reading a leaf header is O(1).
 	nodesOnly bool
 }
 
@@ -99,7 +100,11 @@ func (b *valueBudget) supported(t reflect.Type) bool {
 func unsupported(t reflect.Type) error {
 	name := t.String()
 	if len(name) > maxTypeNameInError {
-		name = name[:maxTypeNameInError] + "..."
+		cut := maxTypeNameInError
+		for cut > 0 && !utf8.RuneStart(name[cut]) {
+			cut-- // Never split a multi-byte rune.
+		}
+		name = name[:cut] + "..."
 	}
 	return fmt.Errorf("%w: %s", ErrUnsupportedInput, name)
 }

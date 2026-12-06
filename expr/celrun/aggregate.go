@@ -578,7 +578,6 @@ func bindActivationFrame(frame *interpreter.ExecutionFrame) func() {
 type boundedAttr struct {
 	interpreter.InterpretableAttribute
 	fac           interpreter.AttributeFactory
-	limit         uint64
 	isConditional bool
 	condID        int64
 	isTestOnly    bool
@@ -630,7 +629,6 @@ func (b *boundedAttr) Attr() interpreter.Attribute {
 	return &chargingAttr{
 		Attribute:     b.InterpretableAttribute.Attr(),
 		fac:           b.fac,
-		limit:         b.limit,
 		isConditional: b.isConditional,
 		condID:        b.condID,
 	}
@@ -644,7 +642,6 @@ func (b *boundedAttr) AddQualifier(qual interpreter.Qualifier) (interpreter.Attr
 type chargingAttr struct {
 	interpreter.Attribute
 	fac           interpreter.AttributeFactory
-	limit         uint64
 	isConditional bool
 	condID        int64
 }
@@ -1067,7 +1064,6 @@ func planAggregateBounds(checkedAST *ast.AST, limit uint64, adapter types.Adapte
 			return finish(&boundedAttr{
 				InterpretableAttribute: attr,
 				fac:                    attrFac,
-				limit:                  limit,
 				isConditional:          info.condIDs[id],
 				condID:                 id,
 				isTestOnly:             info.testOnlyIDs[id],
