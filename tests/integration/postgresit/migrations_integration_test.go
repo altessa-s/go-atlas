@@ -7,6 +7,7 @@ package postgresit_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -191,6 +192,239 @@ func TestMigrations_LockTimeout(t *testing.T) {
 	require.NoError(t, migrations.Run(t.Context(), db, migrations.WithLockID(lockID), migrations.WithLockTimeout(time.Second)))
 	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
 }
+
+func TestMigrations_StepLockTimeout(t *testing.T) { //nolint:paralleltest // t.Setenv
+	// Exercise the fixture's URI normalization whenever the configured endpoint uses a URI.
+	dsn := fixtureDSN(t)
+	if scheme, rest, ok := strings.Cut(dsn, "://"); ok && (scheme == "postgres" || scheme == "postgresql") {
+		t.Setenv(postgrestest.DefaultEnv, strings.ToUpper(scheme)+"://"+rest)
+	}
+	db := postgrestest.New(t)
+	ctx := t.Context()
+	_, err := db.ExecContext(ctx, "CREATE TABLE mig_ddl (id int PRIMARY KEY)")
+	require.NoError(t, err)
+
+	fixtureConn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	var cfg *pgx.ConnConfig
+	rawErr := fixtureConn.Raw(func(raw any) error {
+		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config()
+		return nil
+	})
+	require.NoError(t, fixtureConn.Close())
+	require.NoError(t, rawErr)
+	cfg.RuntimeParams["lock_timeout"] = "30000"
+	pool := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	pool.SetMaxOpenConns(1)
+
+	const stepLockTimeout = 250 * time.Millisecond
+	alterTable := func(ctx context.Context, tx *sql.Tx, query string) error {
+		var timeout string
+		if err := tx.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&timeout); err != nil {
+			return err
+		}
+		if want := stepLockTimeout.String(); timeout != want {
+			return fmt.Errorf("lock_timeout = %q, want %q", timeout, want)
+		}
+		_, err := tx.ExecContext(ctx, query)
+		return err
+	}
+	var registry migrations.Registry
+	require.NoError(t, registry.Register(1, "add column", func(ctx context.Context, tx *sql.Tx) error {
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl ADD COLUMN extra int")
+	}, func(ctx context.Context, tx *sql.Tx) error {
+		return alterTable(ctx, tx, "ALTER TABLE mig_ddl DROP COLUMN extra")
+	}))
+	opts := []migrations.Option{
+		migrations.WithRegistry(&registry), migrations.WithTableName("mig_ddl_versions"),
+		migrations.WithMigrationLockTimeout(stepLockTimeout),
+	}
+	for _, step := range []struct {
+		name string
+		run  func(context.Context, *sql.DB, ...migrations.Option) error
+	}{{"up", migrations.Run}, {"down", migrations.Down}} {
+		t.Run(step.name, func(t *testing.T) { //nolint:paralleltest // down follows the committed up step
+			ctx := t.Context()
+			holder, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback() }()
+			_, err = holder.ExecContext(ctx, "LOCK TABLE mig_ddl IN ACCESS SHARE MODE")
+			require.NoError(t, err)
+
+			deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			err = step.run(deadline, pool, opts...)
+			require.ErrorContains(t, err, "SQLSTATE 55P03")
+			require.NoError(t, deadline.Err(), "PostgreSQL enforces the step timeout before the caller deadline")
+
+			require.NoError(t, holder.Rollback())
+			var lockTimeout string
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives rollback")
+
+			require.NoError(t, step.run(ctx, pool, opts...), "retry succeeds after the table lock is released")
+			require.NoError(t, pool.QueryRowContext(ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+			require.Equal(t, "30s", lockTimeout, "the session setting survives commit")
+		})
+	}
+}
+
+// A schema-qualified version table needs its schema before goose creates it. WithCreateSchema creates it under the lock, once
+// for concurrent runs, and never from Status.
+func TestMigrations_CreateSchema(t *testing.T) {
+	t.Parallel()
+	db := postgrestest.New(t)
+	ledger := migrations.WithTableName("mig_ledger.versions")
+
+	require.Error(t, migrations.Run(t.Context(), db, ledger), "goose cannot create a table in a missing schema")
+	status, err := migrations.Status(t.Context(), db, ledger, migrations.WithCreateSchema())
+	require.NoError(t, err)
+	require.False(t, status[0].Applied)
+	require.False(t, schemaExists(t, db, "mig_ledger"), "Status never creates the schema")
+
+	err = concurrency.Process(t.Context(), []int{0, 1, 2}, func(ctx context.Context, _ int) error {
+		return migrations.Run(ctx, db, ledger, migrations.WithCreateSchema())
+	}, concurrency.WithConcurrency[int](3))
+	require.NoError(t, err)
+	require.True(t, schemaExists(t, db, "mig_ledger"))
+	require.Equal(t, 3, count(t, t.Context(), db, "mig_ledger.versions"), "version zero and both migrations")
+	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
+
+	t.Run("restricted role", func(t *testing.T) {
+		ctx := t.Context()
+		var canCreateRole bool
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT rolcreaterole OR rolsuper FROM pg_catalog.pg_roles
+			WHERE rolname = current_user`).Scan(&canCreateRole))
+		if !canCreateRole {
+			t.Skip("restricted-role check requires CREATEROLE or superuser")
+		}
+
+		// A role without CREATE on the database can run once the schema exists.
+		role := fmt.Sprintf("mig_runner_%d", time.Now().UnixNano())
+		_, err := db.ExecContext(ctx, `CREATE ROLE `+role+` LOGIN PASSWORD '`+role+`'`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+			defer cancel()
+			for _, stmt := range []string{
+				`REVOKE SELECT, INSERT ON mig_ledger.versions FROM ` + role,
+				`REVOKE USAGE ON SCHEMA mig_ledger FROM ` + role,
+				`DROP ROLE ` + role,
+			} {
+				if _, err := db.ExecContext(ctx, stmt); err != nil {
+					t.Errorf("clean up restricted role: %v", err)
+				}
+			}
+		})
+		_, err = db.ExecContext(ctx, `GRANT USAGE ON SCHEMA mig_ledger TO `+role)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `GRANT SELECT, INSERT ON mig_ledger.versions TO `+role)
+		require.NoError(t, err)
+
+		cfg := migrationConnConfig(t, ctx, db)
+		cfg.User, cfg.Password = role, role
+		restricted := stdlib.OpenDB(*cfg)
+		defer func() { _ = restricted.Close() }()
+		var canCreate bool
+		require.NoError(t, restricted.QueryRowContext(ctx, `SELECT has_database_privilege(current_database(), 'CREATE')`).Scan(&canCreate))
+		require.False(t, canCreate)
+		require.NoError(t, migrations.Run(ctx, restricted, ledger, migrations.WithCreateSchema()))
+	})
+}
+
+// WithMigrationLockTimeout bounds each lock wait inside a migration, independently of the session's lock_timeout and of ctx.
+func TestMigrations_MigrationLockTimeout(t *testing.T) {
+	t.Parallel()
+	db := postgrestest.New(t)
+	cfg := migrationConnConfig(t, t.Context(), db)
+	cfg.RuntimeParams["lock_timeout"] = "0"
+	cfg.RuntimeParams["statement_timeout"] = "0"
+	runner := stdlib.OpenDB(*cfg)
+	defer func() { _ = runner.Close() }()
+	runner.SetMaxOpenConns(1)
+
+	blocker, err := db.BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = blocker.Rollback() })
+	_, err = blocker.ExecContext(t.Context(), `CREATE TABLE mig_probe (id int)`)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	timeout := migrations.WithMigrationLockTimeout(200 * time.Millisecond)
+	err = migrations.Run(ctx, runner, timeout)
+	require.ErrorContains(t, err, "SQLSTATE 55P03")
+	require.ErrorContains(t, err, "up version 2026112301")
+	require.Equal(t, map[int64]bool{versionCreateProbe: false, versionSeedProbe: false}, applied(t, db))
+
+	require.NoError(t, blocker.Rollback())
+	var backendPID int
+	require.NoError(t, runner.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&backendPID))
+	require.NoError(t, migrations.Run(t.Context(), runner, timeout))
+	require.Equal(t, 1, count(t, t.Context(), db, "mig_probe"))
+	var pid int
+	var lockTimeout string
+	require.NoError(t, runner.QueryRowContext(t.Context(), `SELECT pg_backend_pid(), current_setting('lock_timeout')`).Scan(&pid, &lockTimeout))
+	require.Equal(t, backendPID, pid)
+	require.Equal(t, "0", lockTimeout, "the timeout does not outlive the migration transaction")
+}
+
+func schemaExists(t testing.TB, db *sql.DB, name string) bool {
+	t.Helper()
+	var exists bool
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_regnamespace($1::text) IS NOT NULL`, name).Scan(&exists))
+	return exists
+}
+
+func TestMigrations_ConcurrentSchemaCreation(t *testing.T) {
+	t.Parallel()
+	db := postgrestest.New(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	trace := &schemaCreationTrace{provisioner: db}
+	cfg := migrationConnConfig(t, ctx, db)
+	cfg.Tracer = trace
+	runner := stdlib.OpenDB(*cfg)
+	defer func() { _ = runner.Close() }()
+
+	err := migrations.Run(ctx, runner, migrations.WithTableName("mig_race.versions"), migrations.WithCreateSchema())
+	require.True(t, trace.created, "the provisioner must create the schema before the migration sends its DDL")
+	require.NoError(t, trace.err)
+	require.NoError(t, err)
+	require.Equal(t, 3, count(t, ctx, db, "mig_race.versions"))
+}
+
+func migrationConnConfig(t *testing.T, ctx context.Context, db *sql.DB) *pgx.ConnConfig {
+	t.Helper()
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	var cfg *pgx.ConnConfig
+	require.NoError(t, conn.Raw(func(raw any) error {
+		cfg = raw.(interface{ Conn() *pgx.Conn }).Conn().Config().Copy()
+		return nil
+	}))
+	return cfg
+}
+
+type schemaCreationTrace struct {
+	provisioner *sql.DB
+	created     bool
+	err         error
+}
+
+func (s *schemaCreationTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(d.SQL, "CREATE SCHEMA ") {
+		// The migration has checked the catalog. Commit the competing DDL before the migration sends its own.
+		s.created = true
+		_, s.err = s.provisioner.ExecContext(ctx, "CREATE SCHEMA mig_race")
+	}
+	return ctx
+}
+
+func (*schemaCreationTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // The trace records statements sent on this client, including an attempted lock that was later released.
 type migrationTrace struct{ queries []string }

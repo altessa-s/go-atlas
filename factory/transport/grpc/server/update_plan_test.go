@@ -69,6 +69,8 @@ func TestDeferredUpdateFactoryChain(t *testing.T) {
 				stored := &pb.Resource{Id: "id-1", Name: "stored", TenantId: "tenant-1", Description: "before", CreateTime: "server"}
 				initial := proto.CloneOf(stored)
 				var storeMu sync.Mutex
+				// Deferred planning replays client spellings. The default Spec.Plan
+				// resolver already accepts JSON field names.
 				spec, err := update.NewSpec(stored)
 				require.NoError(t, err)
 				var entered, saves, validated atomic.Int32
@@ -222,6 +224,8 @@ func TestDeferredUpdateFactoryChain(t *testing.T) {
 					{name: "unchanged immutable invalid mutable", paths: []string{"tenant_id"}, description: "invalid"},
 					{name: "selected invalid mutable", paths: []string{"description"}, description: "invalid", code: codes.InvalidArgument},
 					{name: "changed immutable empty remainder", paths: []string{"tenant_id"}, tenant: "changed", description: "invalid", code: codes.InvalidArgument},
+					{name: "unchanged JSON immutable", paths: []string{"tenantId"}, description: "invalid"},
+					{name: "changed JSON immutable", paths: []string{"tenantId"}, tenant: "changed", description: "invalid", code: codes.InvalidArgument},
 					{name: "selected secret", paths: []string{"password"}, password: "one-shot"},
 					{name: "empty secret", paths: []string{}, password: "one-shot"},
 				} {

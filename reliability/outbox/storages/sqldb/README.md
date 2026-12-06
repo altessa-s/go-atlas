@@ -47,7 +47,7 @@ A zero threshold checks every reused connection and adds a round trip per checko
 | `WithNotify`        | off                    | Every save runs `pg_notify` on the notification channel in its transaction (PostgreSQL only) |
 | `WithNotifyChannel` | derived from the table | Enables `WithNotify` on the given channel: a plain identifier of at most 63 characters       |
 | `WithListener`      | none                   | `Listener` that `Watch` subscribes through (PostgreSQL only); nil or a typed nil is none     |
-| `WithLogger`        | discard                | Logger `Watch` reports failed subscriptions on                                               |
+| `WithLogger`        | discard                | Logger for subscription and predecessor plan check failures                                               |
 
 On MySQL `WithNotify`, `WithNotifyChannel` and `WithListener` fail `New` with `ErrNotifyUnsupported`; an invalid channel fails with
 `ErrInvalidNotifyChannel`.
@@ -143,6 +143,10 @@ transaction ends. When using event deadlines, run the expiry cycle so an overdue
 If you set individual `ExpiresAt` values with the default TTL disabled, arrange to call `RunExpireCycle` or schedule the callback from
 `RegisterExpireSchedulerFunc`. Automatic task registration enables expiry only with a positive default TTL.
 
+On PostgreSQL the nearest-predecessor query favors a backward scan of the partial ordering index. The exact-key fallback and the successor
+checks can scan wider ranges within a shared key prefix. The claim transaction turns JIT compilation off.
+[ADR 0004](../../../../docs/adr/0004-outbox-ordered-claim-index-probes.md) records the measured plans and remaining scan costs.
+
 For broker messages, set `msg.MetaKeyOrderKey` to a stable aggregate identifier on each creation, update and deletion. The broker outbox stores
 the value separately from the routing topic. A dispatcher still publishes each event to its original topic.
 
@@ -208,6 +212,29 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS events_outbox_order_key_idx
 -- MySQL and MariaDB
 ALTER TABLE events_outbox ADD INDEX events_outbox_order_key_idx (order_key(255), status, seq);
 ```
+
+After applying PostgreSQL DDL, `EnsureSchema` checks that the planner can use an index for the ordered predecessor probe.
+The first ordered claim runs the same check for migration-managed schemas, including the default `ensureSchema: false`.
+The check uses `EXPLAIN (VERBOSE, FORMAT JSON)` on the production claim SQL. A read-only transaction on the store's pool locally discourages
+sequential, bitmap, and TID scans and sorts. The check finds the nearest-predecessor subplan by its outbox alias. It requires an ordered
+outbox index scan with the key prefix equality followed by the sequence bound in the index condition. A prefix applied as a filter or
+after the sequence condition returns a configuration error with repair SQL. Index names, trailing keys, and `INCLUDE` columns are
+decided by the planner.
+
+A failed concurrent build can leave an invalid index behind. PostgreSQL ignores it when planning and `CREATE INDEX IF NOT EXISTS` skips it.
+Rebuild it or remove it and rerun the migration. The store caches successful and inconclusive plan checks. Restart dispatchers to check
+subsequent index changes.
+The pool retries driver-confirmed pre-send connection loss in a fresh read-only transaction. `EnsureSchema` returns other check failures.
+Claims give the check at most one second and at most half the remaining claim deadline, log a check failure once per store through
+`WithLogger`, and proceed with dispatch. Claim-time retries are spaced at least one minute apart after these failures. Cancellation or
+expiration of the caller's context leaves the next claim eligible to check again.
+
+Correlated row-level security subqueries folded into the same plan can make the predecessor probe ambiguous. In that case, schema setup and
+claims proceed and the store logs one inconclusive-verification warning. An identifiable probe with an unsuitable access path still returns the
+configuration error.
+
+On declaratively partitioned tables, the check requires the same index condition on every partition scan in the predecessor subplan.
+It checks all copies of the same named subplan when PostgreSQL attaches it to multiple candidate scans.
 
 Upgrade all ordered dispatchers before producers start using aggregate keys. Drain any topic-keyed events that must precede the first
 aggregate-keyed events. An older `key_order` index on `topic` can be removed once its dispatchers have stopped.

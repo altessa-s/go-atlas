@@ -6,6 +6,7 @@ package fieldbehavior_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,16 +45,11 @@ func TestUpdate_NestedResourceSurvivesOutsideStrip(t *testing.T) {
 	}, files)
 	require.NoError(t, err)
 
-	req := dynamicpb.NewMessage(fd.Messages().Get(0))
-	envelopeFD := req.Descriptor().Fields().ByName("envelope")
-	envelope := req.Mutable(envelopeFD).Message()
+	requestMD := fd.Messages().Get(0)
+	envelopeFD := requestMD.Fields().ByName("envelope")
 	resourceFD := envelopeMD.Fields().ByName("resource")
 	maskFD := envelopeMD.Fields().ByName("update_mask")
 	revisionFD := envelopeMD.Fields().ByName("revision")
-	resource := &pb.Resource{Id: "id-1", TenantId: "tenant-1", Description: "after"}
-	envelope.Set(resourceFD, protoreflect.ValueOfMessage(resource.ProtoReflect()))
-	envelope.Set(maskFD, protoreflect.ValueOfMessage((&fieldmaskpb.FieldMask{Paths: []string{"description"}}).ProtoReflect()))
-	envelope.Set(revisionFD, protoreflect.ValueOfString("client"))
 	extractor := updatemask.WithExtractor(func(_ context.Context, req proto.Message) (*fieldmaskpb.FieldMask, proto.Message, func(*fieldmaskpb.FieldMask), bool) {
 		envelope := req.ProtoReflect().Get(envelopeFD).Message()
 		mask := envelope.Get(maskFD).Message().Interface().(*fieldmaskpb.FieldMask)
@@ -64,6 +60,8 @@ func TestUpdate_NestedResourceSurvivesOutsideStrip(t *testing.T) {
 	})
 	uni := newUnary(t, fieldbehavior.WithUpdateNormalizer(updatemask.New(extractor)))
 	stored := &pb.Resource{Id: "id-1", TenantId: "tenant-1", Description: "before", CreateTime: "server"}
+	// The deferred plan replays tenantId even though writeback drops the
+	// protected path. The default Spec.Plan resolver accepts its JSON name.
 	spec, err := update.NewSpec(stored)
 	require.NoError(t, err)
 
@@ -80,23 +78,42 @@ func TestUpdate_NestedResourceSurvivesOutsideStrip(t *testing.T) {
 			return m, nil
 		},
 	}
-	_, err = uni(t.Context(), req, &grpc.UnaryServerInfo{FullMethod: "/x.v1.X/UpdateResource"}, func(ctx context.Context, r any) (any, error) {
-		current := r.(*dynamicpb.Message).Get(envelopeFD).Message()
-		require.False(t, current.Has(revisionFD))
-		require.True(t, current.Has(resourceFD))
+	for _, tenant := range []string{"tenant-1", "changed"} {
+		t.Run(tenant, func(t *testing.T) {
+			req := dynamicpb.NewMessage(requestMD)
+			envelope := req.Mutable(envelopeFD).Message()
+			resource := &pb.Resource{Id: "id-1", TenantId: tenant, Description: "after"}
+			envelope.Set(resourceFD, protoreflect.ValueOfMessage(resource.ProtoReflect()))
+			envelope.Set(maskFD, protoreflect.ValueOfMessage((&fieldmaskpb.FieldMask{Paths: []string{"description", "tenantId"}}).ProtoReflect()))
+			envelope.Set(revisionFD, protoreflect.ValueOfString("client"))
 
-		got := current.Get(resourceFD).Message().Interface()
-		require.Same(t, resource, got)
+			_, err := uni(t.Context(), req, &grpc.UnaryServerInfo{FullMethod: "/x.v1.X/UpdateResource"}, func(ctx context.Context, r any) (any, error) {
+				current := r.(*dynamicpb.Message).Get(envelopeFD).Message()
+				require.False(t, current.Has(revisionFD))
+				require.True(t, current.Has(resourceFD))
 
-		_, ok := update.PlanFromContext(ctx, got)
-		require.True(t, ok)
+				got := current.Get(resourceFD).Message().Interface()
+				require.Same(t, resource, got)
 
-		mask := new(fieldmaskpb.FieldMask)
-		proto.Merge(mask, current.Get(maskFD).Message().Interface())
+				_, ok := update.PlanFromContext(ctx, got)
+				require.True(t, ok)
 
-		return patch.Run(ctx, got, "", mask)
-	})
-	require.NoError(t, err)
+				mask := new(fieldmaskpb.FieldMask)
+				proto.Merge(mask, current.Get(maskFD).Message().Interface())
+				require.Equal(t, []string{"description"}, mask.GetPaths())
+
+				return patch.Run(ctx, got, "", mask)
+			})
+			if tenant == "changed" {
+				require.ErrorIs(t, err, update.ErrProtectedField)
+				pathErr, ok := errors.AsType[*update.MaskPathError](err)
+				require.True(t, ok, "%v", err)
+				require.Equal(t, "tenantId", pathErr.Path)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 	require.Equal(t, 1, writes)
 	require.True(t, proto.Equal(&pb.Resource{Id: "id-1", TenantId: "tenant-1", Description: "after", CreateTime: "server"}, stored), "stored %v", stored)
 }

@@ -230,8 +230,8 @@ func lockTimeout(t testing.TB, pg *uowFixture) {
 		return err
 	})
 	require.Equal(t, "55P03", sqldialect.SQLState(err))
-	require.ErrorIs(t, err, postgres.LockNotAvailable)
-	require.True(t, postgres.IsRetryable(err))
+	require.ErrorIs(t, err, postgres.LockTimeout)
+	require.False(t, postgres.IsRetryable(err))
 }
 
 // A real serialization failure (SQLSTATE 40001) reruns the body in a new transaction; uow applies only the registrations of the

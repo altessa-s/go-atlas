@@ -36,7 +36,7 @@ func TestAtomicOneofMaskFactoryChain(t *testing.T) {
 		service = "maskvalidationtest.v1.IntegrationService"
 		method  = "/" + service + "/UpdateIntegration"
 	)
-	spec, err := update.NewSpec(new(pb.Integration),
+	spec, err := update.NewSpec(new(pb.Integration), update.WithJSONPathNames(true),
 		update.WithAllowedPaths("name", "enabled", "smtp", "telegram"),
 		update.WithIdentityFields("kind", "etag"),
 		update.WithAtomicMessage(func(md protoreflect.MessageDescriptor) bool {
@@ -57,8 +57,7 @@ func TestAtomicOneofMaskFactoryChain(t *testing.T) {
 			return nil, status.Error(codes.Internal, "missing registered selection")
 		}
 		if sel.Err != nil {
-			var pathErr *update.MaskPathError
-			if errors.As(sel.Err, &pathErr) {
+			if pathErr, ok := errors.AsType[*update.MaskPathError](sel.Err); ok {
 				return nil, indexedTestMaskError(pathErr.Index)
 			}
 			return nil, sel.Err

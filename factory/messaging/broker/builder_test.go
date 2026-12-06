@@ -204,14 +204,29 @@ func TestCreateOutbox_OrdersSQLClaimsByKey(t *testing.T) {
 	t.Parallel()
 	cfg := outboxConfig()
 	cfg.Outbox.Storage.SQL.KeyOrder = true
-	db, fake := testhelpers.NewFakeSQL(t, nil)
+	db, fake := testhelpers.NewFakeSQL(t, func(query string, _ []any) testhelpers.FakeSQLReply {
+		if strings.HasPrefix(query, "EXPLAIN (VERBOSE, FORMAT JSON) ") {
+			return testhelpers.FakeSQLReply{
+				Columns: []string{"QUERY PLAN"},
+				Rows: [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[` +
+					`{"Node Type":"Index Scan","Alias":"earlier","Index Cond":"((substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) = ` +
+					`substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)) AND (earlier.seq < candidate.seq))"}]}]}}]`}},
+			}
+		}
+		return testhelpers.FakeSQLReply{}
+	})
 	ob, err := factory.New(cfg).UseSQLDB(db).CreateOutbox(t.Context(), stubPublisher{})
 	require.NoError(t, err)
 
 	require.NoError(t, ob.RunDispatchCycle(t.Context()))
 	calls := fake.Calls()
-	require.NotEmpty(t, calls)
-	require.Contains(t, calls[0].Query, "NOT EXISTS")
+	require.Len(t, calls, 8, "the plan check, JIT setting, and one read per ready status")
+	require.Equal(t, "EXPLAIN (VERBOSE, FORMAT JSON) "+calls[6].Query, calls[4].Query)
+	require.Equal(t, "SET LOCAL jit = off", calls[5].Query)
+	require.Contains(t, calls[6].Query, "NOT EXISTS")
+
+	require.NoError(t, ob.RunDispatchCycle(t.Context()))
+	require.Len(t, fake.Calls()[len(calls):], 3, "a subsequent claim uses the cached validation")
 }
 
 func TestCreateOutbox_SQLDB(t *testing.T) {

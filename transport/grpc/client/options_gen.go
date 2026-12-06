@@ -321,6 +321,16 @@ func WithTLSConfig(v *tls.Config) Option {
 	}
 }
 
+// WithTimeoutCeiling makes [Client.ApplyQueryTimeout] and [Client.ApplyMutationTimeout]
+// also shorten caller deadlines that exceed the configured timeout. By default, these
+// helpers apply the timeout only when the caller has no deadline.
+func WithTimeoutCeiling() Option {
+	return func(o *options) {
+		value := true
+		o.timeoutCeiling = value
+	}
+}
+
 // WithTracer enables outgoing gRPC spans and W3C trace context propagation.
 func WithTracer(v tracing.Tracer) Option {
 	return func(o *options) {

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -328,37 +329,84 @@ func TestFetchLocksLargeBatchesInChunks(t *testing.T) {
 	require.Equal(t, 2500, total)
 }
 
+const explainClaim = "EXPLAIN (VERBOSE, FORMAT JSON) "
+
+func withUsableProbe(respond func(string, []any) testhelpers.FakeSQLReply) func(string, []any) testhelpers.FakeSQLReply {
+	return func(query string, args []any) testhelpers.FakeSQLReply {
+		if strings.HasPrefix(query, explainClaim) {
+			return testhelpers.FakeSQLReply{
+				Columns: []string{"QUERY PLAN"},
+				Rows: [][]driver.Value{{`[{"Plan":{"Plans":[{"Node Type":"Limit","Parent Relationship":"SubPlan","Plans":[` +
+					`{"Node Type":"Index Scan","Alias":"earlier","Index Cond":"((substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) = ` +
+					`substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)) AND (earlier.seq < candidate.seq))"}]}]}}]`}},
+			}
+		}
+		return respond(query, args)
+	}
+}
+
 func TestClaimSQL(t *testing.T) {
 	t.Parallel()
 
 	const pgTimes = "created_at, published_at, last_attempt_on, expires_at"
 	const myTimes = "DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s.%f'), DATE_FORMAT(published_at, '%Y-%m-%d %H:%i:%s.%f'), " +
 		"DATE_FORMAT(last_attempt_on, '%Y-%m-%d %H:%i:%s.%f'), DATE_FORMAT(expires_at, '%Y-%m-%d %H:%i:%s.%f')"
+	const pgPrefix = "substr(COALESCE(%[1]s.order_key, %[1]s.topic), 1, 255) = substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)" +
+		" AND %[1]s.status IN ('pending', 'in-progress', 'failed') AND %[1]s.seq %[2]s candidate.seq"
+	const pgSameKey = "COALESCE(%[1]s.order_key, %[1]s.topic) = COALESCE(candidate.order_key, candidate.topic)"
+	pgLaterInProgress := "NOT EXISTS (SELECT 1 FROM \"app\".\"events\" AS later WHERE " + fmt.Sprintf(pgPrefix, "later", ">") +
+		" AND " + fmt.Sprintf(pgSameKey, "later") + " AND later.status = 'in-progress')"
+	pgGuard := " AND CASE (SELECT " + fmt.Sprintf(pgSameKey, "earlier") + " FROM \"app\".\"events\" AS earlier WHERE " + fmt.Sprintf(pgPrefix, "earlier", "<") +
+		" ORDER BY substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) DESC, earlier.seq DESC LIMIT 1)" +
+		" WHEN true THEN false WHEN false THEN NOT EXISTS (SELECT 1 FROM \"app\".\"events\" AS earlier WHERE " + fmt.Sprintf(pgPrefix, "earlier", "<") +
+		" AND " + fmt.Sprintf(pgSameKey, "earlier") + ") AND " + pgLaterInProgress + " ELSE " + pgLaterInProgress + " END"
+	myGuard := " AND NOT EXISTS (SELECT 1 FROM `app`.`events` AS earlier WHERE " +
+		"(earlier.order_key = COALESCE(candidate.order_key, candidate.topic) OR (earlier.order_key IS NULL AND earlier.topic = COALESCE(candidate.order_key, candidate.topic)))" +
+		" AND earlier.status IN ('pending', 'in-progress', 'failed') AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'))"
 	for _, tc := range []struct {
 		dialect                          sqldb.Dialect
 		table, times, now, status, limit string
-		sameKey                          string
+		guard                            string
+		setup                            []string // statements before the reads of an ordered claim
 	}{
-		{sqldb.DialectPostgres, `"app"."events"`, pgTimes, "now()", "$1", "$2", "COALESCE(earlier.order_key, earlier.topic) = COALESCE(candidate.order_key, candidate.topic) AND substr(COALESCE(earlier.order_key, earlier.topic), 1, 255) = substr(COALESCE(candidate.order_key, candidate.topic), 1, 255)"},
-		{sqldb.DialectMySQL, "`app`.`events`", myTimes, "UTC_TIMESTAMP(6)", "?", "?", "(earlier.order_key = COALESCE(candidate.order_key, candidate.topic) OR (earlier.order_key IS NULL AND earlier.topic = COALESCE(candidate.order_key, candidate.topic)))"},
+		{sqldb.DialectPostgres, `"app"."events"`, pgTimes, "now()", "$1", "$2", pgGuard, []string{"SET LOCAL jit = off"}},
+		{sqldb.DialectMySQL, "`app`.`events`", myTimes, "UTC_TIMESTAMP(6)", "?", "?", myGuard, nil},
 	} {
 		for _, ordered := range []bool{false, true} {
 			t.Run(string(tc.dialect)+"/ordered="+strconv.FormatBool(ordered), func(t *testing.T) {
 				opts := []sqldb.Option{sqldb.WithTableName("app.events")}
 				from, guard := tc.table, ""
+				var setup []string
 				if ordered {
 					opts = append(opts, sqldb.WithKeyOrder())
 					from += " AS candidate"
-					guard = " AND NOT EXISTS (SELECT 1 FROM " + tc.table + " AS earlier WHERE " +
-						tc.sameKey + " AND earlier.status IN ('pending', 'in-progress', 'failed') AND (earlier.seq < candidate.seq OR earlier.status = 'in-progress'))"
+					guard, setup = tc.guard, tc.setup
 				}
-				db, fake := testhelpers.NewFakeSQL(t, readyRows(nil, 0))
+				db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(readyRows(nil, 0)))
 				store, err := sqldb.New(db, tc.dialect, opts...)
 				require.NoError(t, err)
 				_, err = store.FetchUnprocessedEvents(t.Context(), 17)
 				require.NoError(t, err)
 				calls := fake.Calls()
-				require.Len(t, calls, 2)
+				if ordered && tc.dialect == sqldb.DialectPostgres {
+					settings := []string{"enable_seqscan", "enable_bitmapscan", "enable_tidscan", "enable_sort"}
+					require.Greater(t, len(calls), len(settings)+1)
+					for i, setting := range settings {
+						require.Equal(t, "SET LOCAL "+setting+" = off", calls[i].Query)
+						require.True(t, calls[i].InTx)
+					}
+					probe := calls[len(settings)]
+					require.True(t, probe.InTx)
+					require.Equal(t, explainClaim+calls[len(settings)+2].Query, probe.Query)
+					require.Equal(t, []any{"pending", int64(1)}, probe.Args)
+					require.Equal(t, 1, fake.Rollbacks(), "planner transaction is rolled back")
+					calls = calls[len(settings)+1:]
+				}
+				require.Len(t, calls, len(setup)+2)
+				for i, stmt := range setup {
+					require.Equal(t, stmt, calls[i].Query)
+					require.True(t, calls[i].InTx)
+				}
 				for i, status := range []outbox.Status{outbox.StatusPending, outbox.StatusFailed} {
 					cols := "id, topic, COALESCE(order_key, topic), payload, attempts, error, " + tc.times + ", seq"
 					backoff := ""
@@ -373,25 +421,47 @@ func TestClaimSQL(t *testing.T) {
 							") AS heads STRAIGHT_JOIN " + tc.table + " FORCE INDEX (PRIMARY) ON id = heads.head_id" +
 							" WHERE status = heads.head_status" + backoff + unexpired + " FOR UPDATE SKIP LOCKED"
 					}
-					require.Equal(t, query, calls[i].Query)
-					require.Equal(t, []any{string(status), int64(17)}, calls[i].Args)
+					call := calls[len(setup)+i]
+					require.Equal(t, query, call.Query)
+					require.Equal(t, []any{string(status), int64(17)}, call.Args)
 				}
 			})
 		}
 	}
 }
 
+func TestOrderedClaimRollsBackWhenDisablingJITFails(t *testing.T) {
+	t.Parallel()
+	db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(func(query string, args []any) testhelpers.FakeSQLReply {
+		if query == "SET LOCAL jit = off" {
+			return testhelpers.FakeSQLReply{Err: errBoom}
+		}
+		return ok(query, args)
+	}))
+	store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
+	require.NoError(t, err)
+
+	claimed, err := store.FetchUnprocessedEvents(t.Context(), 1)
+	require.ErrorIs(t, err, errBoom)
+	require.ErrorContains(t, err, "disable JIT for the outbox claim")
+	require.Empty(t, claimed)
+	calls := fake.Calls()
+	require.Equal(t, "SET LOCAL jit = off", calls[len(calls)-1].Query)
+	require.Equal(t, 2, fake.Rollbacks())
+	require.Zero(t, fake.Commits())
+}
+
 func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 	t.Parallel()
 	created := time.Now()
-	db, _ := testhelpers.NewFakeSQL(t, func(query string, args []any) testhelpers.FakeSQLReply {
+	db, _ := testhelpers.NewFakeSQL(t, withUsableProbe(func(query string, args []any) testhelpers.FakeSQLReply {
 		if !strings.HasPrefix(query, "SELECT") {
 			return testhelpers.FakeSQLReply{Affected: 1}
 		}
 		if strings.HasPrefix(query, "SELECT candidate.id") {
 			require.ElementsMatch(t, []any{"high", "low"}, args)
 			require.Contains(t, query, "COALESCE((SELECT peer.status")
-			require.Contains(t, query, "peer.id = earlier.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress'")
+			require.Contains(t, query, "peer.id = later.id FOR UPDATE SKIP LOCKED), 'in-progress') = 'in-progress'")
 			return testhelpers.FakeSQLReply{Columns: []string{"id"}, Rows: [][]driver.Value{{"low"}}}
 		}
 		// The lower sequence becomes visible only to the second SELECT.
@@ -403,7 +473,7 @@ func TestOrderedClaimAcrossStatusReads(t *testing.T) {
 			Columns: []string{"id", "topic", "order_key", "payload", "attempts", "error", "c", "p", "l", "e", "seq"},
 			Rows:    [][]driver.Value{{[]byte(id), []byte("orders"), []byte("key"), nil, int64(0), nil, stamp, nil, nil, nil, seq}},
 		}
-	})
+	}))
 	store, err := sqldb.New(db, sqldb.DialectPostgres, sqldb.WithKeyOrder())
 	require.NoError(t, err)
 	claimed, err := store.FetchUnprocessedEvents(t.Context(), 2)
@@ -416,13 +486,14 @@ func TestEnsureSchemaKeyOrder(t *testing.T) {
 	t.Parallel()
 	for _, dialect := range []sqldb.Dialect{sqldb.DialectPostgres, sqldb.DialectMySQL} {
 		t.Run(string(dialect), func(t *testing.T) {
-			db, fake := testhelpers.NewFakeSQL(t, ok)
+			db, fake := testhelpers.NewFakeSQL(t, withUsableProbe(ok))
 			store, err := sqldb.New(db, dialect, sqldb.WithKeyOrder())
 			require.NoError(t, err)
 			require.NoError(t, store.EnsureSchema(t.Context()))
 			calls := fake.Calls()
 			if dialect == sqldb.DialectPostgres {
-				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-1].Query)
+				require.Equal(t, `CREATE INDEX IF NOT EXISTS "events_outbox_order_key_idx" ON "events_outbox" (substr(COALESCE(order_key, topic), 1, 255), seq) WHERE status IN ('pending', 'in-progress', 'failed')`, calls[len(calls)-6].Query)
+				require.True(t, strings.HasPrefix(calls[len(calls)-1].Query, explainClaim))
 			} else {
 				require.Len(t, calls, 1)
 				require.Contains(t, calls[0].Query, "INDEX `events_outbox_order_key_idx` (order_key(255), status, seq)")

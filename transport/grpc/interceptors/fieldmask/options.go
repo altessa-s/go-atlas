@@ -14,6 +14,8 @@ import (
 	"github.com/altessa-s/go-aip/fieldmask/update"
 
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/defaults"
+
+	"google.golang.org/grpc/status"
 )
 
 // Use defaults package for optgen code generation.
@@ -35,6 +37,19 @@ type options struct {
 	// ("/x.v1.X/UpdateBucket"). Calling the option multiple times accumulates
 	// overrides; later calls replace earlier ones for the same method.
 	methodKinds map[string]Kind `opt:"MethodKind" optgen:"put"`
+	// WithResourceReadMask makes read masks address the resource (AIP-157) instead of the response message.
+	// On List*, Search* and BatchGet* methods whose response has a single repeated message field, the paths
+	// address each element of that field and the other response fields (next_page_token, total_size,
+	// unreachable) are kept; on other read methods they address the response, as by default. Before the
+	// handler runs, the paths are checked against the resource resolved from the method's output type in the
+	// global registry; an invalid mask is the InvalidArgument INVALID_FIELD_MASK refusal with an added
+	// io.altessa.badrequest.v1.BadRequest violation on the read mask field. An omitted mask or "*" alone
+	// selects every field.
+	resourceReadMask bool
+	// WithReadMaskErrorStatus replaces the status of every invalid read mask refusal, for an application
+	// with its own error contract. A nil status is ignored. An OK status resets any previous override to the
+	// default InvalidArgument INVALID_FIELD_MASK refusal.
+	readMaskErrorStatus *status.Status `optgen:"notnil"`
 	// WithSkipReadMask disables the response-side Filter pass that runs on
 	// KindRead methods. Use it when the handler already applies the read mask
 	// itself and the duplicate walk is wasted work.
@@ -170,8 +185,13 @@ func WithMetadataReadMaskHeader(name string) Option {
 
 // WithUpdateSpec registers a handler-owned update spec for fullMethod, such as
 // "/example.v1.SettingsService/UpdateSettings". Construct it with
-// [update.NewSpec] and [update.WithAllowedPaths]. The factory's unary chain
-// resolves and shares this spec with the handler through updatemask.SelectionFromContext.
+// [update.NewSpec] and [update.WithAllowedPaths]. Since go-aip v0.2.0, an allow-list
+// requires exact declared protobuf spelling in request paths by default. Services
+// upgrading from v0.1.x must enable [update.WithJSONPathNames] (available since
+// v0.3.0) if their clients send camelCase paths. Otherwise those paths are rejected
+// as not allowed. Keep allow-list entries in declared protobuf spelling. The factory's
+// unary chain resolves and shares the supplied spec with the handler through
+// updatemask.SelectionFromContext.
 // The handler owns write planning and reports resolution errors before resource
 // body validation. When resolution fails, the downstream Buf validator checks
 // only request fields outside the resource and the spec's resource identity fields.

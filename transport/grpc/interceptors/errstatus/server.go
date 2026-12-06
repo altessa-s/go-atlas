@@ -21,6 +21,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/metrics"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/requestid"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/tracing"
+	"github.com/altessa-s/go-atlas/transport/grpc/internal/grpcstatus"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -204,7 +205,7 @@ func (i *interceptor) sanitizeConverted(ctx context.Context, st *status.Status, 
 	if st == nil {
 		return nil
 	}
-	if !isServerFault(st.Code()) {
+	if !grpcstatus.IsServerFault(st.Code()) {
 		out, stripped := withoutDebugInfo(st)
 		if stripped {
 			i.logDroppedDetails(ctx, st.Code(), []string{string(debugInfoName)})
@@ -323,7 +324,7 @@ func (i *interceptor) handleServerError(ctx context.Context, srv any, err error)
 	// err.Error() chain as the message, and an Internal, Unknown or DataLoss
 	// status describes a server fault; both would publish internals.
 	_, direct := err.(grpcStatuser)
-	if !direct || isServerFault(st.Code()) {
+	if !direct || grpcstatus.IsServerFault(st.Code()) {
 		i.LogWarn(ctx, "gRPC status message replaced for the client", convertOperation, diagnostics.LogError(i.diagnosticError(err)),
 			slog.String("classification", diagnostics.ErrorClass(err)),
 			slog.String("code", st.Code().String()),
@@ -384,12 +385,6 @@ func withoutDebugInfo(st *status.Status) (*status.Status, bool) {
 	return status.FromProto(p), true
 }
 
-// isServerFault reports whether code describes a failure inside the server,
-// whose message is not meant for clients.
-func isServerFault(code codes.Code) bool {
-	return code == codes.Internal || code == codes.Unknown || code == codes.DataLoss
-}
-
 // serverFaultMessage returns the fixed client-facing message of a server-fault
 // status: [MessageInternal] for codes.Internal, the code's name otherwise.
 func serverFaultMessage(code codes.Code) string {
@@ -412,7 +407,7 @@ func detailName(m proto.Message) protoreflect.FullName {
 
 // clientSafeDetails is the allowlist of status detail types that
 // [clientStatus] forwards. The value reports whether the type is also
-// forwarded on a server-fault status ([isServerFault]); the rest describe the
+// forwarded on a server-fault status ([grpcstatus.IsServerFault]); the rest describe the
 // client's own request and only make sense on a client-facing code.
 // errdetails.DebugInfo is absent on purpose: it is never forwarded.
 var clientSafeDetails = coremaps.NewImmutableMap(map[protoreflect.FullName]bool{
@@ -440,7 +435,7 @@ var clientSafeDetails = coremaps.NewImmutableMap(map[protoreflect.FullName]bool{
 //     wrapped status's own, without the wrapper text, and every detail in
 //     [clientSafeDetails] is kept.
 func clientStatus(st *status.Status, err error) (*status.Status, []string) {
-	serverFault := isServerFault(st.Code())
+	serverFault := grpcstatus.IsServerFault(st.Code())
 
 	p := st.Proto() // a copy; the original status is not mutated
 	if serverFault {

@@ -301,11 +301,11 @@ func TestWithTransaction_RetryClassification(t *testing.T) {
 	}{
 		{"serialization failure is rerun", 3, 1, &pgconn.PgError{Code: "40001"}, 2, false},
 		{"deadlock is rerun", 3, 2, &pgconn.PgError{Code: "40P01"}, 3, false},
-		{"lock timeout is rerun", 3, 1, &pgconn.PgError{Code: "55P03"}, 2, false},
 		{"wrapped serialization failure is rerun", 3, 1, fmt.Errorf("insert: %w", &pgconn.PgError{Code: "40001"}), 2, false},
 		{"reruns are bounded", 2, 10, &pgconn.PgError{Code: "40001"}, 3, true},
 		{"zero retries disables reruns", 0, 1, &pgconn.PgError{Code: "40001"}, 1, true},
 		{"unique violation is not rerun", 3, 1, &pgconn.PgError{Code: "23505"}, 1, true},
+		{"lock timeout is not rerun", 3, 1, &pgconn.PgError{Code: "55P03"}, 1, true},
 		{"plain error is not rerun", 3, 1, errors.New("plain"), 1, true},
 	}
 	for _, tc := range tests {

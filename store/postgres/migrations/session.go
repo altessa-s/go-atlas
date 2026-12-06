@@ -11,13 +11,18 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/altessa-s/go-atlas/internal/sqldialect"
 	"github.com/altessa-s/go-atlas/store/postgres"
 )
 
 func directConn(ctx context.Context, db *sql.DB) (*sql.Conn, error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
+		if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+			return nil, errors.Join(err, ctx.Err(), sqldialect.ErrConnectionSetup)
+		}
 		return nil, errors.Join(err, ctx.Err())
 	}
 	err = conn.Raw(func(raw any) error {

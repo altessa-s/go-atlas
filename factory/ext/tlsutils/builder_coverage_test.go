@@ -326,3 +326,90 @@ func TestIndependentStaplersRefreshOnOneScheduler(t *testing.T) {
 	closeAll(t, registry)
 	require.Equal(t, reg.ids[0], again.Tasks()[0].ID)
 }
+
+// warmingProvider records warm-up and cleanup calls.
+type warmingProvider struct {
+	fakeProvider
+	warmed   int
+	closed   int
+	warmErr  error
+	closeErr error
+}
+
+func (w *warmingProvider) Warm(context.Context) error {
+	w.warmed++
+	return w.warmErr
+}
+
+func (w *warmingProvider) Close(context.Context) error {
+	w.closed++
+	return w.closeErr
+}
+
+func TestBuild_WarmsProviders(t *testing.T) {
+	t.Parallel()
+
+	errWarm := errors.New("warm failed")
+	errClose := errors.New("close failed")
+	for _, tc := range []struct {
+		name     string
+		buildErr error
+		warmErr  error
+	}{
+		{name: "success"},
+		{name: "warm-up fails", warmErr: errWarm},
+		{name: "construction fails", buildErr: errBuild},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			sched := &recordingScheduler{}
+			vault := &warmingProvider{
+				typ: tlsproviders.ProviderTypeVault, warmErr: tc.warmErr,
+			}
+			s3 := &warmingProvider{typ: tlsproviders.ProviderTypeS3, closeErr: errClose}
+
+			cfg := &tlsconfig.Provider{
+				Vault: &tlsconfig.ProviderVault{CommonName: "x", Role: "r"},
+				S3:    &tlsconfig.ProviderS3{Bucket: "certs", CertificateKey: "cert.pem", PrivateKeyKey: "key.pem"},
+				OCSP:  &tlsconfig.ProviderOCSP{Enabled: true, RefreshSchedule: "@daily"},
+			}
+			providers, err := factory.New(cfg).UseScheduler(sched).
+				UseProvider(tlsproviders.ProviderTypeVault, func(*tlsconfig.Provider, factory.ProviderEnv) (tlsproviders.Provider, error) {
+					return vault, nil
+				}).
+				UseProvider(tlsproviders.ProviderTypeS3, func(*tlsconfig.Provider, factory.ProviderEnv) (tlsproviders.Provider, error) {
+					if tc.buildErr != nil {
+						return nil, tc.buildErr
+					}
+					return s3, nil
+				}).
+				Build(t.Context())
+
+			switch {
+			case tc.buildErr != nil:
+				require.ErrorIs(t, err, tc.buildErr)
+				require.Nil(t, providers)
+				require.Zero(t, vault.warmed)
+				require.Equal(t, 1, vault.closed)
+				require.Zero(t, s3.closed)
+				require.Empty(t, sched.ids)
+			case tc.warmErr != nil:
+				require.ErrorIs(t, err, tc.warmErr)
+				require.ErrorIs(t, err, errClose)
+				require.Nil(t, providers)
+				require.Equal(t, 1, vault.warmed)
+				require.Equal(t, 1, vault.closed)
+				require.Equal(t, 1, s3.closed)
+				require.Empty(t, sched.ids)
+			default:
+				require.NoError(t, err)
+				s3.closeErr = nil
+				closeAll(t, providers)
+				require.Equal(t, 1, vault.warmed)
+				require.Equal(t, 1, s3.warmed)
+				require.Len(t, sched.ids, 1)
+			}
+		})
+	}
+}

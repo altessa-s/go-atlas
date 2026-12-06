@@ -137,7 +137,9 @@ connection. Its sibling `postgrestest` subpackage creates isolated databases on 
 operations use the pool. Audit, saga, idempotency and retry queue operations support caller transactions through a resolver, as do outbox saves (while
 outbox dispatch always runs in store-owned transactions). Stores whose MongoDB counterpart relies on a TTL index purge expired rows with `PurgeExpired`,
 from a background loop that starts on the first write and stops with `Close`. The outbox store implements `outbox.Watcher` with PostgreSQL
-`LISTEN`/`NOTIFY` through an injected `Listener`, the SQL counterpart of the MongoDB change stream. Configuration keys and the shared rules are in
+`LISTEN`/`NOTIFY` through an injected `Listener`, the SQL counterpart of the MongoDB change stream. Its ordered PostgreSQL claims use
+`LIMIT 1` on the nearest-predecessor probe to favor the partial ordering index and avoid the anti-join regression seen with stale statistics
+([ADR 0004](adr/0004-outbox-ordered-claim-index-probes.md)). Configuration keys and the shared rules are in
 [configuration](configuration.md#sql-backends).
 
 ## Configuration and adapters

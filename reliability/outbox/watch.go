@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/altessa-s/go-atlas/internal/diagnostics"
 	"github.com/altessa-s/go-atlas/reliability/outbox/internal/watchutil"
 
 	coreerrs "github.com/altessa-s/go-atlas-core/errors"
@@ -56,7 +57,7 @@ func (o *Outbox) StartWatch(ctx context.Context) (stop func()) {
 			case errors.Is(err, ErrWatchUnsupported):
 				o.logger.WarnContext(watchCtx, "outbox store cannot push notifications; dispatch stays on the poll schedule")
 			case err != nil:
-				o.logger.ErrorContext(watchCtx, "outbox watcher stopped", slog.Any("error", err))
+				o.logger.ErrorContext(watchCtx, "outbox watcher stopped", slog.Any("error", diagnostics.LogError(err)))
 			}
 		}()
 	})
@@ -191,7 +192,7 @@ func (o *Outbox) dispatchNotified(ctx context.Context) (more, advanced bool) {
 		return cycleErr
 	})
 	if err != nil {
-		o.logger.ErrorContext(ctx, "notification-driven dispatch cycle failed", slog.Any("error", err))
+		o.logger.ErrorContext(ctx, "notification-driven dispatch cycle failed", slog.Any("error", diagnostics.LogError(err)))
 	}
 
 	return fetched >= int(o.eventsBatchSize), advanced

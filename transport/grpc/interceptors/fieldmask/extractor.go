@@ -6,6 +6,7 @@ package fieldmask
 
 import (
 	"context"
+	"strings"
 
 	"github.com/altessa-s/go-aip/fieldmask/extract"
 	"github.com/altessa-s/go-aip/fieldmask/update"
@@ -54,7 +55,7 @@ func UpdateNormalizer(opt ...Option) *updatemask.Normalizer {
 
 // newUpdateNormalizer returns the update_mask normalizer of opts.
 func newUpdateNormalizer(opts *options) *updatemask.Normalizer {
-	builtin, _ := newBuiltinExtractors(extractOptions(opts), opts.metadataReadMaskHeader)
+	builtin, _ := newBuiltinExtractors(extractOptions(opts), opts)
 
 	nopts := []updatemask.Option{
 		updatemask.WithExtractor(func(ctx context.Context, req proto.Message) (*fieldmaskpb.FieldMask, proto.Message, func(*fieldmaskpb.FieldMask), bool) {
@@ -119,13 +120,15 @@ func (ri *requestInterceptor) resolveRead(ctx context.Context, req proto.Message
 // a side-channel transport.
 func newBuiltinExtractors(
 	extractOpts []extract.Option,
-	metadataHeader string,
+	opts *options,
 ) (extract.UpdateFunc, extract.ReadFunc) {
-	var metaOpts []MetadataExtractorOption
-	metaOpts = slices.AppendIf(metaOpts, metadataHeader != "", WithMetadataHeader(metadataHeader))
+	header := strings.TrimSpace(opts.metadataReadMaskHeader)
+	if header == "" {
+		header = DefaultMetadataReadMaskHeader
+	}
 
 	read := extract.ChainRead(
-		MetadataReadExtractor(metaOpts...),
+		metadataReadExtractor(header, opts.resourceReadMask),
 		extract.DefaultRead(extractOpts...),
 	)
 

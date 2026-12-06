@@ -69,7 +69,7 @@ type options struct {
 }
 
 type committerOptions struct {
-	// WithTxRetries sets the maximum additional attempts after serialization failures, deadlocks, or lock unavailability.
+	// WithTxRetries sets the maximum additional attempts after serialization failures or deadlocks.
 	txRetries int
 	// WithTxRetryDelay sets the initial exponential backoff between transaction attempts.
 	txRetryDelay time.Duration `optgen:"default=10*time.Millisecond"`

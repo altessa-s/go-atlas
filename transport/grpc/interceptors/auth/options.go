@@ -10,6 +10,8 @@ import (
 	"context"
 	"log/slog"
 	"regexp"
+
+	"google.golang.org/grpc/codes"
 )
 
 // Auth is an interface for authenticating requests.
@@ -41,6 +43,25 @@ func (f ClientAuthFunc) ClientAuth(ctx context.Context, cred Credentials) (conte
 }
 
 var _ ClientAuth = ClientAuthFunc(nil)
+
+// Rejection is a deliberate refusal a callback may publish using a client-facing code.
+// A server-fault code (Internal, Unknown, or DataLoss) yields a plain Internal status,
+// and the interceptor logs a warning. A code outside Canceled..Unauthenticated is
+// normalized to Unauthenticated. A nil *Rejection is a plain Unauthenticated refusal.
+//
+// Reason and Domain are public, application-defined constants. Use fixed values independent of request data
+// and callback error text. ErrorInfo is attached only when Reason matches the AIP-193 format
+// (^[A-Z][A-Z0-9_]{1,61}[A-Z0-9]$). Domain is included only if it is a valid lowercase host name.
+type Rejection struct {
+	Code   codes.Code
+	Reason string
+	Domain string
+}
+
+// Error returns the normalized code's name.
+func (r *Rejection) Error() string {
+	return r.code().String()
+}
 
 // TokenExtractor is an interface for extracting authentication tokens from context.
 // It abstracts the token extraction logic, allowing different token sources (headers, metadata, etc.).

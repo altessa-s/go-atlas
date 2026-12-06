@@ -19,7 +19,7 @@ func WithTxIsolation(v sql.IsolationLevel) CommitterOption {
 	}
 }
 
-// WithTxRetries sets the maximum additional attempts after serialization failures, deadlocks, or lock unavailability.
+// WithTxRetries sets the maximum additional attempts after serialization failures or deadlocks.
 func WithTxRetries(v int) CommitterOption {
 	return func(o *committerOptions) {
 		o.txRetries = v

@@ -55,6 +55,16 @@ The AIP request contracts — filtering, ordering, projection, listing, page tok
 [`store/mongo/keyset`](store/mongo/keyset/) and the scheduler handler. Production code imports only the root go-aip module; an application adds
 the go-aip storage backends it uses (`github.com/altessa-s/go-aip/backend/<name>`).
 
+**Breaking change for upgrades from go-aip v0.1.x.** Since go-aip v0.2.0,
+`update.WithAllowedPaths` matches request mask paths in exact declared protobuf
+spelling by default. If clients send JSON camelCase masks, construct the handler-owned
+spec with `update.WithJSONPathNames(true)` (go-aip v0.3.0+). Otherwise, a previously
+accepted `general.timeZone` at index 0 returns `InvalidArgument` with
+`invalid argument: updateMask.paths[0]: path "general.timeZone" is not allowed`
+when the handler reports the resolution error. Keep allow-list entries in declared
+protobuf spelling. Map keys, wildcard matching, and dynamic tails keep their exact
+spelling rules. See the [before and after example](transport/grpc/interceptors/updatemask/README.md#upgrading-from-go-aip-v01x).
+
 **MongoDB upgrade.** In keyset filters, replace arbitrary Go structs and custom BSON marshalers with `bson.D` or
 pre-built `bson.Raw`. For a scalar struct codec, call `bsonfilter.AdmitScalar` on the registry that encodes it.
 Older tokens issued with a different map key order return `pagetoken.ErrFilterChanged`. Restart those reads from the first page.

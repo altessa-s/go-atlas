@@ -167,7 +167,10 @@ func TestPrecompiledPatterns_Anchored(t *testing.T) {
 			name:    "HealthPath",
 			pattern: HealthPathPattern,
 			match:   []string{"/healthz", "/READYZ", "/internal/livez", "/internal/health"},
-			noMatch: []string{"/admin/healthz", "/users/ready", "/internal/x/readyz", "/healthz/extra", "/internalx/healthz"},
+			noMatch: []string{
+				"/healthz/details", "/internal/healthz/details",
+				"/admin/healthz", "/users/ready", "/internal/x/readyz", "/healthz/extra", "/internalx/healthz",
+			},
 		},
 		{
 			name:    "MetricsPath",
@@ -224,7 +227,7 @@ func TestInfrastructurePathPatterns_Prefix(t *testing.T) {
 	for _, p := range []string{"/ops.v1/healthz", "/ops.v1/metrics/", "/ops.v1/pprof/heap", "/healthz", "/debug/pprof/"} {
 		require.True(t, matchAny(custom, p), "custom-prefix patterns should match %q", p)
 	}
-	for _, p := range []string{"/internal/healthz", "/opsxv1/healthz", "/users/ops.v1/healthz"} {
+	for _, p := range []string{"/internal/healthz", "/opsxv1/healthz", "/users/ops.v1/healthz", "/ops.v1/healthz/details"} {
 		require.False(t, matchAny(custom, p), "custom-prefix patterns should not match %q", p)
 	}
 

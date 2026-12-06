@@ -124,7 +124,7 @@ binding. Statements and nested transactions through these helpers fail with `sql
 Use `WithTxIsolation(sql.LevelRepeatableRead)` in `NewCommitter` to set the default isolation for write transactions it starts. An explicit
 `uow.WithIsolation(level)` on a root `Runner.RunWith` overrides that default. With neither configured, PostgreSQL uses its server default.
 
-The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001, 40P01, or 55P03.
+The default executes the body once. For a replay-safe body, `WithTxRetries(n)` permits up to n additional attempts after SQLSTATE 40001 or 40P01.
 `WithTxRetryDelay` sets the initial positive backoff. `WithTxTimeout` caps the root transaction including backoff and retries. Each attempt gets fresh
 registrations. A replay-enabled committer rejects a join with `ErrUnsafeReplay`; `BeginAsyncCommit` returns the same error inside its body. Cross-pool
 nesting returns `ErrDatabaseMismatch`. Use the supplied context and enlisted repositories throughout a replayable body. Independent writes through a
@@ -155,12 +155,13 @@ Go error type and validated SQLSTATE. The returned error supports `SQLState() st
 | Unique constraint violation       | `Unique`                                  | `ErrAlreadyExists`      |
 | Foreign key or check violation    | `ForeignKey`, `Check`                     | `ErrFailedPrecondition` |
 | Serialization failure or deadlock | `Serialization`, `Deadlock`               |                         |
-| Lock acquisition failure (55P03)  | `LockNotAvailable`                        |                         |
 | Query or context cancellation     | `Canceled`                               |                         |
 | Server statement timeout          | `StatementTimeout`, `Timeout`             |                         |
 | Client context deadline           | `Timeout`                                |                         |
-| Connection failure                | `ConnectionBeforeSend`, `ConnectionLost`  | `ErrUnavailable`       |
-| Network timeout                   | `Timeout` and the connection failure kind | `ErrUnavailable`      |
+| Connection failure                | `ConnectionBeforeSend`, `ConnectionLost`  | `ErrUnavailable`        |
+| Lock acquisition failure (55P03)  | `LockTimeout`                             |                         |
+| Closed connection pool            | `PoolClosed`                              |                         |
+| Network timeout                   | `Timeout` and the connection failure kind | `ErrUnavailable`        |
 
 Diagnostics also preserve existing matches to core error classes, `context.Canceled`, `context.DeadlineExceeded`, `sql.ErrNoRows`,
 `sql.ErrConnDone`, `sql.ErrTxDone`, and `driver.ErrBadConn`. A server statement timeout matches `Timeout` without implying a client deadline.
@@ -172,6 +173,12 @@ whole-transaction replay. An ambiguous connection failure can represent a commit
 SQLSTATE 57014. `ClassifyContext(ctx, err)` classifies this code as `Timeout` for a deadline, `Canceled` for cancellation, and `StatementTimeout` for
 an active or nil context. `Classify(err)` uses English server messages for 57014 and returns `Unknown` for unrecognized text. A diagnostic with
 unrecognized 57014 text matches `Canceled` for callers checking the SQLSTATE class.
+
+A lock acquisition failure under `lock_timeout` or `NOWAIT` (SQLSTATE 55P03) is `LockTimeout`. An explicit transaction enters a failed state.
+Inside `WithSavepoint`, a successful rollback to the savepoint lets the outer transaction continue.
+`RetryableTransaction()` returns false for `LockTimeout`, so automatic transaction retries skip it. Startup failures reported as a pgx
+connection error are `ConnectionBeforeSend`. For example, PostgreSQL can refuse a new session with SQLSTATE 53300 (`too_many_connections`).
+A statement on a closed `*sql.DB` is `PoolClosed`.
 
 ## Migrations
 

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -49,7 +50,40 @@ func (e *driverDiagnostic) GoString() string { return e.Error() }
 func (e *driverDiagnostic) SQLState() string { return sqldialect.SQLState(e.safe) }
 
 func (e *driverDiagnostic) Is(target error) bool {
-	return slices.Contains(e.matches, target) || errors.Is(e.cause, target)
+	return slices.Contains(e.matches, target) || errors.Is(e.safe, target) || errors.Is(e.cause, target)
+}
+
+// As lets [errors.As] reach application error types that a transaction body returned, such as a validation error
+// with a field path. Targets declared in driver, network, TLS, OS, I/O or database/sql packages, and interface
+// targets (which would match the driver error itself), never match, so the cause's driver details stay hidden.
+func (e *driverDiagnostic) As(target any) bool {
+	return e.cause != nil && exposable(target) && errors.As(e.cause, target)
+}
+
+// hiddenPackages hold error types that may carry driver, connection or host details.
+var hiddenPackages = [...]string{
+	"github.com/jackc", "github.com/altessa-s/go-atlas/internal", "database/sql", "net", "crypto", "syscall", "os", "io",
+}
+
+func exposable(target any) bool {
+	t := reflect.TypeOf(target)
+	if t == nil || t.Kind() != reflect.Pointer {
+		return false
+	}
+	t = t.Elem()
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	pkg := t.PkgPath()
+	if t.Kind() == reflect.Interface || pkg == "" {
+		return false
+	}
+	for _, hidden := range hiddenPackages {
+		if pkg == hidden || strings.HasPrefix(pkg, hidden+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 func diagnostic(op string, err error) error {
@@ -128,9 +162,9 @@ const (
 	Serialization ErrorKind = "serialization"
 	// Deadlock indicates the whole transaction can be retried (40P01).
 	Deadlock ErrorKind = "deadlock"
-	// LockNotAvailable indicates a lock could not be acquired (55P03).
-	LockNotAvailable ErrorKind = "lock_not_available"
-	// ConnectionBeforeSend means the driver guarantees the statement was never sent.
+	// ConnectionBeforeSend means the driver guarantees the statement was never sent. This includes
+	// connection setup failures reported by pgx, such as PostgreSQL refusing a session with SQLSTATE 53300
+	// (too_many_connections).
 	ConnectionBeforeSend ErrorKind = "connection_before_send"
 	// ConnectionLost means the server may have executed the statement.
 	ConnectionLost ErrorKind = "connection_lost"
@@ -142,15 +176,19 @@ const (
 	// Canceled identifies request cancellation. Classify also uses it for
 	// deadline expiry and recognized server cancel messages.
 	Canceled ErrorKind = "canceled"
+	// LockTimeout identifies a lock not acquired within lock_timeout or under NOWAIT (55P03). An explicit
+	// transaction enters a failed state. A successful rollback to a savepoint lets the outer transaction
+	// continue. [ErrorKind.RetryableTransaction] reports false.
+	LockTimeout ErrorKind = "lock_timeout"
+	// PoolClosed identifies a statement issued on a closed [sql.DB].
+	PoolClosed ErrorKind = "pool_closed"
 )
 
 // Error makes a known ErrorKind usable as a target for [errors.Is] on diagnostics.
 func (k ErrorKind) Error() string { return string(k) }
 
-// RetryableTransaction reports whether the kind permits replaying a replay-safe transaction.
-func (k ErrorKind) RetryableTransaction() bool {
-	return k == Serialization || k == Deadlock || k == LockNotAvailable
-}
+// RetryableTransaction reports whether PostgreSQL aborted a transaction for a serialization failure or deadlock.
+func (k ErrorKind) RetryableTransaction() bool { return k == Serialization || k == Deadlock }
 
 // Classify returns the error kind and, for integrity violations, the constraint name.
 // PostgreSQL uses SQLSTATE 57014 for both a statement timeout and user cancellation.
@@ -206,7 +244,10 @@ type classification struct {
 }
 
 func classifyCommon(err error) classification {
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+	if sqldialect.IsDBClosed(err) {
+		return classification{kind: PoolClosed}
+	}
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok || errors.Is(err, sqldialect.ErrConnectionSetup) {
 		return classification{kind: ConnectionBeforeSend}
 	}
 	if d, ok := errors.AsType[*driverDiagnostic](err); ok && (d.class.kind != Unknown || d.class.queryCanceled) {
@@ -229,7 +270,7 @@ func classifyCommon(err error) classification {
 	case "40P01":
 		return classification{kind: Deadlock}
 	case "55P03":
-		return classification{kind: LockNotAvailable}
+		return classification{kind: LockTimeout}
 	case "57014":
 		class := classification{queryCanceled: true}
 		switch {
@@ -273,8 +314,8 @@ func IsUniqueViolation(err error) bool {
 	return ok
 }
 
-// IsRetryable reports whether err identifies a serialization failure, deadlock,
-// or lock unavailability. Replay requires a replay-safe transaction.
+// IsRetryable reports whether PostgreSQL aborted the transaction for a
+// serialization failure or deadlock. Replay requires a replay-safe transaction.
 func IsRetryable(err error) bool {
 	kind, _ := Classify(err)
 	return kind.RetryableTransaction()

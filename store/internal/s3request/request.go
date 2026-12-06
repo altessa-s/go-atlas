@@ -55,6 +55,8 @@ func Sign(signer *v4.Signer, r *http.Request, accessKey, secretKey, region strin
 	if err := signer.SignHTTP(r.Context(), creds, r, payloadHash, "s3", cmp.Or(region, DefaultRegion), time.Now()); err != nil {
 		return fmt.Errorf("%w: signing failed", ErrInvalidRequest)
 	}
+	// The signer inserts the access key ID and region into Authorization.
+	// Validate the generated value before the transport sees the request.
 	if !httpguts.ValidHeaderFieldValue(r.Header.Get("Authorization")) {
 		return fmt.Errorf("%w: invalid authorization header", ErrInvalidRequest)
 	}
@@ -66,8 +68,11 @@ func ValidObjectBucket(bucket string) bool { return pathBucketName.MatchString(b
 
 // BucketURL constructs the addressed bucket URL.
 func BucketURL(endpoint, bucket string, virtualHosted bool) (*url.URL, error) {
-	if bucket == "" || bucket == "." || bucket == ".." || strings.ContainsAny(bucket, "/?#") {
+	switch {
+	case bucket == "":
 		return nil, fmt.Errorf("%w: bucket name is required", ErrInvalidRequest)
+	case bucket == "." || bucket == ".." || strings.ContainsAny(bucket, `/\%?#`):
+		return nil, fmt.Errorf("%w: bucket name must be a single path segment", ErrInvalidRequest)
 	}
 
 	u, err := url.Parse(endpoint)

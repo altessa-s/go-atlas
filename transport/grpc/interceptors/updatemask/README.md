@@ -42,6 +42,7 @@ error reporting:
 
 ```go
 spec, err := update.NewSpec(new(pb.Settings),
+    update.WithJSONPathNames(true),
     update.WithAllowedPaths("general", "general.time_zone"))
 if err != nil {
     return err
@@ -77,6 +78,36 @@ downstream validator is absent or ignores the RPC, the chain rejects the unresol
 before invoking the handler.
 
 Unregistered RPCs and streaming RPCs use the deferred write plan and effective-mask writeback.
+
+### Upgrading from go-aip v0.1.x
+
+**Breaking change for upgrades from go-aip v0.1.x.** Since go-aip v0.2.0,
+`update.WithAllowedPaths` matches request mask paths in exact declared protobuf
+spelling by default. If clients send JSON camelCase masks, add
+`update.WithJSONPathNames(true)` (go-aip v0.3.0+) when constructing the
+handler-owned spec. Without it, a previously accepted `general.timeZone` at
+index 0 returns gRPC `InvalidArgument` with this message when the handler
+reports the resolution error.
+
+```text
+invalid argument: updateMask.paths[0]: path "general.timeZone" is not allowed
+```
+
+```go
+// Before
+spec, err := update.NewSpec(new(pb.Settings),
+    update.WithAllowedPaths("general.time_zone"))
+
+// After
+spec, err := update.NewSpec(new(pb.Settings),
+    update.WithAllowedPaths("general.time_zone"),
+    update.WithJSONPathNames(true))
+```
+
+Keep allow-list entries in declared protobuf spelling. The option accepts declared
+and exact JSON names for protobuf fields. Map keys remain case-sensitive and
+follow the existing quoting rules. Explicit collection wildcard paths still require
+an exact allow-list entry, and dynamic tails keep their exact spelling.
 
 ## Options
 

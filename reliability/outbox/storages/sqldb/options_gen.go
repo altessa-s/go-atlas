@@ -38,7 +38,7 @@ func WithListener(v Listener) Option {
 	}
 }
 
-// WithLogger sets the logger [Store.Watch] reports failed subscriptions on.
+// WithLogger sets the logger for subscription failures and predecessor plan check failures.
 // Nothing is logged by default.
 func WithLogger(v *slog.Logger) Option {
 	return func(o *options) {
