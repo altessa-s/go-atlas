@@ -14,7 +14,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/altessa-s/go-atlas-core/runtime/concurrency"
 	"github.com/altessa-s/go-atlas/internal/diagnostics"
 	"github.com/altessa-s/go-atlas/transport/grpc/client/internal/dnshook"
 
@@ -69,15 +68,21 @@ func (r *dnsResolver) Close() {
 
 // run resolves the host until Close. A successful lookup is reported when
 // the address set changed or the previous attempt failed, and the next one
-// follows after the jittered refresh interval. A failed or empty lookup is
-// reported as an error and retried with backoff. A conclusive negative for
-// both families submits an empty update. Transitions are logged.
+// follows after the jittered refresh interval. A lookup in which one family
+// answered with addresses succeeds even when the other family failed; that
+// family is queried again at the next refresh. A lookup in which no family
+// produced addresses is reported as an error and retried with backoff. A
+// conclusive negative for both families submits an empty update. Transitions
+// are logged.
 func (r *dnsResolver) run() {
 	defer close(r.done)
 	var (
 		state        resolutionState
 		failures     int
 		failingSince time.Time
+		// degraded names the family whose lookup failed while the other
+		// answered with addresses.
+		degraded string
 	)
 	defer func() { r.metrics.addresses.Sub(float64(len(state.sorted))) }()
 	for {
@@ -87,11 +92,18 @@ func (r *dnsResolver) run() {
 		case <-r.resolveNow:
 		default:
 		}
-		next, lookupErr := r.resolve(state.families)
+		// After a failed attempt the first submission is sent even when the
+		// addresses are unchanged.
+		force := failures > 0
+		next, errs := r.resolve(state.families, func(early addressFamilies) {
+			_ = r.submit(&state, early, force)
+			force = false
+		})
 		if r.ctx.Err() != nil {
 			return
 		}
-		err := r.publish(&state, next, lookupErr, failures > 0)
+		lookupErr, partialErr := classify(r.host, next, errs)
+		err := r.publish(&state, next, lookupErr, partialErr != nil, force)
 
 		wait := r.refreshDelay()
 		switch {
@@ -102,10 +114,14 @@ func (r *dnsResolver) run() {
 			}
 			failures++
 			wait = r.backoff(failures)
+			degraded = ""
 		case failures > 0:
 			r.opts.logger.InfoContext(r.ctx, "dns resolution recovered", "target", r.target, "addresses", len(state.sorted),
 				"failed_attempts", failures, "downtime", time.Since(failingSince))
 			failures = 0
+		}
+		if err == nil {
+			degraded = r.logDegraded(degraded, errs, partialErr)
 		}
 		if !r.sleep(wait) {
 			return
@@ -120,8 +136,11 @@ type resolutionState struct {
 	rejected bool
 }
 
-// publish applies a lookup result and returns any error that calls for a retry.
-func (r *dnsResolver) publish(state *resolutionState, next addressFamilies, lookupErr error, recovering bool) error {
+// publish applies the outcome of a lookup and returns any error that calls
+// for a retry. partial marks a lookup in which one family failed and the
+// other answered with addresses. force sends the addresses even when they
+// are unchanged.
+func (r *dnsResolver) publish(state *resolutionState, next addressFamilies, lookupErr error, partial, force bool) error {
 	switch {
 	case errors.Is(lookupErr, errNoAddresses):
 		r.metrics.empty.Inc()
@@ -134,19 +153,13 @@ func (r *dnsResolver) publish(state *resolutionState, next addressFamilies, look
 		*state = resolutionState{}
 	case lookupErr != nil:
 		r.metrics.failed.Inc()
+	case partial:
+		r.metrics.partial.Inc()
 	default:
 		r.metrics.ok.Inc()
 	}
 
-	var updateErr error
-	if addrs := slices.Concat(next[:]...); len(addrs) != 0 {
-		sorted := slices.Sorted(slices.Values(addrs))
-		if state.rejected || (lookupErr == nil && recovering) || !slices.Equal(sorted, state.sorted) {
-			updateErr = r.cc.UpdateState(newState(addrs))
-			r.metrics.addresses.Add(float64(len(sorted) - len(state.sorted)))
-		}
-		*state = resolutionState{families: next, sorted: sorted, rejected: updateErr != nil}
-	}
+	updateErr := r.submit(state, next, lookupErr == nil && force)
 	if lookupErr != nil {
 		r.cc.ReportError(lookupErr)
 		return lookupErr
@@ -154,38 +167,130 @@ func (r *dnsResolver) publish(state *resolutionState, next addressFamilies, look
 	return updateErr
 }
 
-// addressFamilies stores the IPv4 and IPv6 addresses separately.
-type addressFamilies [2][]string
+// submit sends the addresses of families to the connection when they differ
+// from the last submitted set, when the connection rejected that set or when
+// force is set. Families without any address leave the state unchanged.
+func (r *dnsResolver) submit(state *resolutionState, families addressFamilies, force bool) error {
+	addrs := slices.Concat(families[:]...)
+	if len(addrs) == 0 {
+		return nil
+	}
+	sorted := slices.Sorted(slices.Values(addrs))
+	var err error
+	if state.rejected || force || !slices.Equal(sorted, state.sorted) {
+		err = r.cc.UpdateState(newState(addrs))
+		r.metrics.addresses.Add(float64(len(sorted) - len(state.sorted)))
+	}
+	*state = resolutionState{families: families, sorted: sorted, rejected: err != nil}
+	return err
+}
 
-// resolve queries A and AAAA independently within a shared timeout. Each
+// logDegraded logs when a family starts or stops failing while the other
+// one answers, and returns the name of the failing family, if any. Repeated
+// failures of the same family are not logged again.
+func (r *dnsResolver) logDegraded(degraded string, errs [len(networks)]error, partialErr error) string {
+	failing := ""
+	if partialErr != nil {
+		failing = recordTypes[slices.IndexFunc(errs[:], func(err error) bool { return err != nil })]
+	}
+	switch {
+	case failing == degraded:
+	case failing != "":
+		r.opts.logger.WarnContext(r.ctx, "dns address family failing", "target", r.target, "family", failing,
+			"classification", diagnostics.ErrorClass(partialErr))
+	default:
+		r.opts.logger.InfoContext(r.ctx, "dns address family recovered", "target", r.target, "family", degraded)
+	}
+	return failing
+}
+
+// addressFamilies stores the IPv4 and IPv6 addresses separately.
+type addressFamilies [len(networks)][]string
+
+// networks are the lookup networks of the address families, and recordTypes
+// their DNS record types.
+var (
+	networks    = [...]string{"ip4", "ip6"}
+	recordTypes = [len(networks)]string{"A", "AAAA"}
+)
+
+// familyResult is the answer to the query of one address family.
+type familyResult struct {
+	family int
+	addrs  []string
+	err    error
+}
+
+// resolve queries A and AAAA in parallel within a shared timeout and returns
+// the addresses of both families with the error of each failed query. A
 // conclusive answer replaces that family's addresses, while a failed query
-// keeps the family's previous addresses.
-func (r *dnsResolver) resolve(previous addressFamilies) (addressFamilies, error) {
+// keeps the family's previous addresses. Once one family has answered with
+// addresses and the other is still pending, resolve waits at most
+// ResolutionDelay and then passes the addresses known so far to early, so a
+// slow family delays neither the first state nor new addresses of the other.
+func (r *dnsResolver) resolve(previous addressFamilies, early func(addressFamilies)) (addressFamilies, [len(networks)]error) {
 	ctx, cancel := context.WithTimeout(r.ctx, r.opts.lookupTimeout)
 	defer cancel()
 
-	networks := [...]string{"ip4", "ip6"}
+	results := make(chan familyResult, len(networks))
+	for i, network := range networks {
+		go func() {
+			addrs, err := r.lookupFamily(ctx, network)
+			results <- familyResult{family: i, addrs: addrs, err: err}
+		}()
+	}
 	next := previous
-	var errs [len(networks)]error
-	// Schedule both queries under the resolver lifetime and pass the shared
-	// deadline to each query, so a timeout cannot skip the second outcome.
-	if err := concurrency.Process(r.ctx, []int{0, 1}, func(_ context.Context, i int) error {
-		addrs, err := r.lookupFamily(ctx, networks[i])
-		if err == nil {
-			next[i] = addrs
+	var (
+		errs    [len(networks)]error
+		delay   *time.Timer
+		delayed <-chan time.Time
+	)
+	defer func() {
+		if delay != nil {
+			delay.Stop()
 		}
-		errs[i] = err
-		return nil
-	}, concurrency.WithConcurrency[int](len(networks))); err != nil {
-		return previous, err
+	}()
+	// Both queries end by the shared deadline, so the loop never outlives it.
+	for pending := len(networks); pending > 0; {
+		select {
+		case res := <-results:
+			pending--
+			if res.err != nil {
+				errs[res.family] = res.err
+				continue
+			}
+			next[res.family] = res.addrs
+			if pending > 0 && len(res.addrs) != 0 && delay == nil {
+				delay = time.NewTimer(ResolutionDelay)
+				delayed = delay.C
+			}
+		case <-delayed:
+			delayed = nil
+			early(next)
+		}
 	}
-	if err := errors.Join(errs[:]...); err != nil {
-		return next, err
+	return next, errs
+}
+
+// classify returns the outcome of a lookup of host. lookupErr is set when no
+// family answered with addresses: the joined query errors if any query
+// failed, or errNoAddresses when both families conclusively have none.
+// partialErr holds the query error of a family that failed while the other
+// one answered with addresses.
+func classify(host string, next addressFamilies, errs [len(networks)]error) (lookupErr, partialErr error) {
+	err := errors.Join(errs[:]...)
+	if err == nil {
+		if len(slices.Concat(next[:]...)) == 0 {
+			return fmt.Errorf("dnsresolver: %w %s", errNoAddresses, host), nil
+		}
+		return nil, nil
 	}
-	if len(next[0])+len(next[1]) == 0 {
-		return next, fmt.Errorf("dnsresolver: %w %s", errNoAddresses, r.host)
+	for i, familyErr := range errs {
+		if familyErr == nil && len(next[i]) != 0 {
+			return nil, err
+		}
 	}
-	return next, nil
+	return err, nil
 }
 
 func (r *dnsResolver) lookupFamily(ctx context.Context, network string) ([]string, error) {

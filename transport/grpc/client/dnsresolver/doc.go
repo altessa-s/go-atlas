@@ -18,8 +18,12 @@
 // forward, though never sooner than the minimum interval after the previous
 // one.
 //
-// A and AAAA lookups are independent. The resolver publishes usable
-// answers and retains addresses for a family whose lookup fails. It
+// A and AAAA lookups run in parallel and independently. Once one family has
+// answered with addresses, the resolver waits at most [ResolutionDelay] for
+// the other before it publishes them, and adds the other family's addresses
+// when they arrive. A family whose lookup fails keeps its previous addresses
+// and is queried again at the next refresh; the failure reaches the
+// connection only when no family answered with addresses. The resolver
 // submits an empty state only if both families conclusively return no
 // addresses. Round-robin removes the old subchannels on an empty state,
 // which lets a returning server get a new subchannel on the same address.
@@ -30,7 +34,7 @@
 // published in DNS TXT records are not looked up: the connection always uses
 // its default service config.
 //
-// The resolver logs only transitions (lookups start failing, lookups recover)
-// and, given a [metrics.Meter], counts lookups by result and reports the
+// The resolver logs only transitions (lookups start failing, lookups recover,
+// one family starts failing or recovers) and, given a [metrics.Meter], counts lookups by result and reports the
 // aggregate address count across active polling resolvers.
 package dnsresolver
