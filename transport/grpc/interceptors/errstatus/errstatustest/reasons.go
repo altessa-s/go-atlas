@@ -37,14 +37,25 @@ var Probes = []error{
 	&coreerrs.FieldError{Field: "field", Reason: probeReason},
 }
 
-// ConverterStatuses returns the statuses that converters produce for
-// [Probes]: the status table of a server.
-func ConverterStatuses(converters []errstatus.ErrorConverter) []*status.Status {
+// ConverterStatuses returns the statuses that converters produce: the status
+// table of a server. A static converter answers every error the same way and
+// is asked once. Any other converter is asked for each of [Probes] and of
+// probes, the domain errors a service adds for its dynamic converters, that
+// its matcher accepts.
+func ConverterStatuses(converters []errstatus.ErrorConverter, probes ...error) []*status.Status {
+	ctx := context.Background()
+	all := append(slices.Clone(Probes), probes...)
 	var out []*status.Status
 	for _, c := range converters {
-		for _, probe := range Probes {
-			if st := c.Convert(context.Background(), probe); st != nil {
+		for _, probe := range all {
+			if !c.Static && c.Matcher != nil && !c.Matcher(ctx, probe) {
+				continue
+			}
+			if st := c.Convert(ctx, probe); st != nil {
 				out = append(out, st)
+			}
+			if c.Static {
+				break
 			}
 		}
 	}

@@ -6,6 +6,7 @@ package errstatustest_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,8 +33,22 @@ func reasonStatus(t *testing.T, code codes.Code, reason, domain string) *status.
 func TestConverterStatusesAndReasons(t *testing.T) {
 	t.Parallel()
 
+	static := errstatus.ErrorConverter{
+		Matcher: func(context.Context, error) bool { return false },
+		Convert: func(context.Context, error) *status.Status {
+			return reasonStatus(t, codes.Aborted, errstatus.ReasonVersionConflict, "svc.example.com")
+		},
+		Static: true,
+	}
+	errDomain := errors.New("domain")
+	dynamic := errstatus.ErrorConverter{
+		Matcher: func(_ context.Context, err error) bool { return errors.Is(err, errDomain) },
+		Convert: func(context.Context, error) *status.Status {
+			return reasonStatus(t, codes.FailedPrecondition, "DOMAIN_RULE", "svc.example.com")
+		},
+	}
 	byField := errstatus.ErrorConverter{
-		Matcher: func(context.Context, error) bool { return true },
+		Matcher: func(_ context.Context, err error) bool { _, ok := err.(*coreerrs.FieldError); return ok },
 		Convert: func(_ context.Context, err error) *status.Status {
 			if fe, ok := err.(*coreerrs.FieldError); ok && fe.Field == "pageToken" {
 				return reasonStatus(t, codes.InvalidArgument, errstatus.ReasonInvalidPageToken, "svc.example.com")
@@ -41,9 +56,10 @@ func TestConverterStatusesAndReasons(t *testing.T) {
 			return reasonStatus(t, codes.Unavailable, errstatus.ReasonDependencyUnavailable, "svc.example.com")
 		},
 	}
-	statuses := errstatustest.ConverterStatuses([]errstatus.ErrorConverter{byField})
-	require.Len(t, statuses, len(errstatustest.Probes))
-	require.Equal(t, []string{"DEPENDENCY_UNAVAILABLE", "INVALID_PAGE_TOKEN"}, errstatustest.Reasons(t, "svc.example.com", statuses...))
+	statuses := errstatustest.ConverterStatuses([]errstatus.ErrorConverter{static, dynamic, byField}, errDomain)
+	require.Len(t, statuses, 1+1+len(errstatustest.Probes)-1)
+	require.Equal(t, []string{"DEPENDENCY_UNAVAILABLE", "DOMAIN_RULE", "INVALID_PAGE_TOKEN", "VERSION_CONFLICT"},
+		errstatustest.Reasons(t, "svc.example.com", statuses...))
 }
 
 func TestReasonsReportsWrongDomainAndSharedCode(t *testing.T) {
