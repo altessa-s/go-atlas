@@ -7,6 +7,8 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -27,6 +29,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	// Register grpc-go's client-side Health/Watch implementation.
 	_ "google.golang.org/grpc/health"
@@ -265,10 +268,46 @@ const retryConfigTemplate = `{%s
   }]
 }`
 
-// buildServiceConfig builds the gRPC service configuration: client-side
-// round-robin balancing for the overall health watch or retries, plus the
-// retry policy when retry is enabled.
-func (c *Client) buildServiceConfig() string {
+// buildServiceConfig builds the gRPC service configuration: the owner's
+// config from [WithServiceConfig] completed with the health check and
+// round-robin balancing, or else client-side round-robin balancing for the
+// overall health watch or retries, plus the retry policy when retry is
+// enabled.
+func (c *Client) buildServiceConfig() (string, error) {
+	if c.options.serviceConfig != "" {
+		if c.options.enableRetry {
+			return "", errors.New("WithRetry and WithServiceConfig both set the retry policy")
+		}
+		return c.ownerServiceConfig()
+	}
+	return c.retryServiceConfig(), nil
+}
+
+// ownerServiceConfig returns the owner's service config with the client's
+// health check entry and round-robin balancing added where it names neither.
+func (c *Client) ownerServiceConfig() (string, error) {
+	var cfg map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(c.options.serviceConfig), &cfg); err != nil {
+		return "", coreerrs.WrapOperation(err, "decode service config")
+	}
+	if _, ok := cfg["healthCheckConfig"]; !ok && !c.options.withoutHealthCheck {
+		cfg["healthCheckConfig"] = json.RawMessage(`{"serviceName": ""}`)
+	}
+	_, balanced := cfg["loadBalancingConfig"]
+	if _, policy := cfg["loadBalancingPolicy"]; !balanced && !policy {
+		cfg["loadBalancingConfig"] = json.RawMessage(`[{"round_robin": {}}]`)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return "", coreerrs.WrapOperation(err, "encode service config")
+	}
+	return string(data), nil
+}
+
+// retryServiceConfig builds the service configuration without an owner's
+// config: client-side round-robin balancing for the overall health watch or
+// retries, plus the retry policy when retry is enabled.
+func (c *Client) retryServiceConfig() string {
 	healthCheck := ""
 	if !c.options.withoutHealthCheck {
 		healthCheck = healthCheckServiceConfig
@@ -316,7 +355,10 @@ func joinStatusCodes(codes []string) string {
 
 // dialOptions returns the gRPC dial options for the client connection.
 func (c *Client) dialOptions() ([]grpc.DialOption, error) {
-	serviceConfig := c.buildServiceConfig()
+	serviceConfig, err := c.buildServiceConfig()
+	if err != nil {
+		return nil, err
+	}
 
 	grpcOptions := []grpc.DialOption{
 		grpc.WithConnectParams(c.connectParams()),
@@ -388,6 +430,9 @@ func (c *Client) interceptorOptions() ([]grpc.DialOption, error) {
 	list := []any{grpcstatus.New(nil, false, func(ctx context.Context, st *status.Status) (error, bool) {
 		return c.convertError(ctx, st), true
 	})}
+	if c.options.idempotencyKeyField != "" {
+		list = append(list, newIdempotencyKeyInterceptor(protoreflect.Name(c.options.idempotencyKeyField)))
+	}
 	if nilcheck.IsNotNil(c.options.tracer) {
 		list = append(list, grpctracing.ClientInterceptor(c.options.tracer))
 	}
