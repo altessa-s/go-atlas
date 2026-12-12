@@ -30,7 +30,7 @@ The gRPC health and reflection services are always exempt, because probes and to
 
 ## Chain position
 
-The interceptor depends on `errstatus`, which turns the refusal into a status with an `ErrorInfo` (reason `INVALID_ARGUMENT` and the configured
-domain). The server factory places it right after `recovery` and adds it from `interceptors.deadline`.
+The refusal carries an `ErrorInfo` with the reason `INVALID_ARGUMENT`. The interceptor depends on `errstatus`, whose finalizer adds the
+configured domain. The server factory places it right after `recovery` and adds it from `interceptors.deadline`.
 
 See the [gRPC deadlines guide](https://grpc.io/docs/guides/deadlines/).

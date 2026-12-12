@@ -16,6 +16,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/deadline"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -36,6 +37,10 @@ func TestServerInterceptor_RefusesACallWithoutDeadline(t *testing.T) {
 	ie, ok := errors.AsType[*interceptors.Error](err)
 	require.True(t, ok)
 	require.Equal(t, codes.InvalidArgument, ie.GRPCStatus().Code())
+	require.Len(t, ie.GRPCStatus().Details(), 1)
+	info, ok := ie.GRPCStatus().Details()[0].(*errdetails.ErrorInfo)
+	require.True(t, ok)
+	require.Equal(t, "INVALID_ARGUMENT", info.GetReason())
 }
 
 func TestServerInterceptor_PassesACallWithDeadline(t *testing.T) {

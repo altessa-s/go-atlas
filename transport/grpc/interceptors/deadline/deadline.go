@@ -13,6 +13,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/errstatus"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -31,6 +32,16 @@ var ID = interceptors.Ref(interceptorName)
 // ErrMissingDeadline is the cause of the InvalidArgument status a call without
 // a deadline receives when the interceptor has no limit.
 var ErrMissingDeadline = errors.New("the call carries no deadline")
+
+// refusal is the status of a call without a deadline. Its ErrorInfo carries
+// the canonical reason; the errstatus finalizer adds the domain.
+var refusal = func() *status.Status {
+	st, err := status.New(codes.InvalidArgument, ErrMissingDeadline.Error()).WithDetails(&errdetails.ErrorInfo{Reason: "INVALID_ARGUMENT"})
+	if err != nil {
+		panic(err)
+	}
+	return st
+}()
 
 // exemptPrefixes are the services whose calls pass unchecked: probes and
 // tools call health and reflection without a deadline.
@@ -76,8 +87,8 @@ type interceptor struct {
 	limit time.Duration
 }
 
-// Dependencies places the interceptor inside errstatus, which adds the
-// ErrorInfo of the refusal.
+// Dependencies places the interceptor inside errstatus, whose finalizer adds the
+// domain to the ErrorInfo of the refusal.
 func (i *interceptor) Dependencies() []string {
 	return []string{errstatus.Name()}
 }
@@ -125,7 +136,7 @@ func (i *interceptor) bound(ctx context.Context) (context.Context, context.Cance
 		return bounded, cancel, nil
 	}
 	if !ok {
-		return nil, nil, interceptors.NewError(status.New(codes.InvalidArgument, ErrMissingDeadline.Error()), ErrMissingDeadline)
+		return nil, nil, interceptors.NewError(refusal, ErrMissingDeadline)
 	}
 	return ctx, func() {}, nil
 }

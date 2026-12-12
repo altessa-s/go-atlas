@@ -18,7 +18,8 @@
 //     at the edge, which takes calls from applications, uses this mode.
 //
 // The gRPC health and reflection services are always exempt. Register the
-// interceptor inside errstatus, which adds the ErrorInfo of the refusal.
+// interceptor inside errstatus, whose finalizer adds the domain to the
+// ErrorInfo of the refusal.
 //
 // Example:
 //
