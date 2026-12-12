@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 )
 
 // Default retry policy. A call is attempted at most three times, the backoff
@@ -97,6 +98,26 @@ func DefaultRetryThrottling() RetryThrottling {
 // require.
 func Duration(d time.Duration) string {
 	return fmt.Sprintf("%d.%09ds", d/time.Second, d%time.Second)
+}
+
+// RegisteredServices returns the services registered in
+// protoregistry.GlobalFiles whose full name starts with prefix, such as
+// "acme.inventory.", sorted by full name: the services of the generated
+// packages a binary links.
+func RegisteredServices(prefix string) []protoreflect.ServiceDescriptor {
+	var services []protoreflect.ServiceDescriptor
+	protoregistry.GlobalFiles.RangeFiles(func(file protoreflect.FileDescriptor) bool {
+		for i := range file.Services().Len() {
+			if service := file.Services().Get(i); strings.HasPrefix(string(service.FullName()), prefix) {
+				services = append(services, service)
+			}
+		}
+		return true
+	})
+	slices.SortFunc(services, func(a, b protoreflect.ServiceDescriptor) int {
+		return strings.Compare(string(a.FullName()), string(b.FullName()))
+	})
+	return services
 }
 
 // Retryable returns the methods of services that a client may retry, sorted by

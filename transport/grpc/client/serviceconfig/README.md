@@ -25,6 +25,7 @@ mutation without an idempotency key is not retried, because a repeat could act t
 
 | Function       | Description                                                                         |
 |----------------|-------------------------------------------------------------------------------------|
+| `RegisteredServices` | The services registered in `protoregistry.GlobalFiles` under a name prefix, sorted |
 | `Retryable`    | The methods of the given services that the policy retries, sorted by full name       |
 | `Build`        | The service config of the given services                                            |
 | `Marshal`      | Indented JSON with a trailing newline, the form of the published file               |

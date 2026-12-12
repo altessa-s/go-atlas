@@ -15,6 +15,8 @@ import (
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	_ "google.golang.org/grpc/health/grpc_health_v1"
 )
 
 // things declares a service with reads, a protected and an unprotected mutation, a mutation protected by a natural
@@ -130,4 +132,13 @@ func TestParseRejectsMalformedJSON(t *testing.T) {
 
 	_, err := serviceconfig.Parse([]byte(`{"methodConfig": [`))
 	require.Error(t, err)
+}
+
+func TestRegisteredServices(t *testing.T) {
+	t.Parallel()
+
+	services := serviceconfig.RegisteredServices("grpc.health.v1.")
+	require.Len(t, services, 1)
+	require.Equal(t, protoreflect.FullName("grpc.health.v1.Health"), services[0].FullName())
+	require.Empty(t, serviceconfig.RegisteredServices("no.such.package."))
 }
