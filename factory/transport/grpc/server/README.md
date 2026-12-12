@@ -34,7 +34,7 @@ srv, err := factory.New(cfg.Grpc).
 With all components enabled, `WithInterceptors` resolves the following order from the incoming call to the handler.
 
 ```text
-metadata → realip → requestid → tracing → logger → metrics → errstatus → recovery
+metadata → realip → requestid → tracing → logger → metrics → errstatus → recovery → deadline
          → requestid_validation (strict mode) → ipacl → geoacl → cache → auth
          → limiter → idempotency → fieldbehavior → fieldmask → protovalidator → health → handler
 ```
@@ -102,6 +102,7 @@ safe when the client IP source is trustworthy (`realIP` with `trustedPeers` or `
 | `WithTracingInterceptor()` | Adds a distributed tracing interceptor |
 | `WithRealIPInterceptor()` | Adds a real client IP extraction interceptor |
 | `WithRecoveryInterceptor()` | Adds a panic recovery interceptor |
+| `WithDeadlineInterceptor()` | Adds the interceptor that refuses a call without a deadline, or bounds every call to `deadline.limit` |
 | `WithRequestIDInterceptor()` | Adds a request ID propagation/generation interceptor |
 | `WithLimiterInterceptor()` | Adds a rate limiting interceptor |
 | `WithIdempotencyInterceptor()` | Adds an idempotency enforcement interceptor |

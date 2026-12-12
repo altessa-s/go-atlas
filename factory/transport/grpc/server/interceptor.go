@@ -17,6 +17,7 @@ import (
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/cache"
+	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/deadline"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/errstatus"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/fieldbehavior"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors/fieldmask"
@@ -85,6 +86,7 @@ func (b *ServerBuilder) WithInterceptors(exclude ...interceptors.Interceptor) *S
 		{metricsint.Name(), b.WithMetricsInterceptor},
 		{errstatus.Name(), b.WithErrStatusInterceptor},
 		{recovery.Name(), b.WithRecoveryInterceptor},
+		{deadline.Name(), b.WithDeadlineInterceptor},
 		{ipaclinter.Name(), b.WithIpAclInterceptor},
 		{geoaclinter.Name(), b.WithGeoAclInterceptor},
 		{limiter.Name(), b.WithLimiterInterceptor},
@@ -267,6 +269,26 @@ func (b *ServerBuilder) WithRecoveryInterceptor() *ServerBuilder {
 		recovery.WithIgnorePatterns(factoryconv.CompilePatterns(c.IgnorePatterns)...))
 
 	b.interceptors = append(b.interceptors, recovery.ServerInterceptor(configOpts...))
+	return b
+}
+
+// WithDeadlineInterceptor creates the interceptor that bounds every call in time from the builder's configuration.
+func (b *ServerBuilder) WithDeadlineInterceptor() *ServerBuilder {
+	cfg := b.interceptorsCfg()
+	if cfg == nil || cfg.Deadline == nil || !cfg.Deadline.IsEnabled() {
+		return b
+	}
+
+	c := cfg.Deadline
+	configOpts := []deadline.Option{
+		deadline.WithLogger(b.Logger()),
+		deadline.WithLimit(c.Limit),
+		deadline.WithIgnoreMethods(c.IgnoreMethods...),
+	}
+	configOpts = slices.AppendIf(configOpts, len(c.IgnorePatterns) > 0,
+		deadline.WithIgnorePatterns(factoryconv.CompilePatterns(c.IgnorePatterns)...))
+
+	b.interceptors = append(b.interceptors, deadline.ServerInterceptor(configOpts...))
 	return b
 }
 

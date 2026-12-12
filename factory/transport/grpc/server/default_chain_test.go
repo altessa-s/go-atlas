@@ -34,6 +34,7 @@ func TestFullDefaultChainOrder(t *testing.T) {
 	c.RealIp.Enabled = true
 	c.RequestId.Enabled = true
 	c.Recovery.Enabled = true
+	c.Deadline.Enabled = true
 	c.Idempotency.Enabled = true
 	c.Auth.Enabled = true
 	c.Health.Enabled = true
@@ -57,6 +58,6 @@ func TestFullDefaultChainOrder(t *testing.T) {
 	names, err := b.dependencyOrder()
 	require.NoError(t, err)
 	require.Equal(t, []string{"metadata", "realip", "requestid", "tracing", "logger", "metrics", "errstatus",
-		"recovery", "ipacl", "geoacl", "auth", "limiter", "idempotency", "cache",
+		"recovery", "deadline", "ipacl", "geoacl", "auth", "limiter", "idempotency", "cache",
 		"fieldbehavior", "fieldmask", "protovalidator", "health"}, names)
 }

@@ -22,6 +22,8 @@ type Interceptors struct {
 	RequestId *RequestIDInterceptor `yaml:"requestID" default:"-"`
 	// Recovery contains configuration for panic recovery interceptor.
 	Recovery *RecoveryInterceptor `yaml:"recovery" default:"-"`
+	// Deadline contains configuration for the interceptor that bounds every call in time.
+	Deadline *DeadlineInterceptor `yaml:"deadline" default:"-"`
 	// Idempotency contains configuration for idempotency interceptor.
 	Idempotency *IdempotencyInterceptor `yaml:"idempotency" default:"-"`
 	// Auth contains configuration for authentication interceptor.
@@ -60,6 +62,7 @@ func (c *Interceptors) Validate() error {
 		validation.Field(&c.RealIp, validation.NilOrNotEmpty),
 		validation.Field(&c.RequestId, validation.NilOrNotEmpty),
 		validation.Field(&c.Recovery, validation.NilOrNotEmpty),
+		validation.Field(&c.Deadline, validation.NilOrNotEmpty),
 		validation.Field(&c.Idempotency, validation.NilOrNotEmpty),
 		validation.Field(&c.Auth, validation.NilOrNotEmpty),
 		validation.Field(&c.Health, validation.NilOrNotEmpty),
@@ -81,6 +84,7 @@ func DefaultInterceptors() Interceptors {
 	realIp := DefaultRealIPInterceptor()
 	requestId := DefaultRequestIDInterceptor()
 	recovery := DefaultRecoveryInterceptor()
+	deadline := DefaultDeadlineInterceptor()
 	idempotency := DefaultIdempotencyInterceptor()
 	auth := DefaultAuthInterceptor()
 	hlth := DefaultHealthInterceptor()
@@ -98,6 +102,7 @@ func DefaultInterceptors() Interceptors {
 		RealIp:      &realIp,
 		RequestId:   &requestId,
 		Recovery:    &recovery,
+		Deadline:    &deadline,
 		Idempotency: &idempotency,
 		Auth:        &auth,
 		Health:      &hlth,

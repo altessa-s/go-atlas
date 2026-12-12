@@ -135,7 +135,7 @@
 #  #
 #  # Execution order with all interceptors enabled, from incoming call to handler
 #  # metadata → realIP → requestID → tracing → logger → metrics → errStatus → recovery
-#  # → strict request ID validation → ipACL → geoACL → cache → auth → limiter → idempotency
+#  # → deadline → strict request ID validation → ipACL → geoACL → cache → auth → limiter → idempotency
 #  # → fieldBehavior → fieldMask → proto validation → health
 #  interceptors:
 #    # Error-to-gRPC-status conversion and enrichment.
@@ -153,6 +153,10 @@
 #    # Panic handling and service resilience.
 #    # See grpc_interceptors/recovery.yaml template for full configuration options.
 #    !include grpc_interceptors/recovery.yaml
+#
+#    # Deadline of every incoming call.
+#    # See grpc_interceptors/deadline.yaml template for full configuration options.
+#    !include grpc_interceptors/deadline.yaml
 #
 #    # Distributed tracing with OpenTelemetry.
 #    # See grpc_interceptors/tracing.yaml template for full configuration options.
