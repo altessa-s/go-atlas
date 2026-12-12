@@ -42,6 +42,8 @@ if err := validator(ctx, msg); err != nil {
 | `BuildValidator` | Creates a proto message validator with structured error details; accepts `WithReasonCode` |
 | `WithReasonCode` | Supplies a `ReasonCoder` (`func(ruleID, fieldName string) string`) for field violation codes |
 | `WithResolver` | Interface-based counterpart of `WithReasonCode` taking a `ReasonCodeResolver`; nil is ignored |
+| `RuleReason` | A `ReasonCoder` that writes the rule id in UPPER_SNAKE_CASE: a custom id such as `PHONE_FORMAT` as written, a standard id upper-cased with dots turned into underscores (`string.uuid` becomes `STRING_UUID`), a standard `field_mask.*` rule as `INVALID_FIELD_MASK` |
+| `WithStatusReasons` | Lifts the listed field reasons (for example `INVALID_ETAG`, `INVALID_FIELD_MASK`) to a `google.rpc.ErrorInfo` on the status, the first listed winning; errstatus fills the domain |
 | `BuildValidationFilter` | Returns filter controlling which messages are validated |
 | `BuildValidationError` | Formats violations into human-readable error strings |
 
