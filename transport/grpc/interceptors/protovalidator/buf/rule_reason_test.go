@@ -61,6 +61,7 @@ func TestBuildValidator_StatusReasons(t *testing.T) {
 	require.Equal(t, "STRING_MIN_LEN", field)
 	require.Equal(t, "STRING_MIN_LEN", info)
 
-	_, info = reasons(bufhelpers.WithReasonCode(bufhelpers.RuleReason), bufhelpers.WithStatusReasons("INVALID_ETAG"))
-	require.Empty(t, info, "a reason outside the list stays on the field")
+	field, info = reasons(bufhelpers.WithReasonCode(bufhelpers.RuleReason), bufhelpers.WithStatusReasons("INVALID_ETAG"))
+	require.Equal(t, "STRING_MIN_LEN", field)
+	require.Equal(t, "INVALID_ARGUMENT", info, "a reason outside the list stays on the field")
 }

@@ -92,20 +92,27 @@ func RuleReason(ruleID, _ string) string {
 
 // validatorConfig holds options for [BuildValidator].
 type validatorConfig struct {
-	reasonCode    ReasonCoder
-	statusReasons []string
+	reasonCode      ReasonCoder
+	statusReasons   []string
+	statusReasonSet bool
 }
 
-// WithStatusReasons lifts a field reason to the status: when a violation's
-// reason is one of reasons, the status gets a google.rpc.ErrorInfo with it,
-// the first of reasons in the given order when violations differ. A caller
-// then branches on ErrorInfo alone, for example on INVALID_ETAG. The domain is
-// left empty for the errstatus finalizer to fill. It needs a [ReasonCoder].
+// WithStatusReasons sets the google.rpc.ErrorInfo reason of a failed
+// validation: the first of reasons, in the given order, that a violation
+// carries, for example INVALID_ETAG, and INVALID_ARGUMENT when none does. A
+// caller then branches on ErrorInfo alone, and the field reasons stay on the
+// field violations instead of reaching the status. The domain is left empty
+// for the errstatus finalizer to fill. It needs a [ReasonCoder].
 func WithStatusReasons(reasons ...string) Option {
 	return func(c *validatorConfig) {
 		c.statusReasons = append(c.statusReasons, reasons...)
+		c.statusReasonSet = true
 	}
 }
+
+// invalidArgumentReason is the status reason of a failed validation whose
+// violations carry none of the status reasons.
+const invalidArgumentReason = "INVALID_ARGUMENT"
 
 // Option configures [BuildValidator].
 type Option func(*validatorConfig)
@@ -185,11 +192,11 @@ func BuildValidator(filter protovalidate.Filter, opts ...Option) func(_ context.
 		if !ok {
 			return err
 		}
-		return validationStatus(ve, cfg.reasonCode, cfg.statusReasons)
+		return validationStatus(ve, cfg.reasonCode, cfg.statusReasons, cfg.statusReasonSet)
 	}
 }
 
-func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder, statusReasons []string) error {
+func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder, statusReasons []string, withStatusReason bool) error {
 	fields := make([]*badrequestv1.FieldViolation, 0, len(ve.Violations))
 	statusReason := len(statusReasons)
 	for _, violation := range ve.Violations {
@@ -225,8 +232,12 @@ func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder,
 	st, _ = st.WithDetails(&badrequestv1.BadRequest{ //nolint:errcheck
 		FieldViolations: fields,
 	})
-	if statusReason < len(statusReasons) {
-		st, _ = st.WithDetails(&errdetails.ErrorInfo{Reason: statusReasons[statusReason]}) //nolint:errcheck
+	if withStatusReason {
+		reason := invalidArgumentReason
+		if statusReason < len(statusReasons) {
+			reason = statusReasons[statusReason]
+		}
+		st, _ = st.WithDetails(&errdetails.ErrorInfo{Reason: reason}) //nolint:errcheck
 	}
 
 	return interceptors.NewError(st, BuildValidationError(ve))
