@@ -23,12 +23,12 @@ import (
 func keyedMessage(t *testing.T) *dynamicpb.Message {
 	t.Helper()
 	field := func(name string, number int32, label descriptorpb.FieldDescriptorProto_Label) *descriptorpb.FieldDescriptorProto {
-		return &descriptorpb.FieldDescriptorProto{Name: proto.String(name), Number: proto.Int32(number), JsonName: proto.String(name),
+		return &descriptorpb.FieldDescriptorProto{Name: new(name), Number: new(number), JsonName: new(name),
 			Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(), Label: label.Enum()}
 	}
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Name: proto.String("keyed.proto"), Package: proto.String("keyed"), Syntax: proto.String("proto3"),
-		MessageType: []*descriptorpb.DescriptorProto{{Name: proto.String("Request"), Field: []*descriptorpb.FieldDescriptorProto{
+		Name: new("keyed.proto"), Package: new("keyed"), Syntax: new("proto3"),
+		MessageType: []*descriptorpb.DescriptorProto{{Name: new("Request"), Field: []*descriptorpb.FieldDescriptorProto{
 			field("request_id", 1, descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL),
 			field("tags", 2, descriptorpb.FieldDescriptorProto_LABEL_REPEATED),
 		}}},
