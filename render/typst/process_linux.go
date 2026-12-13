@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 )
 
 const (
@@ -51,6 +53,25 @@ func runHelper() {
 		return
 	}
 
+	// Exec must not allocate once the address-space limit is set: the Go runtime of
+	// this process then cannot map new memory and dies with "fatal error: out of
+	// memory" before Typst starts. Everything Exec would build is prepared first,
+	// the collector is stopped so that no background work needs new spans, and the
+	// final step is a raw execve.
+	pathPtr, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return
+	}
+	argvPtr, err := syscall.SlicePtrFromStrings(append([]string{path}, args...))
+	if err != nil {
+		return
+	}
+	envPtr, err := syscall.SlicePtrFromStrings(childEnvironment(dir, epoch))
+	if err != nil {
+		return
+	}
+	debug.SetGCPercent(-1)
+
 	// no_new_privs is per thread. Exec must use the thread that set it.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -60,8 +81,11 @@ func runHelper() {
 		(fileSize != 0 && !setLimit(syscall.RLIMIT_FSIZE, fileSize)) {
 		return
 	}
-	// #nosec G204 -- only a re-exec from the application can dispatch its configured executable and validated Typst arguments.
-	_ = syscall.Exec(path, append([]string{path}, args...), childEnvironment(dir, epoch))
+	// #nosec G103 -- the pointers come from the conversions above and stay alive until execve replaces the process.
+	_, _, _ = syscall.RawSyscall(syscall.SYS_EXECVE, uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&argvPtr[0])), uintptr(unsafe.Pointer(&envPtr[0]))) //nolint:gosec // Only a validated re-exec reaches this call.
+	runtime.KeepAlive(pathPtr)
+	runtime.KeepAlive(argvPtr)
+	runtime.KeepAlive(envPtr)
 }
 
 func helperParent() bool {
