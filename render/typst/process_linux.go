@@ -82,10 +82,17 @@ func runHelper() {
 		return
 	}
 	// #nosec G103 -- the pointers come from the conversions above and stay alive until execve replaces the process.
-	_, _, _ = syscall.RawSyscall(syscall.SYS_EXECVE, uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&argvPtr[0])), uintptr(unsafe.Pointer(&envPtr[0]))) //nolint:gosec // Only a validated re-exec reaches this call.
+	//nolint:gosec // Only a validated re-exec reaches this call.
+	_, _, errno = syscall.RawSyscall(syscall.SYS_EXECVE,
+		uintptr(unsafe.Pointer(pathPtr)), uintptr(unsafe.Pointer(&argvPtr[0])), uintptr(unsafe.Pointer(&envPtr[0])))
+	// execve returns only when it failed; the caller then exits with helperFailureExit.
 	runtime.KeepAlive(pathPtr)
 	runtime.KeepAlive(argvPtr)
 	runtime.KeepAlive(envPtr)
+
+	if errno != 0 {
+		return
+	}
 }
 
 func helperParent() bool {
