@@ -146,6 +146,7 @@ var templateCases = map[string][]templateRoot{
 	"webhook.yaml":                           {root[webhookconfig.Signature]("webhookSignature")},
 	"grpc_interceptors/auth.yaml":            {root[grpcconfig.AuthInterceptor]("auth")},
 	"grpc_interceptors/cache.yaml":           {root[grpcconfig.CacheInterceptor]("cache")},
+	"grpc_interceptors/deadline.yaml":        {root[grpcconfig.DeadlineInterceptor]("deadline")},
 	"grpc_interceptors/errstatus.yaml":       {root[grpcconfig.ErrStatusInterceptor]("errStatus")},
 	"grpc_interceptors/field_mask.yaml":      {root[grpcconfig.FieldMaskInterceptor]("fieldMask")},
 	"grpc_interceptors/geo_acl.yaml":         {root[grpcconfig.GeoACLInterceptor]("geoACL")},

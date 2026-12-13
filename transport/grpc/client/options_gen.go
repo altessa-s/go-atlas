@@ -183,6 +183,31 @@ func WithHealthStateMapper(v pool.StateMapper) Option {
 	}
 }
 
+// WithIdempotencyKeyField names the string field of a request that carries its idempotency key, usually
+// "request_id". Before the first attempt of a unary call whose request has that field empty, the client sends a
+// copy of the request with a new UUID in it, so every retry of the call carries the same key and the server
+// acts once. The caller's message is left unchanged.
+func WithIdempotencyKeyField[T interface{ string | *string }](v T) Option {
+	return func(o *options) {
+		var value string
+		switch t := any(v).(type) {
+		case string:
+			value = t
+		case *string:
+			if t == nil {
+				return
+			}
+			value = *t
+		}
+		transformedValue := strings.TrimSpace(value)
+
+		if transformedValue == "" {
+			return
+		}
+		o.idempotencyKeyField = transformedValue
+	}
+}
+
 // WithInterceptors appends client interceptors to the dependency-ordered default chain.
 func WithInterceptors(v ...interceptors.ClientInterceptor) Option {
 	return func(o *options) {
@@ -308,6 +333,31 @@ func WithScopedHealthReporter(v health.ScopedReporter) Option {
 		o.scopedHealthReporter = v
 		o.healthCoordinator = *new(health.Reporter)
 
+	}
+}
+
+// WithServiceConfig applies the gRPC service config that the owner of the server publishes (JSON, see
+// [serviceconfig.Build]): its load balancing, its per-method retry policies and its retry throttling. The client
+// adds its health check entry and round-robin balancing when the config names neither. It cannot be combined
+// with WithRetry, which builds a retry policy of its own.
+func WithServiceConfig[T interface{ string | *string }](v T) Option {
+	return func(o *options) {
+		var value string
+		switch t := any(v).(type) {
+		case string:
+			value = t
+		case *string:
+			if t == nil {
+				return
+			}
+			value = *t
+		}
+		transformedValue := strings.TrimSpace(value)
+
+		if transformedValue == "" {
+			return
+		}
+		o.serviceConfig = transformedValue
 	}
 }
 

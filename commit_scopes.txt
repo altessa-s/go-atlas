@@ -152,12 +152,14 @@ transport/grpc              # gRPC transport
 transport/grpc/client       # gRPC client
 transport/grpc/client/pool  # gRPC connection pooling
 transport/grpc/client/dnsresolver # gRPC client DNS resolver
+transport/grpc/client/serviceconfig # gRPC client service config
 transport/grpc/handlers     # gRPC handlers
 transport/grpc/handlers/scheduler # gRPC SchedulerService handler
 transport/grpc/interceptors # gRPC interceptors
 transport/grpc/interceptors/audit # Audit interceptor
 transport/grpc/interceptors/auth # Auth interceptor
 transport/grpc/interceptors/cache # Cache interceptor
+transport/grpc/interceptors/deadline # Deadline interceptor
 transport/grpc/interceptors/errstatus # Error status interceptor
 transport/grpc/server       # gRPC server
 transport/http              # HTTP transport

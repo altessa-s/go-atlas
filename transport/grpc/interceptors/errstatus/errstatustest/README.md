@@ -16,6 +16,16 @@ see: a domain error converted by the configured rules, a status the handler retu
 | `Unary(t, h, srv, method, fn) (T, error)`          | `Call` for a call returning a response; the zero value on failure                               |
 | `Invoke(t, h, srv, method, fn, req) (Resp, error)` | `Unary` for a handler method value and its request                                              |
 | `(*Harness).Convert(t, err) error`                 | The client's view of `err` from a handler or helper called directly (no service converter)      |
+| `ConverterStatuses(converters, probes...)`        | The status table of a server: static converters once, the others for each matching probe        |
+| `Reasons(t, domain, statuses...) []string`         | Distinct ErrorInfo reasons; fails on another domain or on a shared reason with another code     |
+| `ConstantValues(t, path, skip...) []string`        | Distinct values of the string constants in a Go file, the reason constants of a client library  |
+
+A client library keeps one constant per reason its server returns. A test ties the two lists:
+
+```go
+server := errstatustest.Reasons(t, ErrorDomain, errstatustest.ConverterStatuses(helpers.ErrorConverters())...)
+require.Equal(t, server, errstatustest.ConstantValues(t, "error_reason.go", "ErrorDomain"))
+```
 
 ## Usage
 

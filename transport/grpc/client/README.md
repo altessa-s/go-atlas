@@ -33,6 +33,9 @@ logging, and rich error parsing with field-level validation details.
 | `WithTracer`          | nil       | Creates client spans and propagates W3C trace context                        |
 | `WithAppName`         | --        | Application name sent in the gRPC User-Agent header                          |
 | `WithRetry`           | disabled  | Enables retry (5 attempts, 1s-10s exponential backoff); `RetryOption` values override it |
+| `WithServiceConfig`   | --        | Applies the owner's service config (JSON): per-method retry policies, throttling and load balancing; adds the health check entry and `round_robin` where it names neither. Not combinable with `WithRetry` |
+| `WithIdempotencyKeyField` | --    | Before the first attempt, sends a copy of a unary request whose named string field is empty with a new UUID in it, so every retry carries the same key |
+| `WithCallPolicy`      | --        | The owner's call policy: `WithServiceConfig`, `WithIdempotencyKeyField("request_id")` and `WithDNSResolver()` |
 | `WithoutHealthCheck`  | enabled   | Disables the client-side watch of overall server health |
 | `WithDNSResolver`     | off       | Enables and tunes the [Atlas DNS resolver](./dnsresolver) for targets without a scheme and `dns` targets |
 | `WithConnectBackoff`  | grpc-go   | Backoff between connection attempts (1s, ×1.6, jitter 0.2, 120s cap); `ConnectBackoffOption` values override it |
@@ -66,6 +69,28 @@ and, for streams, ends when gRPC reports the final status. gRPC runs interceptor
 The client uses round-robin balancing and calls `grpc.health.v1.Health/Watch` with the empty service name to watch overall server health.
 A subchannel reporting `NOT_SERVING` stops receiving calls until it reports `SERVING` again. With no serving subchannel, a fail-fast RPC
 returns `Unavailable`. Pass `WithoutHealthCheck()` to disable the watch. `WithHealthCoordinator` reports the local connection state separately.
+
+## Call policy of the server's owner
+
+gRPC lets the owner of a server describe how clients call it: "Service owners can provide a service config with expected behavior of all
+service clients" ([service config guide](https://grpc.io/docs/guides/service-config/)). The [serviceconfig](./serviceconfig) package builds
+such a config from the service descriptors: `round_robin`, a retry policy of 3 attempts with a 0.1s to 1s backoff on `UNAVAILABLE` only, and
+retry throttling of 10 tokens with a ratio of 0.1. It retries the AIP reads and the mutations whose request carries `request_id`, which the
+server deduplicates (AIP-155). `DEADLINE_EXCEEDED` is never retried, because the server may have finished the call.
+
+The owner publishes the JSON next to its client and applies it in its constructor; a client in another language loads the same file:
+
+```go
+//go:embed service_config.json
+var serviceConfig string
+
+func New(ctx context.Context, address string, opts ...client.Option) (*Client, error) {
+	return client.New(ctx, address, append([]client.Option{client.WithCallPolicy(serviceConfig)}, opts...)...)
+}
+```
+
+A unit test of the owner keeps the file in step with the contract: `serviceconfig.Check` fails on other numbers, on a whole-service name and
+on a method that is neither a read nor protected, and `serviceconfig.Build` with `serviceconfig.Marshal` renders the expected file.
 
 ## Retry options
 
@@ -159,6 +184,7 @@ A registration-only reporter receives a detachable checker that releases the cli
 |----------------------------|----------------------------------------------------------------------|
 | [pool](./pool)             | gRPC client connection pooling with automatic cleanup and monitoring |
 | [dnsresolver](./dnsresolver) | DNS resolver with periodic re-resolution and bounded retry, installed per connection |
+| [serviceconfig](./serviceconfig) | Builds and checks the owner's service config: retries of reads and protected mutations on `UNAVAILABLE` |
 
 ## Pool policy
 

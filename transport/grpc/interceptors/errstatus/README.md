@@ -167,6 +167,29 @@ With `WithFieldPathMapper(CamelPath)` a snake_case field such as `extract.Defaul
 
 With the gRPC server factory, pass code-supplied options to the interceptor that the configuration enables through `ServerBuilder.UseErrStatusOptions`.
 
+## Shared reasons
+
+`SharedReasons` maps the reasons that every service names the same way to their status code, so a caller handles each condition once for
+all services. AIP-193: "Services must use the same (reason, domain) pair for the same error".
+
+| Reason | Code | Condition |
+|--------|------|-----------|
+| `VERSION_CONFLICT` | `ABORTED` | stale etag |
+| `INVALID_ETAG` | `INVALID_ARGUMENT` | malformed etag |
+| `INVALID_FIELD_MASK` | `INVALID_ARGUMENT` | update mask path not allowed |
+| `IMMUTABLE_FIELD` | `INVALID_ARGUMENT` | immutable field named in the mask |
+| `INVALID_PAGE_TOKEN` | `INVALID_ARGUMENT` | bad or expired page token |
+| `INVALID_FILTER`, `INVALID_ORDER_BY` | `INVALID_ARGUMENT` | bad filter, bad order |
+| `LISTING_TOO_BROAD` | `INVALID_ARGUMENT` | listing refused by a static rule before it runs |
+| `IDEMPOTENCY_KEY_MISMATCH` | `INVALID_ARGUMENT` | idempotency key reused with another payload |
+| `REFERENCE_NOT_FOUND`, `REFERENCE_DELETED` | `FAILED_PRECONDITION` | a referenced record of another service is missing or deleted |
+| `OWNER_MISMATCH`, `PERMISSION_DENIED` | `PERMISSION_DENIED` | acting user is not the owner; resource outside the caller's scope |
+| `DEPENDENCY_UNAVAILABLE` | `UNAVAILABLE` | the database, the broker or a neighbor is unreachable or timed out |
+| `TRANSACTION_CONFLICT` | `ABORTED` | a database transaction lost a conflict |
+| `RATE_LIMITED` | `RESOURCE_EXHAUSTED` | too many calls from one caller |
+
+`errstatustest.Reasons` fails a test when a shared reason comes with another code.
+
 ## Client options
 
 | Option                     | Default | Description                                                 |

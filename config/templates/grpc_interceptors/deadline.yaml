@@ -1,0 +1,30 @@
+# Deadline configuration that keeps every incoming call bounded in time.
+# Without a limit, a call that carries no deadline is refused with
+# INVALID_ARGUMENT. With a limit, every call runs with at most that deadline.
+# The gRPC health and reflection services are always exempt.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#deadline:
+#  # <bool> Enable the deadline interceptor.
+#  # Default value: false
+#  enabled: false
+#
+#  # <duration> Longest time a call may run.
+#  # A call without a deadline, or with a later one, runs with a deadline this
+#  # long after it arrives. 0s refuses a call without a deadline and keeps
+#  # other deadlines as the client set them. Use a limit at the edge, where
+#  # applications call, and 0s behind it, where the caller owns the budget.
+#  # Default value: 0s
+#  limit: "0s"
+#
+#  # <list[string]> List of gRPC methods to skip the check for.
+#  # Default value: not set
+#  ignoreMethods:
+#    - "/api.EventService/Subscribe"
+#
+#  # <list[string]> List of regex patterns for methods to skip the check for.
+#  # Patterns see the lowercased method name.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/api\\.debug\\..*"

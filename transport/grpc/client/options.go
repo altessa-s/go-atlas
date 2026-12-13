@@ -120,9 +120,19 @@ type options struct {
 	//		),
 	//		client.WithInsecure(),
 	//	)
-	retryOptions    *retryOptions `optfn:"Retry=newRetryOptions" optgen:"enables=enableRetry"`
-	mutationTimeout time.Duration `optgen:"default=DefaultMutationTimeout"`
-	queryTimeout    time.Duration `optgen:"default=DefaultQueryTimeout"`
+	retryOptions *retryOptions `optfn:"Retry=newRetryOptions" optgen:"enables=enableRetry"`
+	// WithServiceConfig applies the gRPC service config that the owner of the server publishes (JSON, see
+	// package serviceconfig): its load balancing, its per-method retry policies and its retry throttling. The client
+	// adds its health check entry and round-robin balancing when the config names neither. It cannot be combined
+	// with WithRetry, which builds a retry policy of its own.
+	serviceConfig string
+	// WithIdempotencyKeyField names the string field of a request that carries its idempotency key, usually
+	// "request_id". Before the first attempt of a unary call whose request has that field empty, the client sends a
+	// copy of the request with a new UUID in it, so every retry of the call carries the same key and the server
+	// acts once. The caller's message is left unchanged.
+	idempotencyKeyField string
+	mutationTimeout     time.Duration `optgen:"default=DefaultMutationTimeout"`
+	queryTimeout        time.Duration `optgen:"default=DefaultQueryTimeout"`
 	// WithTimeoutCeiling makes [Client.ApplyQueryTimeout] and [Client.ApplyMutationTimeout]
 	// also shorten caller deadlines that exceed the configured timeout. By default, these
 	// helpers apply the timeout only when the caller has no deadline.
@@ -207,6 +217,33 @@ func WithInsecure() Option {
 	return func(o *options) {
 		o.tlsConfig = nil
 		o.insecure = true
+	}
+}
+
+// DefaultIdempotencyKeyField is the request field that [WithCallPolicy]
+// fills: the idempotency key of AIP-155.
+const DefaultIdempotencyKeyField = "request_id"
+
+// WithCallPolicy applies the call policy that the owner of a server publishes
+// with its client: the owner's service config ([WithServiceConfig]), a new
+// idempotency key in an empty request_id field ([WithIdempotencyKeyField]),
+// and the Atlas DNS resolver with its defaults ([WithDNSResolver]), which
+// resolves the address again every 30 seconds so the client reaches pods
+// added behind a headless service. A later WithDNSResolver tunes the resolver.
+//
+// Example:
+//
+//	//go:embed service_config.json
+//	var serviceConfig string
+//
+//	c, err := client.New(ctx, "inventory.shop.svc.cluster.local:9090",
+//		client.WithCallPolicy(serviceConfig),
+//	)
+func WithCallPolicy(serviceConfig string) Option {
+	return func(o *options) {
+		WithServiceConfig(serviceConfig)(o)
+		WithIdempotencyKeyField(DefaultIdempotencyKeyField)(o)
+		WithDNSResolver()(o)
 	}
 }
 

@@ -34,7 +34,8 @@ func TestBuildServiceConfig_HealthCheck(t *testing.T) {
 			t.Parallel()
 
 			c := &Client{options: *newOptions(tc.opts...)}
-			raw := c.buildServiceConfig()
+			raw, err := c.buildServiceConfig()
+			require.NoError(t, err)
 
 			var cfg map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal([]byte(raw), &cfg), "service config must be valid JSON: %s", raw)
@@ -109,7 +110,8 @@ func TestBuildServiceConfig_RetryPolicy(t *testing.T) {
 			t.Parallel()
 
 			c := &Client{options: *newOptions(tc.opt)}
-			raw := c.buildServiceConfig()
+			raw, err := c.buildServiceConfig()
+			require.NoError(t, err)
 
 			var cfg struct {
 				MethodConfig []methodConfig `json:"methodConfig"`

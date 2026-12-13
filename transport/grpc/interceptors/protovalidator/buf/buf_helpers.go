@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/altessa-s/go-atlas/internal/transport/updatevalidation"
 	"github.com/altessa-s/go-atlas/transport/grpc/interceptors"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -68,10 +70,49 @@ func BuildValidationError(ve *protovalidate.ValidationError) error {
 // (see [WithReasonCode]).
 type ReasonCoder func(ruleID, fieldName string) string
 
+// fieldMaskRulePrefix starts the ids of the standard rules of a
+// google.protobuf.FieldMask field.
+const fieldMaskRulePrefix = "field_mask."
+
+// invalidFieldMaskReason is the reason of a violated field mask rule.
+const invalidFieldMaskReason = "INVALID_FIELD_MASK"
+
+// RuleReason is a [ReasonCoder] that names a violation by its rule id in
+// UPPER_SNAKE_CASE. A custom rule id written that way, such as PHONE_FORMAT,
+// stays as written. A standard rule id is upper-cased with dots turned into
+// underscores (string.uuid becomes STRING_UUID), and a standard rule of a
+// google.protobuf.FieldMask field (field_mask.in, field_mask.const) reads
+// INVALID_FIELD_MASK.
+func RuleReason(ruleID, _ string) string {
+	if strings.HasPrefix(ruleID, fieldMaskRulePrefix) {
+		return invalidFieldMaskReason
+	}
+	return strings.ToUpper(strings.ReplaceAll(ruleID, ".", "_"))
+}
+
 // validatorConfig holds options for [BuildValidator].
 type validatorConfig struct {
-	reasonCode ReasonCoder
+	reasonCode      ReasonCoder
+	statusReasons   []string
+	statusReasonSet bool
 }
+
+// WithStatusReasons sets the google.rpc.ErrorInfo reason of a failed
+// validation: the first of reasons, in the given order, that a violation
+// carries, for example INVALID_ETAG, and INVALID_ARGUMENT when none does. A
+// caller then branches on ErrorInfo alone, and the field reasons stay on the
+// field violations instead of reaching the status. The domain is left empty
+// for the errstatus finalizer to fill. It needs a [ReasonCoder].
+func WithStatusReasons(reasons ...string) Option {
+	return func(c *validatorConfig) {
+		c.statusReasons = append(c.statusReasons, reasons...)
+		c.statusReasonSet = true
+	}
+}
+
+// invalidArgumentReason is the status reason of a failed validation whose
+// violations carry none of the status reasons.
+const invalidArgumentReason = "INVALID_ARGUMENT"
 
 // Option configures [BuildValidator].
 type Option func(*validatorConfig)
@@ -151,12 +192,13 @@ func BuildValidator(filter protovalidate.Filter, opts ...Option) func(_ context.
 		if !ok {
 			return err
 		}
-		return validationStatus(ve, cfg.reasonCode)
+		return validationStatus(ve, cfg.reasonCode, cfg.statusReasons, cfg.statusReasonSet)
 	}
 }
 
-func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder) error {
+func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder, statusReasons []string, withStatusReason bool) error {
 	fields := make([]*badrequestv1.FieldViolation, 0, len(ve.Violations))
+	statusReason := len(statusReasons)
 	for _, violation := range ve.Violations {
 		field := &badrequestv1.FieldViolation{
 			Message:   violation.Proto.Message,
@@ -170,6 +212,9 @@ func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder)
 			}
 			if code := reasonCode(violation.Proto.GetRuleId(), name); code != "" {
 				field.Code = new(code)
+				if i := slices.Index(statusReasons, code); i >= 0 && i < statusReason {
+					statusReason = i
+				}
 			}
 		}
 
@@ -187,6 +232,13 @@ func validationStatus(ve *protovalidate.ValidationError, reasonCode ReasonCoder)
 	st, _ = st.WithDetails(&badrequestv1.BadRequest{ //nolint:errcheck
 		FieldViolations: fields,
 	})
+	if withStatusReason {
+		reason := invalidArgumentReason
+		if statusReason < len(statusReasons) {
+			reason = statusReasons[statusReason]
+		}
+		st, _ = st.WithDetails(&errdetails.ErrorInfo{Reason: reason}) //nolint:errcheck
+	}
 
 	return interceptors.NewError(st, BuildValidationError(ve))
 }

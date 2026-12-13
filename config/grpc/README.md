@@ -24,6 +24,7 @@ The server defaults to `127.0.0.1:7777`. Set `listenAddress: 0.0.0.0:7777` in de
 | `InterceptorFilter`          | Defines common method filtering settings used by interceptors.           |
 | `BaseInterceptor`        | Provides common configuration structure for gRPC interceptors.           |
 | `CacheCompressionPreset`  | Defines the compression levels available for cached responses.           |
+| `DeadlineInterceptor`     | Defines the configuration for the interceptor that bounds every call in time. |
 | `CacheInterceptor`        | Configures gRPC response caching, including public methods for shared caching. |
 | `ErrStatusInterceptor`         | Defines the configuration for the error status interceptor.              |
 | `FieldMaskInterceptor`         | Defines the configuration for the update/read field mask interceptor.    |
