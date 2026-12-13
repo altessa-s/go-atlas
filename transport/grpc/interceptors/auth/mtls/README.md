@@ -13,6 +13,7 @@ package's options; this adapter adds the `grpc` transport label and maps failure
 | Symbol                    | Description                                                                                       |
 |---------------------------|--------------------------------------------------------------------------------------------------|
 | `AuthFunc(opts…)`         | `(auth.AuthFunc, error)`; `opts` are `auth/mtls` options. Errors with `coremtls.ErrNoTrustDomainPolicy` without a trust decision. Unauthenticated peer / rejected cert → `Unauthenticated`; required-audit failure → `Internal`. |
+| `CallerAuth(registry, opts…)` | `(auth.AuthFunc, auth.ClientAuth, error)`: `AuthFunc(opts…)` paired with a scope check of the `principal.Principal` the options name, matched exactly against `registry`. A method the caller is not granted → `PermissionDenied`. Use with the mtls factory's `CallerOptions`. |
 | `PeerCertificate(ctx)`    | Verified leaf client certificate from the context (verified chain, not unverified peer certs).    |
 | `PeerCredential()`        | `auth.TokenExtractor` for certificate-only authentication: the verified peer certificate stands in for the bearer token the auth interceptor asks for; a call without one → `Unauthenticated`. |
 
