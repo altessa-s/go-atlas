@@ -11,7 +11,6 @@ import (
 
 	"github.com/altessa-s/go-atlas/transport/grpc/client/serviceconfig"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -25,25 +24,25 @@ func things(t *testing.T) []protoreflect.ServiceDescriptor {
 	t.Helper()
 	str := descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
 	field := func(name string, number int32) *descriptorpb.FieldDescriptorProto {
-		return &descriptorpb.FieldDescriptorProto{Name: proto.String(name), Number: proto.Int32(number), Type: str,
-			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), JsonName: proto.String(name)}
+		return &descriptorpb.FieldDescriptorProto{Name: new(name), Number: new(number), Type: str,
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), JsonName: new(name)}
 	}
 	message := func(name string, fields ...*descriptorpb.FieldDescriptorProto) *descriptorpb.DescriptorProto {
-		return &descriptorpb.DescriptorProto{Name: proto.String(name), Field: fields}
+		return &descriptorpb.DescriptorProto{Name: new(name), Field: fields}
 	}
 	method := func(name, input string, stream bool) *descriptorpb.MethodDescriptorProto {
-		return &descriptorpb.MethodDescriptorProto{Name: proto.String(name), InputType: proto.String(".pkg.v1." + input),
-			OutputType: proto.String(".pkg.v1.Thing"), ServerStreaming: proto.Bool(stream)}
+		return &descriptorpb.MethodDescriptorProto{Name: new(name), InputType: new(".pkg.v1." + input),
+			OutputType: new(".pkg.v1.Thing"), ServerStreaming: new(stream)}
 	}
 	file, err := protodesc.NewFile(&descriptorpb.FileDescriptorProto{
-		Name: proto.String("pkg/v1/things.proto"), Package: proto.String("pkg.v1"), Syntax: proto.String("proto3"),
+		Name: new("pkg/v1/things.proto"), Package: new("pkg.v1"), Syntax: new("proto3"),
 		MessageType: []*descriptorpb.DescriptorProto{
 			message("Thing", field("name", 1)),
 			message("ByName", field("name", 1)),
 			message("Keyed", field("name", 1), field("request_id", 2)),
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{{
-			Name: proto.String("Things"),
+			Name: new("Things"),
 			Method: []*descriptorpb.MethodDescriptorProto{
 				method("GetThing", "ByName", false),
 				method("ListThings", "ByName", false),
