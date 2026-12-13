@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -50,6 +51,7 @@ type configuredNames struct {
 	renewBefore  time.Duration
 	names        []string
 	ipNames      []string
+	uriNames     []string
 	fallback     bool
 	issueOnBuild bool
 }
@@ -65,6 +67,7 @@ func newConfiguredNames(p vaultProvider, cfg *tlsconfig.ProviderVault, fallback,
 		renewBefore:   cfg.RenewBefore,
 		names:         slices.Compact(names),
 		ipNames:       slices.Clone(cfg.IPSubjectAlternativeNames),
+		uriNames:      slices.Clone(cfg.URISubjectAlternativeNames),
 		fallback:      fallback,
 		issueOnBuild:  issueOnBuild,
 	}
@@ -214,6 +217,11 @@ func (p *configuredNames) validateCertificate(name string, certificate *tls.Cert
 	for _, identity := range slices.Concat(p.names, p.ipNames) {
 		if err := leaf.VerifyHostname(identity); err != nil {
 			return fmt.Errorf("the certificate of %s from Vault role %s does not cover %q: %w", name, p.role, identity, err)
+		}
+	}
+	for _, identity := range p.uriNames {
+		if !slices.ContainsFunc(leaf.URIs, func(u *url.URL) bool { return u.String() == strings.TrimSpace(identity) }) {
+			return fmt.Errorf("the certificate of %s from Vault role %s does not carry the URI %q", name, p.role, identity)
 		}
 	}
 	return nil

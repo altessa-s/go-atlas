@@ -50,6 +50,11 @@
 #    # Default value: not set
 #    ipSubjectAlternativeNames:
 #
+#    # <list[string]> URI Subject Alternative Names, such as the SPIFFE ID of the workload.
+#    # The PKI role must allow each of them in allowed_uri_sans. Each entry is an absolute URI.
+#    # Default value: not set
+#    uriSubjectAlternativeNames:
+#
 #  # <object> Let's Encrypt ACME certificate provider configuration.
 #  # Automatically obtains and renews free SSL certificates from Let's Encrypt.
 #  letsencrypt:

@@ -63,6 +63,8 @@ func BuilderWithOptions(client *vaultApi.Client, opts ...Option) tlsfactory.Prov
 		}
 		vaultOpts = slices.AppendIf(vaultOpts, len(altNames) > 0, tlsvault.WithSubjectAlternativeNames(altNames...))
 		vaultOpts = slices.AppendIf(vaultOpts, len(v.IPSubjectAlternativeNames) > 0, tlsvault.WithIPSubjectAlternativeNames(v.IPSubjectAlternativeNames...))
+		vaultOpts = slices.AppendIf(vaultOpts, len(v.URISubjectAlternativeNames) > 0,
+			tlsvault.WithURISubjectAlternativeNames(v.URISubjectAlternativeNames...))
 		vaultOpts = slices.AppendIf(vaultOpts, env.Logger != nil, tlsvault.WithLogger(env.Logger))
 		vaultOpts = slices.AppendIfFunc(vaultOpts, env.CacheDir != "", func() []tlsvault.Option {
 			return []tlsvault.Option{tlsvault.WithCacheDir(filepath.Join(env.CacheDir, "vault"))}

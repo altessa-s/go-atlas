@@ -28,7 +28,7 @@ require (
 	github.com/altessa-s/go-slogx v0.3.0
 	github.com/altessa-s/go-tlsutils v0.3.1
 	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.6
-	github.com/altessa-s/go-tlsutils/providers/vault v0.1.6
+	github.com/altessa-s/go-tlsutils/providers/vault v0.1.7-0.20261213060255-5f86a86bc8e9
 	github.com/altessa-s/go-tlsutils/spiffe v0.1.5
 	github.com/altessa-s/ozzo-rules v1.20.0
 	github.com/altessa-s/proto-gen-go v0.3.0
