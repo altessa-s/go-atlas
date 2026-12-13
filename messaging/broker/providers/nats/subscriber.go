@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -306,7 +307,7 @@ func (ss *streamSubscriber) Subscribe(ctx context.Context, handler broker.Subscr
 		}
 		defer handlers.leave()
 
-		metaData := messageMetadata(jsMsg.Headers())
+		metaData := appendDelivery(messageMetadata(jsMsg.Headers()), jsMsg)
 
 		// Prepare message options, including the Acker and AckTimeout.
 		msgOpts := make([]msg.Option, 0, 2)
@@ -346,6 +347,19 @@ func messageMetadata(headers nats.Header) msg.Meta {
 		metaData = append(metaData, msg.MetaData{Key: k, Value: strings.Join(vals, separator)})
 	}
 	return appendDeduplicateID(metaData, headers)
+}
+
+// appendDelivery adds the stream sequence and the delivery count of a JetStream message, which a consumer records
+// with the event it applied or dead-lettered and exports to notice a message that keeps failing.
+func appendDelivery(metaData []msg.MetaData, jsMsg jetstream.Msg) []msg.MetaData {
+	meta, err := jsMsg.Metadata()
+	if err != nil || meta == nil {
+		return metaData
+	}
+	return append(metaData,
+		msg.MetaData{Key: msg.MetaKeyStreamSequence, Value: strconv.FormatUint(meta.Sequence.Stream, 10)},
+		msg.MetaData{Key: msg.MetaKeyDeliveryCount, Value: strconv.FormatUint(meta.NumDelivered, 10)},
+	)
 }
 
 // appendDeduplicateID restores the [msg.MetaKeyDeduplicateId] metadata the
