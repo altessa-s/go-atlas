@@ -6,6 +6,7 @@ package typst
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,7 +110,7 @@ func integrationPaths(t *testing.T) (binary, fonts string) {
 
 func integrationRenderer(t *testing.T, binary, fonts string, opts ...Option) *Renderer {
 	t.Helper()
-	defaults := []Option{WithBinaryPath(binary), WithFontPath(fonts), WithTempDir(t.TempDir())}
+	defaults := []Option{WithLogger(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))), WithBinaryPath(binary), WithFontPath(fonts), WithTempDir(t.TempDir())}
 	r, err := New(t.Context(), append(defaults, opts...)...)
 	if err != nil {
 		t.Fatal(err)

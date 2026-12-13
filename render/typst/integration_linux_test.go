@@ -62,6 +62,10 @@ func TestIntegrationNoNetwork(t *testing.T) {
 		reachedCert = reachedCert || missingCert.Match(trace)
 	}
 	if !reachedCert {
+		for _, path := range traces {
+			trace, _ := os.ReadFile(path)
+			t.Logf("TRACE %s (%d bytes):\n%s", filepath.Base(path), len(trace), trace[:min(len(trace), 3000)])
+		}
 		t.Fatal("dynamic import did not reach the missing TYPST_CERT file")
 	}
 }

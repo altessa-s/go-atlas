@@ -34,6 +34,9 @@ type processStderr struct {
 
 func (s *processStderr) Write(p []byte) (int, error) {
 	n := len(p)
+	if s.count < 2000 {
+		os.Stderr.Write(p[:min(len(p), 2000)])
+	}
 	s.count += int64(n)
 	for len(p) > 0 && !s.fileSize {
 		if s.matched >= 0 {
