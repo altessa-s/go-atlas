@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/altessa-s/go-atlas-core/runtime/appinfo"
 	"github.com/altessa-s/go-atlas/factory/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/metrics/adapters"
@@ -61,4 +62,25 @@ func TestCollectorBuilder_UsesLoggerForRegistrationErrors(t *testing.T) {
 	c.Gauge(opts)
 	c.Counter(opts)
 	require.Contains(t, logs.String(), "reason=descriptor_conflict")
+}
+
+func TestCollectorBuilder_ExportsBuildInfo(t *testing.T) {
+	version, commit := appinfo.Version, appinfo.Commit
+	appinfo.Version, appinfo.Commit = "v1.2.0-beta.3", "0123abc"
+	t.Cleanup(func() { appinfo.Version, appinfo.Commit = version, commit })
+
+	adapter := memory.New()
+	_, err := factory.New(&observabilityconfig.Metrics{
+		Enabled:     true,
+		Type:        observabilityconfig.MetricsTypePrometheus,
+		ServiceName: "orders",
+	}).UseAdapter(observabilityconfig.MetricsTypePrometheus, func(*observabilityconfig.MetricsAdapters) (adapters.Adapter, error) {
+		return adapter, nil
+	}).Build()
+	require.NoError(t, err)
+
+	require.InDelta(t, 1.0, adapter.GaugeValue("orders_build_info", map[string]string{
+		"version": "v1.2.0-beta.3",
+		"commit":  "0123abc",
+	}), 0)
 }
