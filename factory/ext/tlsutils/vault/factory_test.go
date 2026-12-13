@@ -185,10 +185,14 @@ func TestBuild_RejectsCachedCertificateMissingSAN(t *testing.T) {
 		name     string
 		dnsNames []string
 		ipNames  []string
+		uriNames []string
 		missing  string
+		message  string
 	}{
-		{name: "DNS", dnsNames: []string{"new.vault.test"}, missing: "new.vault.test"},
-		{name: "IP", ipNames: []string{"10.0.0.1"}, missing: "10.0.0.1"},
+		{name: "DNS", dnsNames: []string{"new.vault.test"}, missing: "new.vault.test", message: "does not cover"},
+		{name: "IP", ipNames: []string{"10.0.0.1"}, missing: "10.0.0.1", message: "does not cover"},
+		{name: "URI", uriNames: []string{"spiffe://vault.test/ns/web/sa/web"}, missing: "spiffe://vault.test/ns/web/sa/web",
+			message: "does not carry the URI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -198,6 +202,7 @@ func TestBuild_RejectsCachedCertificateMissingSAN(t *testing.T) {
 			require.NoError(t, err)
 			cfg := &tlsconfig.Provider{Vault: &tlsconfig.ProviderVault{
 				CommonName: "localhost", Role: "web", SubjectAlternativeNames: tc.dnsNames, IPSubjectAlternativeNames: tc.ipNames,
+				URISubjectAlternativeNames: tc.uriNames,
 			}}
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
@@ -207,7 +212,7 @@ func TestBuild_RejectsCachedCertificateMissingSAN(t *testing.T) {
 			if providers != nil {
 				providers.Close(t.Context(), nil)
 			}
-			require.ErrorContains(t, err, "does not cover")
+			require.ErrorContains(t, err, tc.message)
 			require.ErrorContains(t, err, tc.missing)
 			require.Nil(t, providers)
 		})

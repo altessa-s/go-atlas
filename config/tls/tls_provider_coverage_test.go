@@ -118,6 +118,7 @@ func TestProviderVault_Validate(t *testing.T) {
 	valid := tlsconfig.ProviderVault{
 		CommonName: "svc.example.com", Role: "svc",
 		SubjectAlternativeNames: []string{"alt.example.com"}, IPSubjectAlternativeNames: []string{"10.0.0.1"},
+		URISubjectAlternativeNames: []string{"spiffe://example.com/ns/default/sa/svc"},
 	}
 	require.NoError(t, valid.Validate())
 
@@ -131,6 +132,12 @@ func TestProviderVault_Validate(t *testing.T) {
 	verrs = providerFieldErrors(t, bad.Validate())
 	require.Contains(t, verrs, "SubjectAlternativeNames")
 	require.Contains(t, verrs, "IPSubjectAlternativeNames")
+
+	for _, uri := range []string{"", "svc", "/ns/default/sa/svc", "spiffe://"} {
+		bad = valid
+		bad.URISubjectAlternativeNames = []string{uri}
+		require.Contains(t, providerFieldErrors(t, bad.Validate()), "URISubjectAlternativeNames", uri)
+	}
 }
 
 func TestProvider_Validate(t *testing.T) {

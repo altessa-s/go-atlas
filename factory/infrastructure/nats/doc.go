@@ -16,7 +16,9 @@
 //
 // The builder integrates with [natsconfig.Config] and [natsconfig.Consumer] to create NATS
 // connections with NKey, token, or username/password authentication, optional
-// TLS, automatic reconnection with buffered outbound messages, and compression.
+// TLS from the tls section or [ConnectionBuilder.UseTlsConfig], a client
+// certificate from files or from a renewing provider
+// ([ConnectionBuilder.UseClientCertificate]), automatic reconnection with buffered outbound messages, and compression.
 //
 // JetStream consumer configurations are produced by
 // [ConsumerConfig], which maps [natsconfig.Consumer] fields

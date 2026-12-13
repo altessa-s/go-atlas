@@ -78,7 +78,8 @@
 #  subscriberDrainTimeout: "30s"
 #
 #  # <object> TLS configuration options for NATS communication.
-#  # Enables encrypted communication with NATS server.
+#  # Enables encrypted communication with NATS server. A client certificate from these files, or from the
+#  # provider the application passes to the builder, lets a server with verify_and_map name the client by it.
 #  !include tls-client.yaml
 #
 #  # <map[string]object> JetStream consumer configurations.

@@ -24,6 +24,8 @@ import (
 	coreslices "github.com/altessa-s/go-atlas-core/collections/slices"
 	natsconfig "github.com/altessa-s/go-atlas/config/nats"
 	corefactory "github.com/altessa-s/go-atlas/factory/core"
+	tlsfactory "github.com/altessa-s/go-atlas/factory/ext/tlsutils"
+	tlsproviders "github.com/altessa-s/go-tlsutils/providers"
 )
 
 const (
@@ -99,6 +101,7 @@ type ConnectionBuilder struct {
 
 	// Dependencies
 	tlsConfig         *tls.Config
+	clientCertificate tlsproviders.ClientCertificate
 	healthCoordinator health.Registrar
 	healthServiceName string
 }
@@ -209,7 +212,8 @@ func (c *ManagedConn) ClosedHandler() nats.ConnHandler {
 // Authentication is selected automatically based on which credential fields
 // are set in [natsconfig.Config]: NKey seed, token, or username/password.
 // When [natsconfig.Config.ConnectionURI] is set, authentication fields are ignored
-// because they are embedded in the URI.
+// because they are embedded in the URI. TLS comes from [ConnectionBuilder.UseTlsConfig]
+// or the tls section; a server with verify_and_map names the client by its certificate.
 func (b *ConnectionBuilder) NATSOptions() ([]nats.Option, error) {
 	if b.cfg == nil {
 		return nil, corefactory.ErrConfigRequired
@@ -234,7 +238,11 @@ func (b *ConnectionBuilder) NATSOptions() ([]nats.Option, error) {
 		nats.ErrorHandler(natsErrorHandler(logger)),
 	}
 
-	natsOptions = coreslices.AppendIf(natsOptions, b.tlsConfig != nil, nats.Secure(b.tlsConfig))
+	tlsConfig, err := b.buildTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	natsOptions = coreslices.AppendIf(natsOptions, tlsConfig != nil, nats.Secure(tlsConfig))
 
 	if !b.cfg.UseConnectionURI() {
 		switch {
@@ -256,6 +264,29 @@ func (b *ConnectionBuilder) NATSOptions() ([]nats.Option, error) {
 	}
 
 	return natsOptions, nil
+}
+
+// buildTLSConfig returns the TLS configuration of the connection: the one set with
+// [ConnectionBuilder.UseTlsConfig], else the one the tls section describes, presenting the certificate of
+// [ConnectionBuilder.UseClientCertificate] when the section names no certificate file. Without either the
+// connection follows the server, which upgrades it to TLS with the system roots when it requires TLS.
+func (b *ConnectionBuilder) buildTLSConfig() (*tls.Config, error) {
+	if b.tlsConfig != nil {
+		return b.tlsConfig, nil
+	}
+	if b.cfg.TLS == nil {
+		return nil, nil //nolint:nilnil // no TLS configured
+	}
+
+	cfg, err := tlsfactory.CreateClientConfig(b.cfg.TLS, b.Logger())
+	if err != nil {
+		return nil, b.WrapError(err, "failed to build the NATS TLS configuration")
+	}
+	if len(cfg.Certificates) == 0 && !nilcheck.IsNil(b.clientCertificate) {
+		cfg.GetClientCertificate = b.clientCertificate.GetClientCertificate
+	}
+
+	return cfg, nil
 }
 
 // ConsumerConfig converts [natsconfig.Consumer] to [jetstream.ConsumerConfig].

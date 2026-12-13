@@ -28,9 +28,9 @@ require (
 	github.com/altessa-s/go-mongox v0.1.3
 	github.com/altessa-s/go-nomos v0.2.6
 	github.com/altessa-s/go-slogx v0.3.0
-	github.com/altessa-s/go-tlsutils v0.3.1
+	github.com/altessa-s/go-tlsutils v0.3.2
 	github.com/altessa-s/go-tlsutils/providers/s3 v0.1.6
-	github.com/altessa-s/go-tlsutils/providers/vault v0.1.6
+	github.com/altessa-s/go-tlsutils/providers/vault v0.2.0
 	github.com/altessa-s/go-tlsutils/spiffe v0.1.5
 	github.com/altessa-s/ozzo-rules v1.20.0
 	github.com/altessa-s/proto-gen-go v0.3.0
@@ -70,7 +70,7 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0
 	go.opentelemetry.io/proto/otlp v1.11.1
-	golang.org/x/crypto v0.60.0
+	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2
@@ -205,8 +205,8 @@ require (
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/api v0.317.0 // indirect
