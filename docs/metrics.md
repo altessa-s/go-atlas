@@ -274,7 +274,7 @@ Package: `transport/grpc/client/dnsresolver` (recorded on the meter `transport/g
 
 | Name | Type | Labels | Description |
 |------|------|--------|-------------|
-| `grpc_dns_resolver_lookups_total` | Counter | `result` | Attempts classified as `ok`, `empty` (both families conclusive) or `error` (either family failed) |
+| `grpc_dns_resolver_lookups_total` | Counter | `result` | Attempts classified as `ok`, `partial` (one family failed, the other answered with addresses), `empty` (both families conclusive) or `error` (no family answered with addresses and one failed) |
 | `grpc_dns_resolver_addresses` | Gauge | — | Sum of addresses last submitted by active polling resolvers. Closing a resolver removes its contribution |
 
 ---

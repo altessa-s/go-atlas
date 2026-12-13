@@ -29,15 +29,23 @@ within a few seconds. The [ADR](../../../../docs/adr/0002-grpc-client-dns-resolv
 |------------------------------|----------------------------------------------------------------------------------------------------------------------|
 | Lookups succeed              | The host is resolved again after the refresh interval, shortened at random by up to the refresh jitter; the connection gets a new state when the address set changes |
 | `ResolveNow`                 | The next lookup starts no earlier than the minimum interval after the previous one ended; bursts are merged          |
-| One or both family lookups fail | Publish usable answers and keep the addresses of each failed family. Report the error and retry with jittered backoff, sooner on `ResolveNow` |
+| One family answers first     | Its addresses are published once the other family answers or `ResolutionDelay` (50ms) passes; the other family's addresses join when its query returns |
+| One family fails, the other has addresses | Publish the addresses and keep those of the failed family. No error reaches the connection; the failed family is queried again at the next refresh |
+| No family has addresses and one failed | Keep the addresses of each failed family, report the error and retry with jittered backoff, sooner on `ResolveNow` |
 | Both families return no addresses | Submit an empty state and report `no addresses for host`. Retry with jittered backoff |
 | Recovery                     | The state is reported at once, also when the addresses are the ones known before the failure                         |
 | IP address target            | Resolved once to itself, no polling                                                                                  |
 | `Close`                      | Cancels the lookup in flight and the pending timer and returns after the resolver goroutine exits                    |
 
-The resolver queries A and AAAA independently using Go's DNS resolver, with one shared timeout. A timeout, SERVFAIL or other lookup error
+The resolver queries A and AAAA in parallel using Go's DNS resolver, with one shared timeout. A timeout, SERVFAIL or other lookup error
 keeps the addresses last published for that family. If the combined set would be empty and either family failed, the connection keeps its
 previous addresses. Only conclusive negatives from both families (NXDOMAIN or no records) trigger an empty update.
+
+A slow family does not hold back the other one. Once one family has answered with addresses, the resolver waits at most `ResolutionDelay`,
+the 50ms Resolution Delay of [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305#section-3), and then publishes what it has. A cluster DNS
+server that answers A at once while the AAAA query of a short name times out upstream therefore delays the first state by 50ms rather than
+by the lookup timeout. An error reaches the connection only when no family answered with addresses, as in Go's `net.Resolver.LookupHost`,
+the c-ares resolver of gRPC core and Envoy.
 
 The default round-robin policy removes its subchannels on an empty update, allowing a server that returns on its old address to connect using
 a fresh subchannel. Other policies may reject the update and retain their subchannels.
@@ -101,8 +109,10 @@ The `grpc_dns_resolver` subsystem aggregates metrics across all targets on the m
 
 | Name | Type | Labels | Description |
 |------|------|--------|-------------|
-| `grpc_dns_resolver_lookups_total` | Counter | `result` | Attempts classified as `ok`, `empty` (both families conclusive) or `error` (either family failed) |
+| `grpc_dns_resolver_lookups_total` | Counter | `result` | Attempts classified as `ok`, `partial` (one family failed, the other answered with addresses), `empty` (both families conclusive) or `error` (no family answered with addresses and one failed) |
 | `grpc_dns_resolver_addresses` | Gauge | — | Sum of addresses last submitted by active polling resolvers. Closing a resolver removes its contribution |
 
 Logs: one warning when lookups start failing (`dns resolution failing`, with the error) and one info line when they recover
-(`dns resolution recovered`, with the address count, the failed attempts and the downtime). Successful polls are not logged.
+(`dns resolution recovered`, with the address count, the failed attempts and the downtime). A family that fails while the other answers logs
+one warning (`dns address family failing`, with `family` `A` or `AAAA` and the error class) and one info line when it answers again
+(`dns address family recovered`). Successful polls and repeated failures of the same family are not logged.

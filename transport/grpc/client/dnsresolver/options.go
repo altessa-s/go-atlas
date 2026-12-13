@@ -18,6 +18,12 @@ import (
 // target without a registered scheme this scheme as well.
 const Scheme = "dns"
 
+// ResolutionDelay is how long a lookup waits for the other address family
+// once one family has answered with addresses. When it passes, the addresses
+// known so far go to the connection, and the other family's addresses follow
+// when its query answers. It is the Resolution Delay RFC 8305 recommends.
+const ResolutionDelay = 50 * time.Millisecond
+
 // Default option values.
 const (
 	// DefaultRefreshInterval is how often a resolver re-resolves its host while

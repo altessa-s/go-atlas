@@ -42,6 +42,7 @@ type fakeConn struct {
 
 	mu        sync.Mutex
 	states    []resolver.State
+	stateAt   []time.Time
 	errs      []error
 	updateErr error
 }
@@ -50,6 +51,7 @@ func (c *fakeConn) UpdateState(s resolver.State) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.states = append(c.states, s)
+	c.stateAt = append(c.stateAt, time.Now())
 	return c.updateErr
 }
 
@@ -81,6 +83,13 @@ func (c *fakeConn) addresses() [][]string {
 		out = append(out, addrs)
 	}
 	return out
+}
+
+// updateTimes returns the time of every reported state.
+func (c *fakeConn) updateTimes() []time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.stateAt)
 }
 
 func (c *fakeConn) errors() []error {
@@ -316,13 +325,15 @@ func TestResolverTracksAddressFamiliesIndependently(t *testing.T) {
 				defer r.Close()
 				synctest.Wait()
 				require.Equal(t, [][]string{{tc.oldEndpoint}}, cc.addresses(), "publish a usable answer at startup")
+				require.Empty(t, cc.errors())
 
 				setAnswer(tc.failing, answer{err: errTemporary})
 				setAnswer(tc.healthy, answer{err: notFound()})
-				time.Sleep(DefaultBackoffMaxDelay)
+				time.Sleep(DefaultRefreshInterval)
 				synctest.Wait()
 				require.Len(t, cc.addresses(), 1, "a negative in just one family cannot clear the connection")
-				require.ErrorIs(t, cc.errors()[len(cc.errors())-1], errTemporary)
+				require.ErrorIs(t, cc.errors()[len(cc.errors())-1], errTemporary, "no family produced addresses")
+				reported := len(cc.errors())
 
 				setAnswer(tc.healthy, answer{addrs: []string{tc.newAddr}})
 				time.Sleep(DefaultBackoffMaxDelay)
@@ -330,9 +341,10 @@ func TestResolverTracksAddressFamiliesIndependently(t *testing.T) {
 				require.Len(t, cc.addresses(), 2)
 				require.ElementsMatch(t, []string{tc.oldEndpoint, tc.newEndpoint}, cc.addresses()[1],
 					"publish new answers while retaining the addresses of the failing family")
+				require.Len(t, cc.errors(), reported, "a family with addresses keeps the other family's error from the connection")
 
 				setAnswer(tc.failing, answer{err: notFound()})
-				time.Sleep(DefaultBackoffMaxDelay)
+				time.Sleep(DefaultRefreshInterval)
 				synctest.Wait()
 				require.Equal(t, []string{tc.newEndpoint}, cc.addresses()[2])
 

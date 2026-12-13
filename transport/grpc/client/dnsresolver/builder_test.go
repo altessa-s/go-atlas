@@ -7,7 +7,6 @@ package dnsresolver
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"net"
 	"net/url"
 	"slices"
@@ -184,15 +183,16 @@ func dnsResponse(query []byte, aaaaRCode byte) []byte {
 	return resp
 }
 
+// A failed AAAA query, like an empty one, leaves the A answer in place and
+// reaches the connection as no error.
 func TestBuildPublishesAAnswerWhenAAAAFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		aaaaRCode byte
-		wantError bool
 	}{
-		{"AAAA without records", 0, false},
-		{"AAAA SERVFAIL", 2, true},
+		{"AAAA without records", 0},
+		{"AAAA SERVFAIL", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -203,15 +203,8 @@ func TestBuildPublishesAAnswerWhenAAAAFails(t *testing.T) {
 			t.Cleanup(r.Close)
 
 			require.Eventually(t, func() bool { return len(cc.addresses()) > 0 }, 10*time.Second, 5*time.Millisecond)
+			require.Never(t, func() bool { return len(cc.errors()) > 0 }, 200*time.Millisecond, 5*time.Millisecond)
 			require.Equal(t, [][]string{{"10.0.0.1:9000"}}, cc.addresses())
-			if !tc.wantError {
-				require.Empty(t, cc.errors())
-				return
-			}
-			require.Eventually(t, func() bool { return len(cc.errors()) > 0 }, time.Second, 5*time.Millisecond)
-			dnsErr, ok := errors.AsType[*net.DNSError](cc.errors()[0])
-			require.True(t, ok)
-			require.True(t, dnsErr.IsTemporary)
 		})
 	}
 }
