@@ -47,8 +47,8 @@ func TestCallerAuthEnforcesTheCallersGrants(t *testing.T) {
 		"/invoices.v1.Invoices/Create": codes.PermissionDenied,
 		"/unregistered.Service/Method": codes.PermissionDenied,
 	} {
-		cred := authgrpc.Credentials{Data: caller}
-		cred.FullyMethodName = method
+		cred := authgrpc.Credentials{Data: caller,
+			FullyMethodName: method}
 		_, err := authorize.ClientAuth(t.Context(), cred)
 		require.Equal(t, want, status.Code(err), method)
 	}
