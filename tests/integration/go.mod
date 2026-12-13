@@ -4,6 +4,8 @@ module github.com/altessa-s/go-atlas/tests/integration
 
 go 1.27.0
 
+toolchain go1.27.5
+
 replace github.com/altessa-s/go-atlas => ../..
 
 replace github.com/altessa-s/go-atlas/store/postgres/migrations => ../../store/postgres/migrations

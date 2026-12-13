@@ -2,6 +2,8 @@ module github.com/altessa-s/go-atlas/devtools
 
 go 1.27.0
 
+toolchain go1.27.5
+
 require (
 	github.com/altessa-s/go-copyright-checker v1.1.0
 	github.com/golangci/golangci-lint/v2 v2.15.0
