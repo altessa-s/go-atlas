@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/altessa-s/go-atlas-core/runtime/appinfo"
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/metrics/adapters"
 
@@ -19,9 +20,17 @@ import (
 // adapters configuration block (nil when the block is absent).
 type AdapterBuilder func(cfg *observabilityconfig.MetricsAdapters) (adapters.Adapter, error)
 
+// BuildInfoMetric is the name of the gauge every built collector exports
+// under the service prefix, `<service>_build_info`. Its value is 1 and its
+// labels are the build's version and commit, as the linker set them in
+// appinfo, so `count by (version) (<service>_build_info)` lists the builds
+// that run.
+const BuildInfoMetric = "build_info"
+
 // CollectorBuilder assembles a [metrics.Collector] from configuration
 // using a fluent API with deferred error accumulation.
 // Returns [metrics.Noop] when config is nil or metrics are disabled.
+// Every collector it builds exports [BuildInfoMetric].
 //
 // The builder knows no concrete adapter: register one per metrics type with
 // [CollectorBuilder.UseAdapter], for example the Prometheus one from
@@ -81,7 +90,22 @@ func (b *CollectorBuilder) build() (metrics.Collector, adapters.Adapter, error) 
 		metrics.WithLogger(b.Logger()),
 	}
 
-	return metrics.New(opts...), adapter, nil
+	collector := metrics.New(opts...)
+	recordBuildInfo(collector)
+
+	return collector, adapter, nil
+}
+
+// recordBuildInfo sets the build gauge of the running binary to 1.
+func recordBuildInfo(meter metrics.Meter) {
+	meter.Gauge(metrics.MetricOpts{
+		Name:       BuildInfoMetric,
+		Help:       "Build of the running binary: always 1, labeled with its version and commit.",
+		LabelNames: []string{"version", "commit"},
+	}).WithLabels(metrics.Labels{
+		"version": appinfo.Version,
+		"commit":  appinfo.Commit,
+	}).Set(1)
 }
 
 // createAdapter creates the adapter registered for the configured type.

@@ -87,6 +87,9 @@ type fakeDeadConnMsg struct {
 func (m *fakeDeadConnMsg) Subject() string      { return m.subject }
 func (m *fakeDeadConnMsg) Data() []byte         { return m.data }
 func (m *fakeDeadConnMsg) Headers() nats.Header { return nil }
+func (m *fakeDeadConnMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return nil, jetstream.ErrNotJSMessage
+}
 func (m *fakeDeadConnMsg) Ack() error {
 	m.acked = true
 	return nil

@@ -5,6 +5,7 @@
 package msg
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/altessa-s/go-atlas-core/collections/slices"
@@ -96,6 +97,35 @@ func (m *Message) CloneWithAcker(a Acker) *Message {
 // ackerIsNil checks if the acker is nil (interface or underlying value).
 func (m *Message) ackerIsNil() bool {
 	return nilcheck.IsNil(m.acker)
+}
+
+// StreamSequence returns the position of a received message in its stream, from [MetaKeyStreamSequence]. It
+// reports false when the provider set none.
+//
+// Example:
+//
+//	seq, ok := m.StreamSequence()
+func (m *Message) StreamSequence() (uint64, bool) {
+	return m.uintMeta(MetaKeyStreamSequence)
+}
+
+// DeliveryCount returns how many times the broker has delivered a received message, from [MetaKeyDeliveryCount].
+// It reports false when the provider set none.
+//
+// Example:
+//
+//	count, ok := m.DeliveryCount()
+func (m *Message) DeliveryCount() (uint64, bool) {
+	return m.uintMeta(MetaKeyDeliveryCount)
+}
+
+func (m *Message) uintMeta(key string) (uint64, bool) {
+	raw, ok := m.Metadata.Value(key)
+	if !ok {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(raw, 10, 64)
+	return v, err == nil
 }
 
 // Ack sends a positive acknowledgment indicating successful processing.

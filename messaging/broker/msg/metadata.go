@@ -23,6 +23,14 @@ const (
 
 	// MetaKeyMessageCreatedTime is the metadata key for message creation timestamp.
 	MetaKeyMessageCreatedTime = "message_created_time"
+
+	// MetaKeyStreamSequence is the position of a received message in its stream, set by providers that store
+	// messages in a log, such as JetStream. A consumer records it next to the event it applied or dead-lettered.
+	MetaKeyStreamSequence = "stream_sequence"
+
+	// MetaKeyDeliveryCount is how many times the broker has delivered a received message, 1 on the first delivery,
+	// set by providers that redeliver. A consumer exports it to notice a message that keeps failing.
+	MetaKeyDeliveryCount = "delivery_count"
 )
 
 // MessageCreatedTimeFormat is the time format (RFC3339) used for MetaKeyMessageCreatedTime.

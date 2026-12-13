@@ -19,6 +19,10 @@ collector, handler, err := factory.New(cfg.Metrics).
 The builder knows no concrete adapter: register one per metrics type with `UseAdapter`. A configured type without a registered builder fails at
 `Build()` with an error naming the module to add.
 
+Every collector the builder returns exports the gauge `<serviceName>_build_info` with the value 1 and the labels `version` and
+`commit`, read from `appinfo.Version` and `appinfo.Commit` that the linker sets. One series exists per running build, so
+`count by (version) (<serviceName>_build_info)` lists the builds in service.
+
 Mount the returned handler at `/metrics`. It serves the registry used by the collector, including when `customRegistry` is enabled.
 
 ## Supported Adapter Types

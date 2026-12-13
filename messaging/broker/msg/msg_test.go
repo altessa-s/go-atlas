@@ -40,3 +40,25 @@ func TestNewMessageWithMeta_DataIsCopied(t *testing.T) {
 	in[0] = 'H'
 	require.Equal(t, "hello", string(m.Data))
 }
+
+func TestMessage_DeliveryMetadata(t *testing.T) {
+	t.Parallel()
+
+	m := NewMessageWithMeta("t", nil, Meta{
+		{Key: MetaKeyStreamSequence, Value: "42"},
+		{Key: MetaKeyDeliveryCount, Value: "3"},
+	})
+	seq, ok := m.StreamSequence()
+	require.True(t, ok)
+	require.Equal(t, uint64(42), seq)
+	count, ok := m.DeliveryCount()
+	require.True(t, ok)
+	require.Equal(t, uint64(3), count)
+
+	bare := NewMessage("t", nil)
+	_, ok = bare.StreamSequence()
+	require.False(t, ok)
+	bad := NewMessageWithMeta("t", nil, Meta{{Key: MetaKeyDeliveryCount, Value: "x"}})
+	_, ok = bad.DeliveryCount()
+	require.False(t, ok)
+}

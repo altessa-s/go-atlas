@@ -68,6 +68,8 @@ Each acknowledgment method returns `nil` without action when no `Acker` is set.
 | `MetaKeyDeduplicateId`      | Metadata key for deduplication ID (see [Deduplication](#deduplication))  |
 | `MetaKeyMessageId`          | Metadata key for unique message identifier                               |
 | `MetaKeyMessageCreatedTime` | Metadata key for message creation timestamp                              |
+| `MetaKeyStreamSequence`     | Position of a received message in its stream (`Message.StreamSequence`)  |
+| `MetaKeyDeliveryCount`      | Deliveries of a received message so far (`Message.DeliveryCount`)       |
 | `MessageCreatedTimeFormat`  | Time format (RFC 3339) used for the creation timestamp                   |
 
 ## Deduplication

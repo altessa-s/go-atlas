@@ -250,3 +250,59 @@ func TestSubscriber_EphemeralConsumerFiltersBySubject(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 }
+
+// TestSubscriber_DeliveryMetadataReachesTheHandler verifies that a JetStream
+// delivery carries its stream sequence and its delivery count, and that a
+// redelivery keeps the sequence and counts up.
+func TestSubscriber_DeliveryMetadataReachesTheHandler(t *testing.T) {
+	t.Parallel()
+
+	ns := natstest.StartNATSServer(t)
+	conn, js := natstest.ConnectJetStream(t, ns)
+	_, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "RECEIPTS", Subjects: []string{"receipts.>"}})
+	require.NoError(t, err)
+	provider, err := natsprovider.New(conn)
+	require.NoError(t, err)
+
+	type delivery struct {
+		seq, count uint64
+	}
+	got := make(chan delivery, 4)
+	redelivered := false
+	sub := natsprovider.SubscriberWithConsumer(&jetstream.ConsumerConfig{
+		Durable:       "delivery-test",
+		FilterSubject: "receipts.>",
+		AckPolicy:     jetstream.AckExplicitPolicy,
+	})(provider)
+	require.NoError(t, sub.Subscribe(t.Context(), funcHandler{topic: "receipts.>", handle: func(_ context.Context, m *msg.Message) {
+		seq, seqOK := m.StreamSequence()
+		count, countOK := m.DeliveryCount()
+		require.True(t, seqOK && countOK, "metadata: %v", m.Metadata)
+		if string(m.Data) == "second" && !redelivered {
+			redelivered = true // handlers of one consumer run sequentially
+			_ = m.Nak(0)
+		} else {
+			_ = m.Ack()
+		}
+		got <- delivery{seq: seq, count: count}
+	}}))
+	t.Cleanup(sub.Unsubscribe)
+
+	receive := func() delivery {
+		t.Helper()
+		select {
+		case d := <-got:
+			return d
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "message was not delivered")
+			return delivery{}
+		}
+	}
+
+	ctx := t.Context()
+	require.NoError(t, provider.Publish(ctx, *msg.NewMessage("receipts.issued", []byte("first"))))
+	require.Equal(t, delivery{seq: 1, count: 1}, receive())
+	require.NoError(t, provider.Publish(ctx, *msg.NewMessage("receipts.issued", []byte("second"))))
+	require.Equal(t, delivery{seq: 2, count: 1}, receive())
+	require.Equal(t, delivery{seq: 2, count: 2}, receive())
+}
