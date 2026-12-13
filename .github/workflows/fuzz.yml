@@ -38,7 +38,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27"
+          go-version-file: go.mod
           # This job manages its own cache: the interesting artifact is the
           # generated corpus under GOCACHE/fuzz, and two actions writing
           # overlapping paths would race to save it.
