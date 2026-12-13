@@ -28,6 +28,20 @@ fields are ignored because credentials are embedded in the URI.
 | Token             | `Token`                 | Static token authentication                            |
 | Username/Password | `Username` + `Password` | Basic credential authentication                        |
 
+## TLS and client certificates
+
+The `tls` section turns TLS on: the server is verified against `caCerts` and the system roots, and `certificate` with
+`privateKey` name a client certificate on disk. `UseClientCertificate` presents a certificate from a provider that
+renews it, such as the Vault provider of `factory/ext/tlsutils`, when the section names no certificate file. The
+certificate is taken on every handshake, so a reconnect presents the renewed one. A server with `verify_and_map`
+names the client by its certificate, and no credential field is needed. `UseTlsConfig` replaces both.
+
+```go
+conn, err := factory.New(cfg.Nats). // cfg.Nats.TLS: {caCerts: [/etc/ca/vault-ca.crt]}
+    UseClientCertificate(vaultProvider).
+    Build()
+```
+
 ## JetStream Consumer Policies
 
 | Policy type    | Supported YAML values                                         |
@@ -50,7 +64,8 @@ fields are ignored because credentials are embedded in the URI.
 |------------------------|-----------------------------------------------------------------|
 | `UseLogger`            | Sets the logger for the builder and all created components      |
 | `UseDefaultLogger`     | Shorthand for `UseLogger(slog.Default())`                       |
-| `UseTlsConfig`         | Sets the TLS configuration for secure connections               |
+| `UseTlsConfig`         | Sets the TLS configuration, replacing the `tls` section          |
+| `UseClientCertificate` | Presents a provider's renewing certificate under the `tls` section |
 | `UseHealthCoordinator` | Registers a health checker for the created connection           |
 | `UseHealthServiceName` | Name to register the checker under (default `"nats"`)           |
 

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 
 	"github.com/altessa-s/go-atlas/observability/health"
+
+	tlsproviders "github.com/altessa-s/go-tlsutils/providers"
 )
 
 // --- Dependency methods ---
@@ -24,9 +26,19 @@ func (b *ConnectionBuilder) UseDefaultLogger() *ConnectionBuilder {
 	return b.UseLogger(slog.Default())
 }
 
-// UseTlsConfig sets the TLS configuration for the NATS connection.
+// UseTlsConfig sets the TLS configuration for the NATS connection. It replaces the configuration built from the
+// tls section and the certificate set with [ConnectionBuilder.UseClientCertificate].
 func (b *ConnectionBuilder) UseTlsConfig(v *tls.Config) *ConnectionBuilder {
 	b.tlsConfig = v
+	return b
+}
+
+// UseClientCertificate presents the certificate of v, such as a Vault or file provider that renews it, to a NATS
+// server that asks for one, so the server can name the client by it (verify_and_map). It applies when the tls
+// section enables TLS and names no certificate file of its own. The certificate is taken on every handshake, so a
+// reconnect presents the renewed one.
+func (b *ConnectionBuilder) UseClientCertificate(v tlsproviders.ClientCertificate) *ConnectionBuilder {
+	b.clientCertificate = v
 	return b
 }
 
