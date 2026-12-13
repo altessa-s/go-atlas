@@ -16,6 +16,7 @@
 // In YAML, [OIDCValidation] and [OIDCPreset] expose minTokenLifetime and
 // maxTokenLifetime.
 //
-// Key types: [Config], [Denylist], [MTLS], [OIDC], [OIDCCache],
-// [OIDCExpression].
+// Key types: [Config], [Caller], [Denylist], [MTLS], [OIDC], [OIDCCache],
+// [OIDCExpression]. [ValidateCallers] checks a table of callers named by the
+// SPIFFE ID of their client certificate against the [MTLS] policy.
 package authconfig
