@@ -23,6 +23,7 @@ or `issuerKeyIDs`.
 |---------------------------------|------------------------------------------------------------------------------------------|
 | `New(cfg *authconfig.MTLS)`         | Create a `Builder`. A nil cfg is accepted; the error surfaces at `Options`.               |
 | `Builder.Options()`             | `[]coremtls.Option`: the trust decision (`WithTrustDomains` for `TrustDomains`, else the any-trust-domain opt-in), expiry validator (when `CheckExpiry`) + one validator per non-empty `AllowedSubjectCNs`, `AllowedIssuerCNs`, `IssuerKeyIDs` (hex), `AllowedDNSNames`, `RequiredEKUs` (`clientAuth`/`serverAuth`/`any`). Errors on a nil cfg, a missing trust-domain decision (`ErrNoTrustDomainPolicy`), bad hex key id, or unknown EKU. |
+| `Builder.CallerOptions(callers, registry)` | `Options()` plus an identity that names the caller from a table of `authconfig.Caller`: the certificate's single SPIFFE ID selects a `principal.Principal` (subject = name, scopes = grants). An unlisted ID fails with `ErrUnknownCaller`. A grant that no method in the scope registry requires fails with `ErrInvalidArgument`. |
 | `Builder.Authenticator(extra…)` | Standalone `*coremtls.Authenticator` from config + extra options (non-transport callers).  |
 
 ## Usage
@@ -34,6 +35,19 @@ if err != nil {
 }
 // Combine with identity/audit and hand to a transport adapter:
 authFn, err := grpcmtls.AuthFunc(append(opts, coremtls.WithAudit(rec, subjectOf))...)
+```
+
+A server whose callers are named by their certificate:
+
+```go
+if err := authconfig.ValidateCallers(cfg.MTLS, cfg.Callers); err != nil {
+    return err
+}
+opts, err := factory.New(cfg.MTLS).CallerOptions(cfg.Callers, registry)
+if err != nil {
+    return err
+}
+authFn, clientAuth, err := grpcmtls.CallerAuth(registry, opts...)
 ```
 
 Example configuration:

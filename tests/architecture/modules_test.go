@@ -47,6 +47,7 @@ var baseModules = []targetModule{
 	{root: "internal/purgeloop", deps: []string{"core"}},
 	{root: "auth/principal"},
 	{root: "auth/oidc/rules", deps: []string{"core", "cache/lru"}},
+	{root: "auth/spiffe"},
 	{root: "expr/celrun", deps: []string{"core", "cache/lru"}},
 	{root: "service/scheduler/task"},
 	{root: "service/scheduler/schedule"},
@@ -55,7 +56,7 @@ var baseModules = []targetModule{
 	{root: "security/svgsanitize"},
 
 	{root: "config", deps: []string{
-		"core", "net", "service/scheduler/schedule", "internal/sqlident", "internal/retryqueuefields", "internal/transportconfig", "auth/oidc/rules",
+		"core", "net", "service/scheduler/schedule", "internal/sqlident", "internal/retryqueuefields", "internal/transportconfig", "auth/oidc/rules", "auth/spiffe",
 	}},
 	{root: "observability", extra: []string{"internal/diagnostics"}, deps: []string{"core", "service/scheduler/task"}},
 	{root: "observability/metrics/adapters/prometheus", deps: []string{"observability"}},
@@ -93,7 +94,7 @@ var baseModules = []targetModule{
 	{root: "coord", deps: []string{"core", "observability", "cache/lru", "internal/memcleanup", "internal/sqldialect", "internal/purgeloop"}},
 	{root: "audit", deps: []string{"core", "observability", "internal/sqldialect", "internal/purgeloop"}},
 	{root: "reliability", deps: []string{"core", "observability", "auth/principal", "internal/memcleanup", "internal/sqldialect", "internal/purgeloop"}},
-	{root: "auth", deps: []string{"auth/oidc/rules", "core", "observability", "cache", "audit", "auth/principal", "net/http", "service/scheduler/schedule", "net"}},
+	{root: "auth", deps: []string{"auth/oidc/rules", "auth/spiffe", "core", "observability", "cache", "audit", "auth/principal", "net/http", "service/scheduler/schedule", "net"}},
 	{root: "security"},
 	{root: "transport/internal/authaudit", deps: []string{"audit"}},
 	{root: "transport/http", deps: []string{"transport", "net", "auth", "coord", "reliability", "transport/internal/authaudit", "internal/transportconfig"}},
