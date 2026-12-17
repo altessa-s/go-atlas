@@ -13,8 +13,8 @@ require (
 	github.com/MicahParks/jwkset v0.12.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/altessa-s/go-aip v0.3.0
-	github.com/altessa-s/go-atlas-core v0.5.0
+	github.com/altessa-s/go-aip v0.4.0
+	github.com/altessa-s/go-atlas-core v0.5.1
 	github.com/altessa-s/go-atlas-net v0.6.1
 	github.com/altessa-s/go-convert v0.1.2
 	github.com/altessa-s/go-horai v0.4.1
@@ -25,7 +25,7 @@ require (
 	github.com/altessa-s/go-kryptos/providers/gcp v0.2.1
 	github.com/altessa-s/go-kryptos/providers/lockbox v0.2.1
 	github.com/altessa-s/go-kryptos/providers/vault v0.2.1
-	github.com/altessa-s/go-mongox v0.1.3
+	github.com/altessa-s/go-mongox v0.2.0
 	github.com/altessa-s/go-nomos v0.2.6
 	github.com/altessa-s/go-slogx v0.3.0
 	github.com/altessa-s/go-tlsutils v0.3.2
@@ -93,6 +93,7 @@ require (
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/adrg/postcode v0.1.0 // indirect
 	github.com/agnivade/levenshtein v1.2.2 // indirect
+	github.com/altessa-s/go-atlas-core/types/decimal128 v0.5.1 // indirect
 	github.com/altessa-s/go-optgen v0.4.2 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect

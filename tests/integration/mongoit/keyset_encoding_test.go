@@ -15,8 +15,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/event"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/altessa-s/go-aip/backend/mongo/keyset"
+
 	"github.com/altessa-s/go-atlas/store/mongo/bsoncodec"
-	"github.com/altessa-s/go-atlas/store/mongo/keyset"
 	"github.com/altessa-s/go-atlas/tests/integration/internal/livebackend"
 
 	datamongo "github.com/altessa-s/go-atlas/store/mongo"

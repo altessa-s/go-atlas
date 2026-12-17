@@ -51,8 +51,8 @@ packages are maintained in separate repositories; [the architecture guide](docs/
 The AIP request contracts — filtering, ordering, projection, listing, page tokens, field masks and field behavior — live in
 [go-aip](https://github.com/altessa-s/go-aip). go-atlas wires them into the framework: the page-token factory
 ([`factory/ext/aip/pagination/pagetoken`](factory/ext/aip/pagination/pagetoken/)), the gRPC [`fieldmask`](transport/grpc/interceptors/fieldmask/) and
-[`fieldbehavior`](transport/grpc/interceptors/fieldbehavior/) interceptors, the HTTP response sanitizer, keyset paging in
-[`store/mongo/keyset`](store/mongo/keyset/) and the scheduler handler. Production code imports only the root go-aip module; an application adds
+[`fieldbehavior`](transport/grpc/interceptors/fieldbehavior/) interceptors, the HTTP response sanitizer and the scheduler handler. Keyset paging
+lives in go-aip `backend/mongo/keyset`. Production code imports only the root go-aip module; an application adds
 the go-aip storage backends it uses (`github.com/altessa-s/go-aip/backend/<name>`).
 
 **Breaking change for upgrades from go-aip v0.1.x.** Since go-aip v0.2.0,
@@ -68,7 +68,7 @@ spelling rules. See the [before and after example](transport/grpc/interceptors/u
 **MongoDB upgrade.** In keyset filters, replace arbitrary Go structs and custom BSON marshalers with `bson.D` or
 pre-built `bson.Raw`. For a scalar struct codec, call `bsonfilter.AdmitScalar` on the registry that encodes it.
 Older tokens issued with a different map key order return `pagetoken.ErrFilterChanged`. Restart those reads from the first page.
-The decimal codec now rejects coefficients over 4096 bits. See the [keyset migration notes](store/mongo/keyset/README.md#migrating-keyset-filters).
+The decimal codec now rejects coefficients over 4096 bits. Keyset paging moved to go-aip (`github.com/altessa-s/go-aip/backend/mongo/keyset`); the filter rules are unchanged, and `Registry` and `BSONOptions` are no longer inherited from an Atlas client, so pass them explicitly.
 
 MongoDB repository reads now issue independent queries by default. Pass `mongo.WithReadDeduplication()` to opt into
 [sharing in-flight queries](store/mongo/README.md#read-deduplication-and-tenant-isolation).

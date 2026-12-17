@@ -10,9 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/v2/bson"
-	"go.mongodb.org/mongo-driver/v2/mongo"
-
-	"github.com/altessa-s/go-atlas/store/mongo/keyset"
 )
 
 func TestBuildFilter(t *testing.T) {
@@ -174,11 +171,6 @@ func TestQueryHelpersRejectDangerousFilters(t *testing.T) {
 	require.ErrorIs(t, err, ErrFilterContainsDangerousOperator)
 
 	_, err = ListCursor[struct{}](t.Context(), nil, WithListCursorFilter(filter))
-	require.ErrorIs(t, err, ErrFilterContainsDangerousOperator)
-
-	_, err = keyset.FindPage[struct{}](t.Context(), (*mongo.Collection)(nil), nil, keyset.Query{
-		Filter: bson.D{{Key: "$where", Value: "true"}},
-	})
 	require.ErrorIs(t, err, ErrFilterContainsDangerousOperator)
 
 	var sequenceErr error

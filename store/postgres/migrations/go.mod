@@ -21,7 +21,7 @@ require (
 
 require (
 	github.com/MakeNowJust/heredoc v1.0.0 // indirect
-	github.com/altessa-s/go-atlas-core v0.5.0 // indirect
+	github.com/altessa-s/go-atlas-core v0.5.1 // indirect
 	github.com/altessa-s/go-horai v0.4.1 // indirect
 	github.com/altessa-s/go-optgen v0.4.2 // indirect
 	github.com/altessa-s/go-slogx v0.3.0 // indirect

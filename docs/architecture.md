@@ -47,10 +47,10 @@ The AIP request contracts live in [go-aip](https://github.com/altessa-s/go-aip):
 `decimal128`; its storage backends (filter, order and projection translators, schemas, evaluator profiles and list engines) are modules of their own
 under `backend/`. go-atlas keeps only the framework wiring: `factory/ext/aip/pagination/pagetoken` builds a `pagetoken.Codec` from `config/paging`; the
 gRPC `fieldmask` and `fieldbehavior` interceptors and the HTTP response sanitizer run `fieldmask/update`, `fieldmask/extract` and `fieldbehavior`;
-`transport/grpc/handlers/scheduler` parses filters with an injected `filter/parser`; `audit` and `store/mongo/keyset` sign page tokens with an
-injected codec; and `store/mongo/bsoncodec` bounds decimals with `decimal128`. Production code imports only the root go-aip module: an application
-requires the go-aip backends it uses itself. `tests/architecture` enforces this; a go-atlas test may require a backend module (the keyset test uses
-`backend/mongo`).
+`transport/grpc/handlers/scheduler` parses filters with an injected `filter/parser`; `audit` signs page tokens with an
+injected codec; and `store/mongo/bsoncodec` bounds decimals with the go-atlas-core `types/decimal128` module. Production code imports only the root go-aip module: an application
+requires the go-aip backends it uses itself. `tests/architecture` enforces this; a go-atlas test may require a backend module (the MongoDB integration
+tests use `backend/mongo` and its `keyset` package).
 
 `reliability/idempotency/principalowner` is the adapter at the authentication/data boundary: it turns the verified tenant and subject in
 `auth/principal` into a

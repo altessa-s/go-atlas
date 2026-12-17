@@ -17,7 +17,7 @@
 // Decimals are stored as exact Decimal128 values or rejected with
 // [ErrDecimalOutOfRange]. The encoder rejects coefficients larger than 4096
 // bits before folding trailing zeros. The decimal128.Fits function from
-// github.com/altessa-s/go-aip/decimal128 reports the same verdict up front,
+// github.com/altessa-s/go-atlas-core/types/decimal128 reports the same verdict up front,
 // so input validation rejects exactly what the encoder would:
 //
 //	if !decimal128.Fits(amount) {

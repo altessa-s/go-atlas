@@ -7,7 +7,7 @@ import "github.com/altessa-s/go-atlas/store/mongo/bsoncodec"
 MongoDB registry for [`optional.Optional[T]`](https://github.com/altessa-s/go-atlas-core/tree/develop/types/optional), `shopspring/decimal` and
 `civil.Date`, keeping database dependencies out of universal value types. Existing driver codecs and custom inner-type codecs continue to work.
 
-Use `decimal128.Fits` and `decimal128.Canonical` from `github.com/altessa-s/go-aip/decimal128` to validate and normalize decimals.
+Use `decimal128.Fits` and `decimal128.Canonical` from `github.com/altessa-s/go-atlas-core/types/decimal128` to validate and normalize decimals.
 
 ## API
 

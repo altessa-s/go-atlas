@@ -83,7 +83,7 @@ descendant, declare the rule on that descendant. The former `nested` algorithm m
 ## Read filters
 
 **Breaking change.** Entity readers, offset lists and cursor lists now use the same strict BSON filter contract as keyset pagination.
-Pass `bson.D`, `bson.M`, `map[string]any`, `bson.Raw`, or nil. See the [filter migration notes](keyset/README.md#migrating-keyset-filters)
+Pass `bson.D`, `bson.M`, `map[string]any`, `bson.Raw`, or nil. See the [filter migration notes](https://github.com/altessa-s/go-aip/blob/develop/backend/mongo/keyset/README.md)
 for struct replacements, ordered embedded documents and scalar codec registration.
 
 Each read prepares the filter with the Atlas client's effective registry and BSON options. For an external client the defaults are the
@@ -192,7 +192,7 @@ matters.
 ## Signed stateless cursors
 
 `WithListCursorSigner` signs stateless tokens with a go-aip
-[`pagination/pagetoken`](https://github.com/altessa-s/go-aip/tree/develop/pagination/pagetoken) codec, the mechanism `keyset.FindPage` uses:
+[`pagination/pagetoken`](https://github.com/altessa-s/go-aip/tree/develop/pagination/pagetoken) codec, the mechanism go-aip `keyset.FindPage` uses:
 HMAC-SHA256, previous keys for rotation, a token TTL (24h by default) and optional AES-256-GCM encryption. Nothing is stored server-side:
 
 ```go
@@ -239,47 +239,8 @@ non-ID key, or an ID tiebreaker in the opposite direction — would skip or repe
 
 ## Keyset pages
 
-Import `github.com/altessa-s/go-atlas/store/mongo/keyset`.
-
-`keyset.FindPage[T](ctx, coll, codec, keyset.Query{...})` reads one page with a plain `find`, positioned by a signed
-go-aip [`pagination/pagetoken`](https://github.com/altessa-s/go-aip/tree/develop/pagination/pagetoken) token instead of
-an offset. It works with any `_id` type (ObjectID, string, UUID), needs no `created_at` field and streams documents, so a page is not bound by the 16 MB
-document limit that the `ListCursor` aggregation has.
-
-| Field         | Meaning                                                                                                                    |
-|---------------|----------------------------------------------------------------------------------------------------------------------------|
-| `Filter`      | Query predicate, marshaled once: the token is bound to those bytes and the same bytes run (see below)                      |
-| `Sort`        | `bson.D` of fields with `1` / `-1` (go-aip `backend/mongo` order translator); `_id` ascending is the tie-breaker           |
-| `Projection`  | Returned fields; keep the sort fields; touching one with anything but plain inclusion/exclusion fails with `ErrProjection` |
-| `Limit`       | Page size, `DefaultPageSize` (100) when not positive, at most `MaxPageSize`                                                |
-| `After`       | Token of the page to read; empty for the first page                                                                        |
-| `Subject`     | Principal the token is bound to                                                                                            |
-| `Registry`    | Filter registry, inherited from an Atlas-created client or defaulting to `bsoncodec.NewRegistry()` for an external client |
-| `BSONOptions` | Filter encoder options, inherited from an Atlas-created client or defaulting to driver defaults for an external client     |
-
-A token replayed under another filter, sort or subject fails with the `pagetoken` errors. Every document needs a comparable scalar of one BSON type in
-each
-sort field. When issuing `Next`, a missing, null or array sort value in the last document fails with `ErrMissingKey`. A projection that drops
-or rewrites a sort field fails with `ErrProjection` before the find. A sort direction other than `1`/`-1`, or an empty or repeated field, fails
-with `ErrSort`. A nil codec reads a single page with no `Next` token, and a non-empty `After` then fails with `keyset.ErrTokensRequired`
-(it wraps `pagetoken.ErrCodecRequired`, so `pagetoken.Classify` reports a malformed token). Index the sort fields (plus `_id`) so each page is a range
-scan. Paging is keyset-based, not a snapshot.
-
-The token binds the validated BSON bytes that `find` executes. Within the filter, maps encode in sorted key order.
-Use `bson.D` or pre-built `bson.Raw` for embedded documents whose field order matters. For a custom scalar struct codec,
-call `bsonfilter.AdmitScalar` on the registry that encodes the filter. Pass `Registry` and `BSONOptions` explicitly for
-external clients with custom settings and for database or collection overrides. See the
-[upgrade notes](keyset/README.md) for existing tokens and struct filters.
-
-```go
-page, err := keyset.FindPage[Order](ctx, coll, codec, keyset.Query{
-    Filter:  bson.D{{Key: "tenant", Value: tenant}},
-    Sort:    bson.D{{Key: "total", Value: -1}},
-    Limit:   50,
-    After:   req.PageToken,
-    Subject: userID,
-})
-```
+Keyset pagination moved to go-aip: import `github.com/altessa-s/go-aip/backend/mongo/keyset` and read its README. `keyset.FindPage` no
+longer inherits `Registry` and `BSONOptions` from an Atlas client; pass the registry and options of your client explicitly.
 
 ## Errors
 
@@ -422,7 +383,6 @@ indexes with it.
 
 | Package                            | Responsibility                                |
 |------------------------------------|-----------------------------------------------|
-| [keyset](keyset/README.md)         | MongoDB keyset pagination                     |
 | [indexes](indexes/README.md)       | Index creation and reconciliation             |
 | [migrations](migrations/README.md) | Migration registry and database runner        |
 | [explain](explain/README.md)       | Aggregation explain execution and diagnostics |

@@ -8,9 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"testing"
@@ -21,10 +19,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
+	"github.com/altessa-s/go-aip/backend/mongo/keyset"
 	"github.com/altessa-s/go-aip/filter"
 	"github.com/altessa-s/go-aip/pagination/pagetoken"
-
-	"github.com/altessa-s/go-atlas/store/mongo/keyset"
 
 	cloudcivil "cloud.google.com/go/civil"
 	aipmongo "github.com/altessa-s/go-aip/backend/mongo"
@@ -261,44 +258,6 @@ func TestFindPage_DecimalFilter(t *testing.T) {
 	require.Len(t, got, 6, "the decimal bound selects ranks 4..9")
 	require.Equal(t, 3, pages)
 	require.Equal(t, 4, got[0].Rank)
-}
-
-func TestFindPage_LegacyTokens(t *testing.T) {
-	t.Parallel()
-	coll := keysetColl(t)
-	pair := bson.D{{Key: "a", Value: int32(1)}, {Key: "b", Value: int32(2)}}
-	_, err := coll.InsertMany(t.Context(), []any{
-		bson.D{{Key: "_id", Value: int32(1)}, {Key: "pair", Value: pair}},
-		bson.D{{Key: "_id", Value: int32(2)}, {Key: "pair", Value: pair}},
-	})
-	require.NoError(t, err)
-	data, err := os.ReadFile("../../../store/mongo/keyset/testdata/atlas_tokens.json")
-	require.NoError(t, err)
-	var tokens map[string]string
-	require.NoError(t, json.Unmarshal(data, &tokens))
-	codec, err := pagetoken.New(bytes.Repeat([]byte{3}, pagetoken.MinKeyLength),
-		pagetoken.WithClock(func() time.Time { return time.Unix(1700000000, 0) }))
-	require.NoError(t, err)
-
-	q := keyset.Query{Filter: bson.D{{Key: "pair", Value: pair}}, Limit: 1, Subject: "alice"}
-	first, err := keyset.FindPage[keysetDoc](t.Context(), coll, codec, q)
-	require.NoError(t, err)
-	require.Equal(t, tokens["ordered"], first.Next, "the new issuer reproduces the token the old code resolved")
-	for _, name := range []string{"ordered", "map_ab", "map_ba"} {
-		q.After = tokens[name]
-		if name != "ordered" {
-			q.Filter = bson.D{{Key: "pair", Value: bson.M{"b": int32(2), "a": int32(1)}}}
-		}
-		page, err := keyset.FindPage[keysetDoc](t.Context(), coll, codec, q)
-		if name == "map_ba" {
-			require.ErrorIs(t, err, pagetoken.ErrFilterChanged)
-			continue
-		}
-		require.NoError(t, err)
-		require.Len(t, page.Items, 1)
-		require.Equal(t, int32(2), page.Items[0].ID)
-		require.Empty(t, page.Next)
-	}
 }
 
 func TestFindPage_AtlasDates(t *testing.T) {
