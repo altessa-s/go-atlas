@@ -63,7 +63,9 @@ func (h *logHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
-	return h.with(h.root, func(next slog.Handler) slog.Handler { return next.WithAttrs(attrs) })
+	// Each handler owns the slice it receives, including on the first call.
+	saved := slices.Clone(attrs)
+	return h.with(h.root, func(next slog.Handler) slog.Handler { return next.WithAttrs(slices.Clone(saved)) })
 }
 
 func (h *logHandler) WithGroup(name string) slog.Handler {

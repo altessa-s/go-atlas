@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"testing/slogtest"
 
@@ -49,6 +51,43 @@ func TestLogHandlerKeepsTheIDsOutOfGroups(t *testing.T) {
 	require.Equal(t, sc.TraceID(), line["trace_id"])
 	require.EqualValues(t, 1, line["a"])
 	require.Equal(t, map[string]any{"b": float64(2), "h": map[string]any{"c": float64(3)}}, line["g"])
+}
+
+type mutatingHandler struct{ slog.Handler }
+
+func (h mutatingHandler) WithGroup(name string) slog.Handler {
+	return mutatingHandler{h.Handler.WithGroup(name)}
+}
+
+func (h mutatingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	next := h.Handler.WithAttrs(slices.Clone(attrs))
+	clear(attrs)
+	return mutatingHandler{next}
+}
+
+func TestLogHandlerReplaysGroupAttrsConcurrently(t *testing.T) {
+	t.Parallel()
+	provider := tracing.New(tracing.WithAdapter(adapters.NewMultiAdapter()))
+	t.Cleanup(func() { require.NoError(t, provider.Shutdown(context.WithoutCancel(t.Context()))) })
+	ctx, span := provider.Recorder("test").Start(t.Context(), "op")
+	defer span.End()
+
+	var out bytes.Buffer
+	handler := mutatingHandler{slog.NewJSONHandler(&out, nil)}
+	logger := slog.New(tracing.LogHandler(handler)).WithGroup("g").With("key", "original")
+	const records = 16
+	var wg sync.WaitGroup
+	for range records {
+		wg.Go(func() { logger.InfoContext(ctx, "m") })
+	}
+	wg.Wait()
+
+	decoder := json.NewDecoder(&out)
+	for range records {
+		var line map[string]any
+		require.NoError(t, decoder.Decode(&line))
+		require.Equal(t, map[string]any{"key": "original"}, line["g"])
+	}
 }
 
 func TestLogHandlerWithoutASpan(t *testing.T) {
