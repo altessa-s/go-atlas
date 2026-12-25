@@ -23,7 +23,7 @@ import (
 	datamongo "github.com/altessa-s/go-atlas/store/mongo"
 )
 
-func TestKeysetInheritsClientEncoding(t *testing.T) {
+func TestKeysetUsesExplicitClientEncoding(t *testing.T) {
 	t.Parallel()
 	c := client(t)
 	db := "mongoit_encoding_" + rand.Text()
@@ -53,13 +53,13 @@ func TestKeysetInheritsClientEncoding(t *testing.T) {
 	doc := bson.D{{Key: "day", Value: calendarDay{2026, time.November, 21}}, {Key: "count", Value: int64(3)}}
 	_, err = coll.InsertOne(t.Context(), doc)
 	require.NoError(t, err)
-	page, err := keyset.FindPage[bson.Raw](t.Context(), coll, nil, keyset.Query{Filter: doc})
+	page, err := keyset.FindPage[bson.Raw](t.Context(), coll, nil, keyset.Query{Filter: doc, Registry: reg, BSONOptions: opts.BSONOptions})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	require.Equal(t, "2026-11-21", filter.Lookup("day").StringValue())
 	require.Equal(t, bson.TypeInt32, filter.Lookup("count").Type)
 
-	_, err = keyset.FindPage[bson.Raw](t.Context(), coll, nil, keyset.Query{Filter: doc, BSONOptions: &options.BSONOptions{}})
+	_, err = keyset.FindPage[bson.Raw](t.Context(), coll, nil, keyset.Query{Filter: doc, Registry: reg, BSONOptions: &options.BSONOptions{}})
 	require.NoError(t, err)
 	require.Equal(t, bson.TypeInt64, filter.Lookup("count").Type)
 }

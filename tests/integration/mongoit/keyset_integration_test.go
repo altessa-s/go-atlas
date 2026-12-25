@@ -23,6 +23,8 @@ import (
 	"github.com/altessa-s/go-aip/filter"
 	"github.com/altessa-s/go-aip/pagination/pagetoken"
 
+	"github.com/altessa-s/go-atlas/store/mongo/bsoncodec"
+
 	cloudcivil "cloud.google.com/go/civil"
 	aipmongo "github.com/altessa-s/go-aip/backend/mongo"
 	filterparser "github.com/altessa-s/go-aip/filter/parser"
@@ -266,7 +268,7 @@ func TestFindPage_AtlasDates(t *testing.T) {
 	_, err := coll.InsertOne(t.Context(), bson.D{{Key: "_id", Value: 1}, {Key: "date", Value: "2025-07-24"}})
 	require.NoError(t, err)
 	for _, date := range []any{corecivil.MustNew(2025, time.July, 24), cloudcivil.Date{Year: 2025, Month: time.July, Day: 24}} {
-		q := keyset.Query{Filter: bson.D{{Key: "date", Value: date}}}
+		q := keyset.Query{Registry: bsoncodec.NewRegistry(), Filter: bson.D{{Key: "date", Value: date}}}
 		page, err := keyset.FindPage[bson.Raw](t.Context(), coll, nil, q)
 		require.NoError(t, err)
 		require.Len(t, page.Items, 1)
