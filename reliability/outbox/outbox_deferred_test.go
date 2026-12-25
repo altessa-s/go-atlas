@@ -41,6 +41,14 @@ func TestDispatch_DeferredEventKeepsItsAttemptsAndTheBatch(t *testing.T) {
 	}
 }
 
+func TestDispatch_DeferralWithNanosecondBaseDelay(t *testing.T) {
+	t.Parallel()
+	o := New(&recordingStore{}, nil, WithRetryBaseDelay(time.Nanosecond), WithRetryMaxDelay(4*time.Nanosecond))
+
+	// The waits grow through 1, 2 and 3 ns before reaching the cap.
+	require.Equal(t, 3, o.retriesWithin(time.Now().Add(-time.Second)))
+}
+
 func TestDispatch_DeferralGrows(t *testing.T) {
 	t.Parallel()
 	o := New(&recordingStore{}, nil, WithRetryBaseDelay(time.Second), WithRetryMaxDelay(time.Minute))

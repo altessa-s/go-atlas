@@ -44,6 +44,7 @@ type Outbox struct {
 	shouldRetry             func(error) bool        // Optional caller-provided retry predicate.
 	retryBackoff            coreretry.NextDelayFunc // Exponential backoff with jitter between attempts.
 	retryBaseDelay          time.Duration
+	retryMaxDelay           time.Duration
 
 	// Metrics
 	metrics *outboxMetrics
@@ -113,6 +114,7 @@ func New(store Storage, handler Handler, opts ...Option) *Outbox {
 		defaultEventTTL:         cfg.defaultEventTTL,
 		maxPayloadBytes:         cfg.maxPayloadBytes,
 		retryBaseDelay:          cfg.retryBaseDelay,
+		retryMaxDelay:           cfg.retryMaxDelay,
 		retryBackoff: coreretry.Exponential(
 			cfg.retryBaseDelay,
 			coreretry.WithExponentialMaxDelay(cfg.retryMaxDelay),
@@ -461,8 +463,15 @@ func (o *Outbox) retriesWithin(last time.Time) (retries int) {
 		return 0
 	}
 	elapsed := time.Since(last)
-	for wait := o.retryBaseDelay; wait > 0 && wait <= elapsed; wait = time.Duration(float64(wait) * DefaultRetryFactor) {
+	for wait := o.retryBaseDelay; wait > 0 && wait < o.retryMaxDelay && wait <= elapsed; {
 		retries++
+		next := float64(wait) * DefaultRetryFactor
+		// Check the cap before converting a potentially overflowing duration.
+		if next >= float64(o.retryMaxDelay) {
+			break
+		}
+		// Truncating a fractional nanosecond can leave wait unchanged.
+		wait = max(wait+time.Nanosecond, time.Duration(next))
 	}
 	return retries
 }
