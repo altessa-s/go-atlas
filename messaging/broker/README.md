@@ -77,6 +77,7 @@ sub, err := provider.Recovery.Subscribe(ctx, stream, durable, handler, factory)
 |----------------------------|--------------------------------------------------------------------------|
 | `ErrPublishConverterNotSet`| Returned by `PublishAny` when no `PublishConverter` has been configured   |
 | `ErrConnectionClosed`      | Provider-neutral mark for a publish on a permanently closed connection   |
+| `ErrDisconnected`          | Provider-neutral mark for a publish on a connection that is down and reconnecting |
 
 ## Subpackages
 

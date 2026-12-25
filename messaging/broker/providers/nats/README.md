@@ -70,7 +70,7 @@ Each factory accepts `*NATS` directly (`func(*NATS) broker.Subscriber`), enforce
 | `ErrSubjectNotAllowed` | Returned when a subject does not match any pattern in the allowlist          |
 
 `Publish` and `PublishBatch` wrap a failure on a closed connection with `broker.ErrConnectionClosed`; the synchronous path also keeps
-`nats.ErrConnectionClosed` in the chain.
+`nats.ErrConnectionClosed` in the chain. A failure while the connection is down and reconnecting is wrapped with `broker.ErrDisconnected`.
 
 ## Subpackages
 
