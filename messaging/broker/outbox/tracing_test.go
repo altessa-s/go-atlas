@@ -7,8 +7,6 @@ package outbox_test
 import (
 	"context"
 	"errors"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,27 +21,10 @@ import (
 	"github.com/altessa-s/go-atlas/observability/tracing/adapters"
 	"github.com/altessa-s/go-atlas/observability/tracing/propagation"
 	"github.com/altessa-s/go-atlas/observability/tracing/sampler"
+	"github.com/altessa-s/go-atlas/observability/tracing/tracetest"
 
 	natsprovider "github.com/altessa-s/go-atlas/messaging/broker/providers/nats"
 )
-
-type spanSink struct {
-	*adapters.MultiAdapter
-	mu    sync.Mutex
-	spans []adapters.SpanData
-}
-
-func (s *spanSink) ExportSpans(_ context.Context, spans []adapters.SpanData) (adapters.ExportResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.spans = append(s.spans, spans...)
-	return adapters.ExportResult{Accepted: len(spans)}, nil
-}
-func (s *spanSink) recorded() []adapters.SpanData {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.spans)
-}
 
 type publishFunc func(context.Context, msg.Message) error
 
@@ -84,7 +65,7 @@ func TestPublishOutboxJetStreamConsumerTrace(t *testing.T) {
 	require.NoError(t, err)
 	provider, err := natsprovider.New(conn)
 	require.NoError(t, err)
-	sink := &spanSink{MultiAdapter: adapters.NewMultiAdapter()}
+	sink := new(tracetest.Adapter)
 	tracer := tracing.New(tracing.WithAdapter(sink))
 	store := &oneShotStore{}
 	ob := outbox.New(store, provider, outbox.WithTracer(tracer), outbox.WithMessagingSystem("nats"))
@@ -112,7 +93,7 @@ func TestPublishOutboxJetStreamConsumerTrace(t *testing.T) {
 		{Key: msg.MetaKeyDeduplicateId, Value: ""},
 	}}))
 	require.NoError(t, tracer.ForceFlush(ctx))
-	require.Empty(t, sink.recorded())
+	require.Empty(t, sink.Spans())
 	require.Len(t, store.saved, 1)
 	event := store.saved[0]
 	store.fetch = store.saved
@@ -126,7 +107,7 @@ func TestPublishOutboxJetStreamConsumerTrace(t *testing.T) {
 	require.NoError(t, d.err)
 	sub.Unsubscribe()
 	require.NoError(t, tracer.Shutdown(t.Context()))
-	spans := sink.recorded()
+	spans := sink.Spans()
 	require.Len(t, spans, 2)
 	byName := map[string]adapters.SpanData{}
 	for _, span := range spans {
@@ -185,7 +166,7 @@ func TestDispatchParentAndFailure(t *testing.T) {
 		{"invalid", "bad", true, false}, {"no tracer", sampledParent, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sink := &spanSink{MultiAdapter: adapters.NewMultiAdapter()}
+			sink := new(tracetest.Adapter)
 			tracer := tracing.New(tracing.WithAdapter(sink), tracing.WithSampler(sampler.AlwaysOn()))
 			// A span already on the poller's context must never become the parent.
 			poll := propagation.NewTraceContext().Extract(t.Context(), propagation.MapCarrier{"traceparent": sampledParent})
@@ -204,7 +185,7 @@ func TestDispatchParentAndFailure(t *testing.T) {
 			require.ErrorIs(t, outbox.NewHandler(pub, opts...)(poll, event), fail)
 			sent := pub.published()[0].Metadata.Map()["traceparent"]
 			require.NoError(t, tracer.Shutdown(t.Context()))
-			spans := sink.recorded()
+			spans := sink.Spans()
 			if !tc.record {
 				require.Empty(t, spans)
 				require.Equal(t, tc.parent, sent)
@@ -247,7 +228,7 @@ func TestConsumerSamplingAndAcks(t *testing.T) {
 		{"backoff", sampledParent, sampler.AlwaysOn(), true, true, func(m *msg.Message) error { return m.NakWithBackOff(func(uint64) time.Duration { return time.Minute }) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sink := &spanSink{MultiAdapter: adapters.NewMultiAdapter()}
+			sink := new(tracetest.Adapter)
 			tracer := tracing.New(tracing.WithAdapter(sink), tracing.WithSampler(tc.sampling))
 			inherited := propagation.NewTraceContext().Extract(t.Context(), propagation.MapCarrier{"traceparent": sampledParent})
 			handler := broker.TraceHandler(handlerFunc(func(ctx context.Context, m *msg.Message) {
@@ -263,7 +244,7 @@ func TestConsumerSamplingAndAcks(t *testing.T) {
 			require.Equal(t, "events.>", handler.Topic())
 			handler.Handle(inherited, &msg.Message{Topic: "events.created", Metadata: msg.MetaFromMap(map[string]string{"traceparent": tc.parent, "tracestate": "v=state"})})
 			require.NoError(t, tracer.Shutdown(t.Context()))
-			spans := sink.recorded()
+			spans := sink.Spans()
 			if !tc.recording {
 				require.Empty(t, spans)
 				return

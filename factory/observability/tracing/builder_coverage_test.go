@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,6 +19,7 @@ import (
 	"github.com/altessa-s/go-atlas/observability/tracing"
 	"github.com/altessa-s/go-atlas/observability/tracing/adapters"
 	"github.com/altessa-s/go-atlas/observability/tracing/adapters/console"
+	"github.com/altessa-s/go-atlas/observability/tracing/tracetest"
 
 	observabilityconfig "github.com/altessa-s/go-atlas/config/observability"
 	validation "github.com/go-ozzo/ozzo-validation/v4"
@@ -207,19 +207,6 @@ func TestBuildBatchExport(t *testing.T) {
 	require.Equal(t, 1.0, meter.CounterValue("test_tracing_spans_exported_total", nil))
 }
 
-type spanCaptureAdapter struct {
-	*adapters.MultiAdapter
-	mu    sync.Mutex
-	spans []adapters.SpanData
-}
-
-func (a *spanCaptureAdapter) ExportSpans(_ context.Context, spans []adapters.SpanData) (adapters.ExportResult, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.spans = append(a.spans, spans...)
-	return adapters.ExportResult{Accepted: len(spans)}, nil
-}
-
 func TestBuildSpanLimits(t *testing.T) {
 	t.Parallel()
 
@@ -241,7 +228,7 @@ func TestBuildSpanLimits(t *testing.T) {
 	t.Run("omitted_uses_default_128", func(t *testing.T) {
 		t.Parallel()
 
-		captured := &spanCaptureAdapter{MultiAdapter: adapters.NewMultiAdapter()}
+		captured := new(tracetest.Adapter)
 		cfg := stubTracing()
 		tr, err := factory.New(cfg).UseAdapter(stubType, func(context.Context, *observabilityconfig.TracingAdapters) (adapters.Adapter, error) {
 			return captured, nil
@@ -258,8 +245,8 @@ func TestBuildSpanLimits(t *testing.T) {
 		span.End()
 		require.NoError(t, tr.Shutdown(t.Context()))
 
-		require.Len(t, captured.spans, 1)
-		got := captured.spans[0]
+		require.Len(t, captured.Spans(), 1)
+		got := captured.Spans()[0]
 		require.Len(t, got.Attributes, 128)
 		require.Equal(t, total-128, got.DroppedAttributeCount)
 		require.Len(t, got.Events, 128)
@@ -271,7 +258,7 @@ func TestBuildSpanLimits(t *testing.T) {
 	t.Run("custom_limits_wired", func(t *testing.T) {
 		t.Parallel()
 
-		captured := &spanCaptureAdapter{MultiAdapter: adapters.NewMultiAdapter()}
+		captured := new(tracetest.Adapter)
 		cfg := stubTracing()
 		cfg.SpanLimits = observabilityconfig.TracingSpanLimits{
 			MaxAttributes: new(3),
@@ -293,8 +280,8 @@ func TestBuildSpanLimits(t *testing.T) {
 		span.End()
 		require.NoError(t, tr.Shutdown(t.Context()))
 
-		require.Len(t, captured.spans, 1)
-		got := captured.spans[0]
+		require.Len(t, captured.Spans(), 1)
+		got := captured.Spans()[0]
 		require.Len(t, got.Attributes, 3)
 		require.Equal(t, 2, got.DroppedAttributeCount)
 		require.Len(t, got.Events, 2)
@@ -306,7 +293,7 @@ func TestBuildSpanLimits(t *testing.T) {
 	t.Run("explicit_zero_unlimited", func(t *testing.T) {
 		t.Parallel()
 
-		captured := &spanCaptureAdapter{MultiAdapter: adapters.NewMultiAdapter()}
+		captured := new(tracetest.Adapter)
 		cfg := stubTracing()
 		cfg.SpanLimits = observabilityconfig.TracingSpanLimits{
 			MaxAttributes: new(0),
@@ -328,8 +315,8 @@ func TestBuildSpanLimits(t *testing.T) {
 		span.End()
 		require.NoError(t, tr.Shutdown(t.Context()))
 
-		require.Len(t, captured.spans, 1)
-		got := captured.spans[0]
+		require.Len(t, captured.Spans(), 1)
+		got := captured.Spans()[0]
 		require.Len(t, got.Attributes, total)
 		require.Zero(t, got.DroppedAttributeCount)
 		require.Len(t, got.Events, total)

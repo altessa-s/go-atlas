@@ -98,3 +98,4 @@ See the [metric names](../../docs/metrics.md#tracing).
 | [factory](../../factory/observability/tracing)                       | Configuration-based `TracerProvider` creation                |
 | [propagation](./propagation)              | W3C Trace Context propagation                        |
 | [sampler](./sampler)                       | Sampling strategies: ratio, parent-based, always     |
+| [tracetest](./tracetest)                  | In-memory adapter for tests that assert on spans     |
