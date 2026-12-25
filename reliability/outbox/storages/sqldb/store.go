@@ -680,7 +680,20 @@ func (s *Store) UpdateEvents(ctx context.Context, events ...outbox.Event) error 
 	if len(events) == 0 {
 		return nil
 	}
-	ordered := slices.SortedFunc(slices.Values(events), func(a, b outbox.Event) int { return cmp.Compare(a.Id, b.Id) })
+	// The first matching write clears the token, so later writes for the
+	// same lease are no-ops. Keep the first before sorting and grouping.
+	type claim struct{ id, token string }
+	seen := make(map[claim]struct{}, len(events))
+	ordered := make([]outbox.Event, 0, len(events))
+	for _, ev := range events {
+		key := claim{ev.Id, ev.LockToken}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		ordered = append(ordered, ev)
+	}
+	slices.SortFunc(ordered, func(a, b outbox.Event) int { return cmp.Compare(a.Id, b.Id) })
 	_, err := dispatchTx(ctx, s, nil, func(tx *sql.Tx) (struct{}, error) {
 		return struct{}{}, s.updateEvents(ctx, tx, ordered)
 	})

@@ -254,6 +254,43 @@ func TestUpdateEventsFencesOnLockToken(t *testing.T) {
 	require.Equal(t, []any{"failed", int64(3), []byte(msg), nil, false, true, 1.5, "b", "t1"}, calls[2].Args)
 }
 
+func TestUpdateEventsKeepsFirstOutcomePerClaim(t *testing.T) {
+	t.Parallel()
+	released := outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "lease"}
+	sent := outbox.Event{Id: "a", Status: outbox.StatusSent, LockToken: "lease", PublishedAt: time.Now()}
+	failed := outbox.Event{Id: "a", Status: outbox.StatusFailed, LockToken: "lease", RetryAfter: time.Second}
+	for _, tc := range []struct {
+		name          string
+		first, second outbox.Event
+	}{
+		{"pending then sent", released, sent},
+		{"sent then pending", sent, released},
+		{"single then grouped", failed, sent},
+		{"grouped then single", sent, failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, _, fake := newStore(t, sqldb.DialectPostgres, ok)
+			require.NoError(t, store.UpdateEvents(t.Context(), tc.first, tc.second))
+			calls := fake.Calls()
+			require.Len(t, calls, 1)
+			require.Equal(t, string(tc.first.Status), calls[0].Args[0])
+		})
+	}
+}
+
+func TestUpdateEventsKeepsDistinctTokensForSameID(t *testing.T) {
+	t.Parallel()
+	store, _, fake := newStore(t, sqldb.DialectPostgres, ok)
+	require.NoError(t, store.UpdateEvents(t.Context(),
+		outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "old"},
+		outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "current"}))
+
+	calls := fake.Calls()
+	require.Len(t, calls, 3)
+	require.ElementsMatch(t, []any{"old", "current"}, []any{calls[1].Args[1], calls[2].Args[1]})
+}
+
 // The outcomes of a delivered batch differ only in their IDs, so the store
 // records them with one statement instead of one round trip per event.
 func TestUpdateEventsRecordsADeliveredBatchInOneStatement(t *testing.T) {
