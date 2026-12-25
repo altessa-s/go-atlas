@@ -69,7 +69,7 @@ func (n *NATS) PublishBatch(ctx context.Context, pmsgs ...msg.Message) error {
 		// A canceled context must not submit another message: the caller
 		// would retry a batch that was already stored.
 		if err := ctx.Err(); err != nil {
-			return err
+			return n.classifyPublishErr(err)
 		}
 		natsMsg, pubOpts := buildNatsMsg(pmsgs[i])
 

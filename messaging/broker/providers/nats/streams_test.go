@@ -7,6 +7,7 @@ package natsprovider_test
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,6 +76,18 @@ func TestPublish_ReconnectingMatchesBrokerSentinel(t *testing.T) {
 
 	one := []msg.Message{*msg.NewMessage("orders.created", []byte("a"))}
 	batch := append(one, *msg.NewMessage("orders.created", []byte("b")))
+	t.Run("deadline_between_sends", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+
+		js := provider.JetStream()
+		before := js.PublishAsyncPending()
+		err := provider.PublishBatch(&deadlineBetweenSends{Context: ctx}, batch...)
+		require.ErrorIs(t, err, broker.ErrDisconnected)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, before+1, js.PublishAsyncPending())
+	})
+
 	for name, messages := range map[string][]msg.Message{"publish": one, "publish_batch": batch} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
@@ -91,6 +104,20 @@ func TestPublish_ReconnectingMatchesBrokerSentinel(t *testing.T) {
 			require.NotErrorIs(t, err, broker.ErrDisconnected)
 		})
 	}
+}
+
+// deadlineBetweenSends lets the first send proceed and holds the next
+// context check until the deadline expires, before the ACK loop starts.
+type deadlineBetweenSends struct {
+	context.Context
+	checked atomic.Bool
+}
+
+func (ctx *deadlineBetweenSends) Err() error {
+	if ctx.checked.Swap(true) {
+		<-ctx.Done()
+	}
+	return ctx.Context.Err()
 }
 
 // Other publish failures are not classified as a lost connection.
