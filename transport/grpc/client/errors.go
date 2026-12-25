@@ -223,7 +223,7 @@ func ParseError(err error, converters ...DetailConverter) *Error {
 //
 //   - errdetails.RequestInfo    --> [Error.RequestID]
 //   - errdetails.ErrorInfo      --> [Error.Reason], [Error.ReasonData]
-//   - errdetails.BadRequest     --> [Error.Fields] (Field, Message)
+//   - errdetails.BadRequest     --> [Error.Fields] (Field, Message, Code)
 //   - badrequestv1.BadRequest   --> [Error.Fields] (Field, Message, Code)
 //
 // go-atlas servers (protovalidate, fieldmask, errstatus) emit
@@ -261,6 +261,7 @@ func ParseStatusError(st *status.Status, converters ...DetailConverter) *Error {
 				ce.Fields = append(ce.Fields, FieldError{
 					Field:   field.GetField(),
 					Message: field.GetDescription(),
+					Code:    field.GetReason(),
 				})
 			}
 		case *badrequestv1.BadRequest:

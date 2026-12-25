@@ -41,9 +41,9 @@ func TestParseStatusError_BadRequestDetails(t *testing.T) {
 		{
 			name: "google.rpc.BadRequest from a third-party server",
 			detail: &errdetails.BadRequest{FieldViolations: []*errdetails.BadRequest_FieldViolation{
-				{Field: "user.email", Description: "invalid"},
+				{Field: "user.email", Description: "invalid", Reason: "EMAIL_INVALID"},
 			}},
-			want: []client.FieldError{{Field: "user.email", Message: "invalid"}},
+			want: []client.FieldError{{Field: "user.email", Message: "invalid", Code: "EMAIL_INVALID"}},
 		},
 	}
 

@@ -14,7 +14,7 @@ logging, and rich error parsing with field-level validation details.
 |-------------------|------------------------------------------------------------------------------------------|
 | `Client`          | Core gRPC client: single connection or pool mode, retry, timeouts, health checking       |
 | `Error`           | Structured gRPC error with code, request ID, reason, metadata, and field validations     |
-| `FieldError`      | Single field violation from an `io.altessa.badrequest.v1.BadRequest` (go-atlas servers, with `Code`) or `google.rpc.BadRequest` detail |
+| `FieldError`      | Single field violation from an `io.altessa.badrequest.v1.BadRequest` (go-atlas servers) or `google.rpc.BadRequest` detail; `Code` holds its code or reason |
 | `RetryOption`     | Retry policy setters for `WithRetry`: max attempts, initial/max backoff, multiplier, status codes |
 | `ConnectBackoffOption` | Connection backoff setters for `WithConnectBackoff`: base delay, multiplier, jitter, max delay |
 | `ErrorConverter`  | Hook to override default `ParseStatusError` behavior in the error-status interceptor     |
