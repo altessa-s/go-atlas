@@ -56,6 +56,10 @@ jobs:
           key: fuzz-corpus-${{ matrix.shard }}-of-${{ strategy.job-total }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.shard }}-of-${{ strategy.job-total }}-
 
+      # Later package builds must not rely on network access during fuzzing.
+      - name: Download Go modules
+        run: go mod download
+
       - name: Fuzz
         # Bound fuzzing before the job deadline so the runner can upload crashers.
         timeout-minutes: ${{ github.event_name == 'schedule' && 50 || 170 }}
