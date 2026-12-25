@@ -19,11 +19,12 @@ import (
 	"github.com/altessa-s/go-atlas/observability/tracing"
 	"github.com/altessa-s/go-atlas/observability/tracing/adapters"
 	"github.com/altessa-s/go-atlas/observability/tracing/sampler"
+	"github.com/altessa-s/go-atlas/observability/tracing/tracetest"
 )
 
 func TestQueryTracerSampledParent(t *testing.T) {
 	t.Parallel()
-	adapter := new(spanCollector)
+	adapter := new(tracetest.Adapter)
 	tracer := tracing.New(tracing.WithAdapter(adapter))
 	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 	query := NewQueryTracer(tracer)
@@ -57,7 +58,7 @@ func TestQueryTracerSampledParent(t *testing.T) {
 
 func TestQueryTracerWithoutRecordingParent(t *testing.T) {
 	t.Parallel()
-	adapter := new(spanCollector)
+	adapter := new(tracetest.Adapter)
 	tracer := tracing.New(tracing.WithAdapter(adapter))
 	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 	unsampledTracer := tracing.New(tracing.WithAdapter(adapter), tracing.WithSampler(sampler.AlwaysOff()))
@@ -85,7 +86,7 @@ func TestQueryTracerWithoutRecordingParent(t *testing.T) {
 
 func TestQueryTracerError(t *testing.T) {
 	t.Parallel()
-	adapter := new(spanCollector)
+	adapter := new(tracetest.Adapter)
 	tracer := tracing.New(tracing.WithAdapter(adapter))
 	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 	query := NewQueryTracer(tracer)
@@ -140,14 +141,3 @@ func queryTestConnection(t *testing.T) *pgx.Conn {
 	defer cancel()
 	return statementErrorConnection(ctx, t, PoolingDirect).Conn()
 }
-
-type spanCollector struct {
-	adapters.MultiAdapter
-	spans []adapters.SpanData
-}
-
-func (a *spanCollector) ExportSpans(_ context.Context, spans []adapters.SpanData) (adapters.ExportResult, error) {
-	a.spans = append(a.spans, spans...)
-	return adapters.ExportResult{Accepted: len(spans)}, nil
-}
-func (a *spanCollector) Spans() []adapters.SpanData { return a.spans }
