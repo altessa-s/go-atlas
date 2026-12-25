@@ -49,9 +49,8 @@
 #  # Default value: 5s
 #  connectTimeout: "5s"
 #
-#  # <int> Maximum number of reconnection attempts.
+#  # <int> Maximum number of reconnection attempts to one server.
 #  # Set to 0 for unlimited reconnection attempts.
-#  # Set to -1 to disable reconnection.
 #  # Default value: 0 (unlimited)
 #  maxReconnect: 0
 #

@@ -93,9 +93,8 @@ type Config struct {
 	// Defaults to 10 seconds.
 	PingInterval time.Duration `yaml:"pingInterval" default:"10s"`
 
-	// MaxReconnect is the maximum number of reconnection attempts.
-	// Set to 0 for unlimited reconnection attempts (default).
-	// Set to -1 to disable reconnection.
+	// MaxReconnect is the maximum number of reconnection attempts to one
+	// server before the client drops it. 0, the default, never gives up.
 	MaxReconnect int `yaml:"maxReconnect" default:"0"`
 
 	// MaxPingsOut is the maximum number of ping messages that can be sent
