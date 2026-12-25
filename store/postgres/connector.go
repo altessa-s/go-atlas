@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
@@ -65,9 +66,7 @@ func newConnector(dsn redacted.RedactedString, o *options) (driver.Connector, er
 		applyTLS(cc, o.tlsConfig)
 	}
 	cc.ConnectTimeout = o.connectTimeout
-	if o.tracer != nil {
-		cc.Tracer = NewQueryTracer(o.tracer)
-	}
+	cc.Tracer = o.pgxTracer()
 	transactionPooling := o.pooling == PoolingTransaction
 	var settings strings.Builder
 	for _, setting := range []struct {
@@ -108,6 +107,18 @@ func newConnector(dsn redacted.RedactedString, o *options) (driver.Connector, er
 	return &connector{
 		Connector: stdlib.GetConnector(*cc), settings: settings.String(), retireOnPrepareError: transactionPooling,
 	}, nil
+}
+
+// pgxTracer returns the tracer of the connections, nil without one.
+func (o *options) pgxTracer() pgx.QueryTracer {
+	switch {
+	case o.tracer == nil:
+		return o.queryTracer
+	case o.queryTracer == nil:
+		return NewQueryTracer(o.tracer)
+	default:
+		return multitracer.New(NewQueryTracer(o.tracer), o.queryTracer)
+	}
 }
 
 // pgx can list each endpoint twice (TLS and plaintext), in either order.

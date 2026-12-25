@@ -25,6 +25,8 @@ defer db.Close()
 
 `dsn` is a `redacted.RedactedString`. The returned `*sql.DB` owns the connections and the pool metric observer. Use `Checker(db)` for health checks.
 The configuration factory opens several named pools, each with its own connection reservation and optional DSN. The primary pool is `DefaultPool`.
+`WithQueryTracer(tracer)` attaches a pgx tracer, such as a statement log, beside the spans of `WithTracer`. Unlike the spans it sees bound arguments, so keep
+it away from logs when they hold private data.
 Pass a reserved pool to a repository directly or use `WithPool(ctx, primary, reserved)` to route one operation to a pool for the same database.
 Use `Pools.CloseContext(ctx)` to bound the wait for all pools to close. Outstanding closes continue in the background after the context ends.
 

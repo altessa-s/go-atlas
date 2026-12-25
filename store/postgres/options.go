@@ -13,6 +13,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/tracing"
 )
@@ -48,6 +50,10 @@ type options struct {
 	poolName string `optgen:"default=DefaultPool" optval:"trimspaces,nonempty"`
 	// Tracer observes pgx queries on connections in the pool.
 	tracer tracing.Tracer `optgen:"notnil"`
+	// WithQueryTracer adds a pgx tracer to the connections of the pool, beside the spans of WithTracer. It may also
+	// implement the other pgx tracer interfaces. Unlike the spans, it sees the bound arguments, after the pgx query
+	// options database/sql puts in front of them.
+	queryTracer pgx.QueryTracer `optgen:"notnil"`
 	// WithPooling selects direct connections or transaction pooling.
 	pooling PoolingMode `optgen:"default=PoolingDirect"`
 	// WithMaxOpenConnections limits the number of connections in this pool.

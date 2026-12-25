@@ -135,6 +135,48 @@ func TestQueryDetails(t *testing.T) {
 	require.Equal(t, 2048, len(queryText("SELECT "+strings.Repeat("x", 2048))))
 }
 
+type statementTrace struct{ statements []pgx.TraceQueryStartData }
+
+func (s *statementTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.statements = append(s.statements, data)
+	return ctx
+}
+
+func (*statementTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The tracer of WithQueryTracer gets each statement with its arguments and
+// leaves the spans of WithTracer in place.
+func TestWithQueryTracer(t *testing.T) {
+	t.Parallel()
+	adapter := new(spanCollector)
+	tracer := tracing.New(tracing.WithAdapter(adapter))
+	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
+	conn := queryTestConnection(t)
+	ctx, parent := tracer.Recorder("test").Start(t.Context(), "parent")
+	defer parent.End()
+	require.Nil(t, newOptions().pgxTracer())
+	require.Nil(t, newOptions(WithQueryTracer((*statementTrace)(nil))).pgxTracer())
+
+	for _, tc := range []struct {
+		name  string
+		opts  []Option
+		spans int
+	}{
+		{"alone", nil, 0},
+		{"beside spans", []Option{WithTracer(tracer)}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := new(statementTrace)
+			query := newOptions(append(tc.opts, WithQueryTracer(trace))...).pgxTracer()
+			data := pgx.TraceQueryStartData{SQL: "SELECT $1", Args: []any{7}}
+			query.TraceQueryEnd(query.TraceQueryStart(ctx, conn, data), conn, pgx.TraceQueryEndData{})
+			require.Equal(t, []pgx.TraceQueryStartData{data}, trace.statements)
+			require.NoError(t, tracer.ForceFlush(t.Context()))
+			require.Len(t, adapter.Spans(), tc.spans)
+		})
+	}
+}
+
 func queryTestConnection(t *testing.T) *pgx.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
