@@ -41,6 +41,7 @@ The default prefix key `slogx.ModuleKey` from `github.com/altessa-s/go-slogx` eq
 |--------|-------------|
 | `WithPrefixKey(key)` | Sets the attribute key used for module prefix values (default `slogx.ModuleKey`, `"subsystem"`) |
 | `WithEnableMasking()` | Enables sensitive field masking using tags from config |
+| `WithTraceContext()` | Adds `trace_id` and `span_id` of the span in the context to records logged with the `Context` functions of `slog` |
 | `WithAppName(name)` | Overrides the application name included in log metadata |
 | `WithAppVersion(version)` | Overrides the application version included in log metadata |
 | `WithServiceId(id)` | Sets the service ID included in log metadata |

@@ -32,6 +32,14 @@ func (b *LoggerBuilder) WithEnableMasking() *LoggerBuilder {
 	return b
 }
 
+// WithTraceContext adds the trace_id and span_id of the span in the context to
+// every record logged through the Context variants of the slog functions. See
+// [github.com/altessa-s/go-atlas/observability/tracing.LogHandler].
+func (b *LoggerBuilder) WithTraceContext() *LoggerBuilder {
+	b.traceContext = true
+	return b
+}
+
 // WithAppName sets the application name to include in logs.
 func (b *LoggerBuilder) WithAppName(v string) *LoggerBuilder {
 	if v = strings.TrimSpace(v); v != "" {
