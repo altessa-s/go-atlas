@@ -148,7 +148,7 @@ func (*statementTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 // leaves the spans of WithTracer in place.
 func TestWithQueryTracer(t *testing.T) {
 	t.Parallel()
-	adapter := new(spanCollector)
+	adapter := new(tracetest.Adapter)
 	tracer := tracing.New(tracing.WithAdapter(adapter))
 	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 	conn := queryTestConnection(t)
