@@ -79,7 +79,7 @@ var (
 type statements struct {
 	confirmHeads                                                                     string
 	fetchPending, fetchFailed, unlock, stuck, deleteProcessed, update, expire, stats string
-	release                                                                          string
+	lockRows, finish, release                                                        string // take the event IDs as an IN list
 	predecessorAlias                                                                 string
 }
 
@@ -195,7 +195,6 @@ func (s *Store) buildStatements() statements {
 		// SKIP LOCKED lets concurrent sweeps take disjoint chunks.
 		deleteProcessed: d.bind("DELETE FROM " + t +
 			" WHERE id IN (SELECT id FROM " + t + " WHERE " + processed + limit + " FOR UPDATE SKIP LOCKED)"),
-		release: d.bind("UPDATE " + t + unlockSet + " WHERE id = ? AND lock_token = ?"),
 		update: d.bind("UPDATE " + t + " SET status = ?, attempts = ?, error = ?, last_attempt_on = " + now + ", locked_on = ?," +
 			" published_at = CASE WHEN ? THEN " + now + " ELSE NULL END," +
 			" next_attempt_at = CASE WHEN ? THEN " + d.shifted("+") + " ELSE NULL END," +
@@ -209,7 +208,18 @@ func (s *Store) buildStatements() statements {
 			" " + s.oldestAge() +
 			" FROM " + t + " WHERE status IN (?, ?, ?, ?, ?)"),
 	}
+	// Statements over a list of events. They lock the rows in primary-key
+	// order, as the unlock sweep does; see UpdateEvents.
+	leased := " WHERE lock_token = ? AND id IN (%s)"
+	inOrder := " WHERE id IN (SELECT id FROM " + t + leased + " ORDER BY id FOR UPDATE)"
+	finishSet := " SET status = ?, attempts = ?, error = NULL, last_attempt_on = " + now + ", published_at = " + now +
+		", locked_on = NULL, lock_token = NULL, next_attempt_at = NULL"
+	st.lockRows = "SELECT id FROM " + t + " WHERE id IN (%s) ORDER BY id FOR UPDATE"
+	st.finish, st.release = "UPDATE "+t+finishSet+inOrder, "UPDATE "+t+unlockSet+inOrder
 	if d.name == DialectMySQL {
+		st.lockRows = "SELECT id FROM " + t + " FORCE INDEX (PRIMARY) WHERE id IN (%s) FOR UPDATE"
+		st.finish = "UPDATE " + t + " FORCE INDEX (PRIMARY)" + finishSet + leased
+		st.release = "UPDATE " + t + " FORCE INDEX (PRIMARY)" + unlockSet + leased
 		// MySQL cannot select from the table a statement modifies, and a
 		// locking read takes its locks in index-scan order, not ORDER BY order.
 		// So the sweep reads a chunk of stuck IDs without locking and updates
@@ -661,9 +671,11 @@ func (s *Store) scanEvent(rows *sql.Rows) (readyEvent, error) {
 // event and another dispatcher took it — affects no row and is dropped. The
 // attempt time, the completion time and the retry deadline (now + RetryAfter)
 // all come from the database clock. A pending outcome clears the lock and retry
-// deadline while preserving attempt history. All writes share one transaction, which
-// takes its row locks in primary-key order — the order the unlock sweep takes
-// them in — and is retried if the database still reports a deadlock.
+// deadline while preserving attempt history. Outcomes of one lease that differ
+// only in their IDs, such as a delivered batch, take one statement. All writes
+// share one transaction, which takes its row locks in primary-key order — the
+// order the unlock sweep takes them in — and is retried if the database still
+// reports a deadlock.
 func (s *Store) UpdateEvents(ctx context.Context, events ...outbox.Event) error {
 	if len(events) == 0 {
 		return nil
@@ -675,20 +687,56 @@ func (s *Store) UpdateEvents(ctx context.Context, events ...outbox.Event) error 
 	return coreerrs.WrapOperation(err, "update outbox events")
 }
 
+// sharedOutcome is an outcome whose rows differ only in their IDs: finished
+// events with one attempt count, or released claims, which keep theirs.
+type sharedOutcome struct {
+	status   outbox.Status
+	attempts uint32
+	token    string
+}
+
 func (s *Store) updateEvents(ctx context.Context, tx *sql.Tx, events []outbox.Event) error {
+	shared := make(map[sharedOutcome][]outbox.Event)
+	var single []outbox.Event
+	for _, ev := range events {
+		outcome := sharedOutcome{status: ev.Status, attempts: ev.Attempts, token: ev.LockToken}
+		switch {
+		case ev.Status == outbox.StatusPending:
+			outcome.attempts = 0
+		case ev.LastError != nil || ev.RetryAfter > 0 || !ev.LockedOn.IsZero() || ev.PublishedAt.IsZero():
+			single = append(single, ev)
+			continue
+		}
+		shared[outcome] = append(shared[outcome], ev)
+	}
+
+	if len(shared) > 1 || (len(shared) == 1 && len(single) > 0) {
+		// Each statement locks its own rows in key order, so several of them
+		// need every lock up front to keep that order across the batch.
+		if err := s.execEach(ctx, tx, s.stmts.lockRows, events); err != nil {
+			return coreerrs.WrapOperation(err, "lock outbox claims")
+		}
+	}
+	for outcome, group := range shared {
+		stmt, args := s.stmts.finish, []any{string(outcome.status), int64(outcome.attempts), outcome.token}
+		if outcome.status == outbox.StatusPending {
+			stmt, args = s.stmts.release, []any{string(outcome.status), outcome.token}
+		}
+		if err := s.execEach(ctx, tx, stmt, group, args...); err != nil {
+			return coreerrs.WrapOperation(err, "update "+string(outcome.status)+" outbox events")
+		}
+	}
+	if len(single) == 0 {
+		return nil
+	}
+
 	stmt, err := tx.PrepareContext(ctx, s.stmts.update)
 	if err != nil {
 		return coreerrs.WrapOperation(err, "prepare outbox update")
 	}
 	defer func() { _ = stmt.Close() }()
 
-	for _, ev := range events {
-		if ev.Status == outbox.StatusPending {
-			if _, err := tx.ExecContext(ctx, s.stmts.release, string(ev.Status), s.dialect.textArg(ev.Id), ev.LockToken); err != nil {
-				return coreerrs.WrapOperation(err, "release outbox claim")
-			}
-			continue
-		}
+	for _, ev := range single {
 		if _, err := stmt.ExecContext(ctx,
 			string(ev.Status), int64(ev.Attempts), nullableBytes(ev.LastError), s.dialect.timeArg(ev.LockedOn),
 			!ev.PublishedAt.IsZero(),
@@ -696,6 +744,21 @@ func (s *Store) updateEvents(ctx context.Context, tx *sql.Tx, events []outbox.Ev
 			s.dialect.textArg(ev.Id), ev.LockToken,
 		); err != nil {
 			return coreerrs.WrapOperation(err, "update outbox event")
+		}
+	}
+	return nil
+}
+
+// execEach runs stmt, which takes args and then an IN list, over the IDs of
+// events, a chunk per statement.
+func (s *Store) execEach(ctx context.Context, tx *sql.Tx, stmt string, events []outbox.Event, args ...any) error {
+	for chunk := range slices.Chunk(events, lockChunk) {
+		all := slices.Clone(args)
+		for _, ev := range chunk {
+			all = append(all, s.dialect.textArg(ev.Id))
+		}
+		if _, err := tx.ExecContext(ctx, s.dialect.bind(sqldialect.InList(stmt, len(chunk))), all...); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -130,7 +130,8 @@ fresh `lock_token` in one transaction, so concurrent dispatchers take disjoint b
 whose backoff elapsed are read by one statement each and merged: with the status fixed, the `(status, created_at, seq)` index returns rows in order and
 each statement stops at its limit, where a single statement over both statuses would sort the whole backlog first — and on MySQL lock every row it
 sorted. A statement may lock up to one batch more than is taken; those rows are released when the fetch transaction ends. `UpdateEvents` writes an event
-only while its stored token still matches; a dispatcher whose lease the unlock sweeper reclaimed writes nothing. Unlocking and expiring clear the token.
+only while its stored token still matches; a dispatcher whose lease the unlock sweeper reclaimed writes nothing. Delivered events of one lease that share
+an attempt count are written with one statement, and so are released claims. Unlocking and expiring clear the token.
 
 Enable `WithKeyOrder()` on every dispatcher to allow only one in-flight event per ordering key (`Event.OrderKey`, falling back to `Event.Key`).
 Sequence numbers are assigned at insert time. If a higher sequence commits first, it can be claimed first. The lower sequence then waits until
