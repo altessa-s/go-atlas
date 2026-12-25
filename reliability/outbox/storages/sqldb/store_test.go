@@ -242,14 +242,94 @@ func TestUpdateEventsFencesOnLockToken(t *testing.T) {
 	require.NoError(t, store.UpdateEvents(t.Context(), sent, failed))
 
 	calls := fake.Calls()
-	require.Len(t, calls, 2)
-	for _, c := range calls {
+	require.Len(t, calls, 3)
+	require.Contains(t, calls[0].Query, "ORDER BY id FOR UPDATE", "both rows are locked in key order before the writes")
+	require.Equal(t, []any{"a", "b"}, calls[0].Args)
+	for _, c := range calls[1:] {
 		require.True(t, c.InTx)
-		require.Contains(t, c.Query, "lock_token = $9")
+		require.Contains(t, c.Query, "lock_token = $")
 	}
+	require.Equal(t, []any{"sent", int64(1), "t1", "a"}, calls[1].Args)
 	// status, attempts, error, locked_on, published?, retry?, retry secs, id, token
-	require.Equal(t, []any{"sent", int64(1), nil, nil, true, false, 0.0, "a", "t1"}, calls[0].Args)
-	require.Equal(t, []any{"failed", int64(3), []byte(msg), nil, false, true, 1.5, "b", "t1"}, calls[1].Args)
+	require.Equal(t, []any{"failed", int64(3), []byte(msg), nil, false, true, 1.5, "b", "t1"}, calls[2].Args)
+}
+
+func TestUpdateEventsKeepsFirstOutcomePerClaim(t *testing.T) {
+	t.Parallel()
+	released := outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "lease"}
+	sent := outbox.Event{Id: "a", Status: outbox.StatusSent, LockToken: "lease", PublishedAt: time.Now()}
+	failed := outbox.Event{Id: "a", Status: outbox.StatusFailed, LockToken: "lease", RetryAfter: time.Second}
+	for _, tc := range []struct {
+		name          string
+		first, second outbox.Event
+	}{
+		{"pending then sent", released, sent},
+		{"sent then pending", sent, released},
+		{"single then grouped", failed, sent},
+		{"grouped then single", sent, failed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, _, fake := newStore(t, sqldb.DialectPostgres, ok)
+			require.NoError(t, store.UpdateEvents(t.Context(), tc.first, tc.second))
+			calls := fake.Calls()
+			require.Len(t, calls, 1)
+			require.Equal(t, string(tc.first.Status), calls[0].Args[0])
+		})
+	}
+}
+
+func TestUpdateEventsKeepsDistinctTokensForSameID(t *testing.T) {
+	t.Parallel()
+	store, _, fake := newStore(t, sqldb.DialectPostgres, ok)
+	require.NoError(t, store.UpdateEvents(t.Context(),
+		outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "old"},
+		outbox.Event{Id: "a", Status: outbox.StatusPending, LockToken: "current"}))
+
+	calls := fake.Calls()
+	require.Len(t, calls, 3)
+	require.ElementsMatch(t, []any{"old", "current"}, []any{calls[1].Args[1], calls[2].Args[1]})
+}
+
+// The outcomes of a delivered batch differ only in their IDs, so the store
+// records them with one statement instead of one round trip per event.
+func TestUpdateEventsRecordsADeliveredBatchInOneStatement(t *testing.T) {
+	t.Parallel()
+	for dialect, order := range map[sqldb.Dialect]string{
+		sqldb.DialectPostgres: "ORDER BY id FOR UPDATE",
+		sqldb.DialectMySQL:    "FORCE INDEX (PRIMARY)",
+	} {
+		t.Run(string(dialect), func(t *testing.T) {
+			t.Parallel()
+			store, _, fake := newStore(t, dialect, ok)
+			batch := make([]outbox.Event, 3)
+			for i, id := range []string{"c", "a", "b"} {
+				batch[i] = outbox.Event{Id: id, Status: outbox.StatusSent, Attempts: 1, LockToken: "lease", PublishedAt: time.Now()}
+			}
+			require.NoError(t, store.UpdateEvents(t.Context(), batch...))
+
+			calls := fake.Calls()
+			require.Len(t, calls, 1)
+			require.True(t, calls[0].InTx)
+			require.Contains(t, calls[0].Query, order)
+			require.Len(t, calls[0].Args, 6)
+			require.Equal(t, []any{"sent", int64(1), "lease"}, calls[0].Args[:3])
+		})
+	}
+}
+
+// A statement fences one lease, so events of several leases take one each.
+func TestUpdateEventsFencesEachLease(t *testing.T) {
+	t.Parallel()
+	store, _, fake := newStore(t, sqldb.DialectPostgres, ok)
+	require.NoError(t, store.UpdateEvents(t.Context(),
+		outbox.Event{Id: "a", Status: outbox.StatusSent, Attempts: 1, LockToken: "t1", PublishedAt: time.Now()},
+		outbox.Event{Id: "b", Status: outbox.StatusSent, Attempts: 1, LockToken: "t2", PublishedAt: time.Now()}))
+
+	calls := fake.Calls()
+	require.Len(t, calls, 3)
+	require.Equal(t, []any{"a", "b"}, calls[0].Args)
+	require.ElementsMatch(t, [][]any{{"t1", "a"}, {"t2", "b"}}, [][]any{calls[1].Args[2:], calls[2].Args[2:]})
 }
 
 func TestUpdateEventsReleasesClaimWithoutWritingAttemptHistory(t *testing.T) {
@@ -269,10 +349,10 @@ func TestUpdateEventsReleasesClaimWithoutWritingAttemptHistory(t *testing.T) {
 			require.NotContains(t, call.Query, "attempts =")
 			require.NotContains(t, call.Query, "last_attempt_on")
 			require.Contains(t, call.Query, "locked_on = NULL, lock_token = NULL, next_attempt_at = NULL")
-			require.Contains(t, call.Query, "WHERE id =")
-			require.Contains(t, call.Query, "AND lock_token =")
+			require.Contains(t, call.Query, "lock_token = ")
 			require.Equal(t, "pending", call.Args[0])
-			require.Equal(t, "lease", call.Args[2])
+			require.Equal(t, "lease", call.Args[1])
+			require.EqualValues(t, "claimed", call.Args[2])
 		})
 	}
 }
