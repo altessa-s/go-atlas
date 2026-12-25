@@ -43,6 +43,7 @@ type Outbox struct {
 	compactionFilter        func(string) bool       // Optional filter for selective compaction (nil = all keys).
 	shouldRetry             func(error) bool        // Optional caller-provided retry predicate.
 	retryBackoff            coreretry.NextDelayFunc // Exponential backoff with jitter between attempts.
+	retryBaseDelay          time.Duration
 
 	// Metrics
 	metrics *outboxMetrics
@@ -111,6 +112,7 @@ func New(store Storage, handler Handler, opts ...Option) *Outbox {
 		shouldRetry:             cfg.shouldRetry,
 		defaultEventTTL:         cfg.defaultEventTTL,
 		maxPayloadBytes:         cfg.maxPayloadBytes,
+		retryBaseDelay:          cfg.retryBaseDelay,
 		retryBackoff: coreretry.Exponential(
 			cfg.retryBaseDelay,
 			coreretry.WithExponentialMaxDelay(cfg.retryMaxDelay),
@@ -420,10 +422,15 @@ func (o *Outbox) dispatchBatch(ctx, handleCtx context.Context, events []Event) [
 			event.setSentStatus()
 		} else {
 			canceled := canceledByCycle(ctx, handleCtx, err)
-			if interrupted || canceled {
+			deferred := errors.Is(err, ErrDispatchDeferred)
+			if interrupted || deferred || canceled {
 				event.Attempts = claim.Attempts
 			}
-			o.recordDispatchFailure(handleCtx, &event, err, interrupted, canceled)
+			retries := 0
+			if deferred {
+				retries = o.retriesWithin(claim.LastAttemptOn)
+			}
+			o.recordDispatchFailure(handleCtx, &event, err, interrupted || deferred, canceled, retries)
 		}
 
 		updates[i] = event
@@ -446,16 +453,33 @@ func canceledByCycle(parent, handleCtx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.Cause(parent))
 }
 
-func (o *Outbox) recordDispatchFailure(ctx context.Context, event *Event, err error, interrupted, canceled bool) {
+// retriesWithin is the number of backoff steps the time since last covers. A
+// deferred event pays no attempts to grow its backoff by, so the next wait
+// continues from the one it has just been through.
+func (o *Outbox) retriesWithin(last time.Time) (retries int) {
+	if last.IsZero() {
+		return 0
+	}
+	elapsed := time.Since(last)
+	for wait := o.retryBaseDelay; wait > 0 && wait <= elapsed; wait = time.Duration(float64(wait) * DefaultRetryFactor) {
+		retries++
+	}
+	return retries
+}
+
+// recordDispatchFailure records a failed dispatch. An unavailable destination
+// leaves the event its attempts and waits by retries, the backoff steps its
+// earlier waits came to.
+func (o *Outbox) recordDispatchFailure(ctx context.Context, event *Event, err error, unavailable, canceled bool, retries int) {
 	event.setErrorStatus(err)
 	event.RetryAfter = 0
 	logger := o.logger.With(slog.Group("event", "id", event.Id, "key", event.Key, "attempts", event.Attempts))
 
 	switch {
-	case interrupted:
-		// Use the first backoff interval during a downstream outage, regardless
-		// of how many deliveries were previously attempted.
-		event.RetryAfter = o.retryBackoff(0, err)
+	case unavailable:
+		// An outage of the whole destination uses the first backoff interval,
+		// regardless of how many deliveries were previously attempted.
+		event.RetryAfter = o.retryBackoff(retries, err)
 	case canceled:
 		// The next cycle can retry immediately.
 	case !o.isRetryable(err):

@@ -103,6 +103,10 @@ straight to `rejected`; an event that exhausts its budget moves to `max-attempt-
 The dispatcher records confirmed deliveries under a separate storage timeout, even during shutdown. It releases unstarted claims with their attempt history intact and preserves the
 attempt count for handlers interrupted by the caller's cancellation or by a downstream outage reported with `ErrDispatchInterrupted`.
 
+`ErrDispatchInterrupted` stops the rest of the cycle, which suits an outage of the whole destination. When the destination does not take one event yet,
+for example because its stream does not exist, return `ErrDispatchDeferred`: the event keeps its attempts and waits with a growing backoff up to
+`WithRetryMaxDelay`, and the other events of the cycle leave. Under `WithKeyOrder` later events of the same key wait with it.
+
 ## Observability
 
 Schedule the stats cycle (`WithStatsSchedule`) and alert on the gauges it publishes — `outbox_events_pending`, `outbox_events_dead_lettered`, and
