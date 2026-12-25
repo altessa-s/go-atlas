@@ -42,6 +42,7 @@ func TestQueryTracerOption(t *testing.T) {
 	dsn := cmp.Or(os.Getenv("POSTGRES_DSN"), "postgres://atlas:atlas@127.0.0.1:15432/atlas?sslmode=disable")
 	exported, trace := &spanSink{spans: make(chan adapters.SpanData, 32)}, new(statementTrace)
 	tracer := tracing.New(tracing.WithAdapter(exported))
+	t.Cleanup(func() { _ = tracer.Shutdown(context.Background()) })
 	db, err := postgres.Open(t.Context(), redacted.RedactedString(dsn), postgres.WithTracer(tracer), postgres.WithQueryTracer(trace))
 	if err != nil {
 		t.Skipf("PostgreSQL is unreachable: %v", err)
@@ -49,6 +50,7 @@ func TestQueryTracerOption(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	ctx, span := tracer.Recorder("test").Start(t.Context(), "request")
+	parentID := span.SpanContext().SpanID()
 	require.NoError(t, postgres.WithTransaction(ctx, db, func(ctx context.Context) error {
 		var got int
 		if err := postgres.Queryer(ctx, db).QueryRowContext(ctx, "SELECT $1::int", 7).Scan(&got); err != nil {
@@ -70,5 +72,14 @@ func TestQueryTracerOption(t *testing.T) {
 	t.Log(seen)
 	require.Contains(t, seen, "SELECT $1::int")
 	require.Contains(t, seen, "commit")
-	require.NotEmpty(t, exported.spans)
+
+	var foundSelect bool
+	for len(exported.spans) > 0 {
+		sp := <-exported.spans
+		if sp.Kind == adapters.SpanKindClient && sp.Name == "SELECT" {
+			require.Equal(t, parentID, sp.ParentID.String())
+			foundSelect = true
+		}
+	}
+	require.True(t, foundSelect, "expected a SELECT client span")
 }
