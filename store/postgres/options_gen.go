@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/altessa-s/go-atlas/observability/metrics"
 	"github.com/altessa-s/go-atlas/observability/tracing"
 )
@@ -143,6 +145,23 @@ func WithPoolName[T interface{ string | *string }](v T) Option {
 func WithPooling(v PoolingMode) Option {
 	return func(o *options) {
 		o.pooling = v
+	}
+}
+
+// WithQueryTracer adds a pgx tracer to the connections of the pool, beside the spans of WithTracer. It may also
+// implement the other pgx tracer interfaces. Unlike the spans, it sees the bound arguments, after the pgx query
+// options database/sql puts in front of them.
+func WithQueryTracer(v pgx.QueryTracer) Option {
+	return func(o *options) {
+		switch rv := reflect.ValueOf(v); rv.Kind() {
+		case reflect.Invalid:
+			return
+		case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice, reflect.UnsafePointer:
+			if rv.IsNil() {
+				return
+			}
+		}
+		o.queryTracer = v
 	}
 }
 
