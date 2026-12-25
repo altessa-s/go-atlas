@@ -162,7 +162,8 @@ func (bp brokerPayload) publish(ctx context.Context, publisher Publisher, event 
 		TTL:      bp.TTL,
 		Topic:    event.Key,
 	})
-	if errors.Is(err, broker.ErrConnectionClosed) && !errors.Is(err, ErrUndeliverable) {
+	offline := errors.Is(err, broker.ErrConnectionClosed) || errors.Is(err, broker.ErrDisconnected)
+	if offline && !errors.Is(err, ErrUndeliverable) {
 		return fmt.Errorf("%w: %w", outbox.ErrDispatchInterrupted, err)
 	}
 	return err

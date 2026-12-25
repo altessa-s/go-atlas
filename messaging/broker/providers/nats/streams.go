@@ -89,26 +89,38 @@ func (n *NATS) PublishBatch(ctx context.Context, pmsgs ...msg.Message) error {
 		case err := <-paf.Err():
 			errs = append(errs, err)
 		case <-ctx.Done():
-			return ctx.Err()
+			return n.classifyPublishErr(ctx.Err())
 		}
 	}
 
 	return n.classifyPublishErr(errors.Join(errs...))
 }
 
-// classifyPublishErr marks a publish failure caused by a closed NATS
-// connection with [broker.ErrConnectionClosed], so callers classify it
-// without importing nats.go. The connection state is checked as well because
-// the async publish path formats the driver error without wrapping it. The
-// original error stays in the chain, and a nil err stays nil.
+// classifyPublishErr marks a publish failure caused by the NATS connection, so
+// callers classify it without importing nats.go: [broker.ErrConnectionClosed]
+// when the connection is closed for good, [broker.ErrDisconnected] when it is
+// down and reconnecting. The connection state is checked as well because the
+// async publish path formats the driver error without wrapping it, and a
+// publish buffered during a reconnect ends with the caller's deadline. A
+// canceled caller says nothing about the connection. The original error stays
+// in the chain, and a nil err stays nil.
 func (n *NATS) classifyPublishErr(err error) error {
-	if err == nil || errors.Is(err, broker.ErrConnectionClosed) {
+	switch {
+	case err == nil || errors.Is(err, broker.ErrConnectionClosed) || errors.Is(err, broker.ErrDisconnected):
+		return err
+	case errors.Is(err, nats.ErrConnectionClosed) || (n.natsConn != nil && n.natsConn.IsClosed()):
+		return fmt.Errorf("%w: %w", broker.ErrConnectionClosed, err)
+	case isDisconnected(err) || (n.natsConn != nil && !n.natsConn.IsConnected() && !errors.Is(err, context.Canceled)):
+		return fmt.Errorf("%w: %w", broker.ErrDisconnected, err)
+	default:
 		return err
 	}
-	if errors.Is(err, nats.ErrConnectionClosed) || (n.natsConn != nil && n.natsConn.IsClosed()) {
-		return fmt.Errorf("%w: %w", broker.ErrConnectionClosed, err)
-	}
-	return err
+}
+
+// isDisconnected reports a driver error that names a lost connection, which
+// may be back by the time the caller looks.
+func isDisconnected(err error) bool {
+	return errors.Is(err, nats.ErrDisconnected) || errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded)
 }
 
 // buildNatsMsg converts a broker message into a NATS JetStream message and publish options.

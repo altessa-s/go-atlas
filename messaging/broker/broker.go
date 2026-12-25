@@ -23,9 +23,16 @@ var ErrPublishConverterNotSet = errors.New("publish converter not set")
 // ErrConnectionClosed reports a publish that failed because the provider's
 // connection is closed for good and will not reconnect. Providers wrap their
 // driver's closed-connection error with it, so callers classify the failure
-// without importing the driver; the broker outbox treats it as permanent and
-// dead-letters the event instead of retrying.
+// without importing the driver; the broker outbox keeps the event for a later
+// cycle without charging an attempt.
 var ErrConnectionClosed = errors.New("broker connection closed")
+
+// ErrDisconnected reports a publish that failed while the provider's
+// connection was down and reconnecting. The broker may have stored the message
+// before the connection broke, so a retry needs a deduplication ID. Providers
+// wrap their driver's error with it, and the broker outbox treats it like
+// [ErrConnectionClosed].
+var ErrDisconnected = errors.New("broker disconnected")
 
 // Broker provides a unified interface for message publishing and subscribing.
 // It abstracts the underlying message transport ([Provider]) and enhances

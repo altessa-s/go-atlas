@@ -61,8 +61,9 @@ err := b.Publish(sqldb.WithTx(ctx, tx), *m)
 ## Error classification
 
 The adapter marks a stored payload it cannot decode with `ErrUndeliverable`. The event moves directly to `rejected`. A provider error matching
-`broker.ErrConnectionClosed` stops new sends in the current cycle and reschedules the failed event without spending an attempt. Sends already in
-progress can still finish. Other publish errors are transient and follow the ordinary retry budget.
+`broker.ErrConnectionClosed` or `broker.ErrDisconnected` stops new sends in the current cycle and reschedules the failed event without spending an
+attempt, so events outlive a lost connection of any length. Sends already in progress can still finish. Other publish errors are transient and follow
+the ordinary retry budget.
 
 ## Methods
 
