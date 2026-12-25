@@ -32,6 +32,7 @@ jobs:
         uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
+          args: --timeout=12m
           working-directory: ${{ matrix.module }}
           # Build the linter with the runner's Go instead of downloading the
           # prebuilt binary: the module requires go 1.27, and a linter compiled
