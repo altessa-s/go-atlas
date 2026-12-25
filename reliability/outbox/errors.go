@@ -17,6 +17,14 @@ var (
 	// current cycle and reschedules this event without charging an attempt.
 	ErrDispatchInterrupted = errors.New("outbox dispatch interrupted")
 
+	// ErrDispatchDeferred tells the outbox that the destination of this event
+	// does not take it yet, through no fault of the event: its stream does not
+	// exist, or its endpoint asks to come back later. The outbox reschedules
+	// the event without charging an attempt and goes on with the other events
+	// of the cycle. The wait grows from one deferral to the next, up to
+	// [WithRetryMaxDelay].
+	ErrDispatchDeferred = errors.New("outbox dispatch deferred")
+
 	// ErrTaskIDCollision is returned from registerTasks when two or more of
 	// the configured scheduler task IDs (dispatch / unlock / expire /
 	// cleanup) are equal. The underlying scheduler upserts by ID, so a
