@@ -19,6 +19,7 @@ happens through pluggable adapters (OTLP, console, etc.) with configurable sampl
 | `Attribute`          | Key-value pair with typed helpers (`String`, `Int`, etc.)                     |
 | `SpanFromContext`    | Extract the current span from context                                         |
 | `TraceIDFromContext` | Extract the trace ID for log correlation                                      |
+| `LogHandler`         | Wrap a `slog.Handler` to add `trace_id` and `span_id` to records logged in a span |
 | `ParseTraceState`    | Validate, normalize, and bound W3C `tracestate` headers                       |
 | `MaxTraceStateMembers`, `MaxTraceStateLen` | W3C `tracestate` bounds (32 entries, 512 bytes)         |
 | `Noop()`             | Zero-cost no-op implementation                                                |
