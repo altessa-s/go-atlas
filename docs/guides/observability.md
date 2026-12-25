@@ -169,7 +169,8 @@ logger.ErrorContext(ctx, "failed to charge funds",
 )
 ```
 
-The handler is configured once and injects `trace_id`, `span_id`, service name, and version from the context on its own.
+The handler is configured once and injects `trace_id`, `span_id`, service name, and version from the context on its own. The logger factory adds the two
+IDs with `WithTraceContext()`; any other `slog.Handler` gets them from `tracing.LogHandler`.
 
 ### Levels
 

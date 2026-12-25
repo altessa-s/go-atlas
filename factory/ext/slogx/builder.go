@@ -20,6 +20,7 @@ import (
 	"github.com/altessa-s/go-atlas-core/collections/slices"
 	"github.com/altessa-s/go-atlas-core/runtime"
 	"github.com/altessa-s/go-atlas-core/runtime/appinfo"
+	"github.com/altessa-s/go-atlas/observability/tracing"
 
 	observabilityconfig "github.com/altessa-s/go-atlas/config/observability"
 	corefactory "github.com/altessa-s/go-atlas/factory/core"
@@ -34,6 +35,7 @@ type LoggerBuilder struct {
 
 	prefixKey     string
 	enableMasking bool
+	traceContext  bool
 	appName       string
 	appVersion    string
 	serviceID     string
@@ -86,6 +88,9 @@ func (b *LoggerBuilder) Build() (*slog.Logger, error) {
 		})
 	}
 
+	if b.traceContext {
+		return slog.New(tracing.LogHandler(built.Logger().Handler())), nil
+	}
 	return built.Logger(), nil
 }
 
