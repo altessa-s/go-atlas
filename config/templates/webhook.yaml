@@ -1,0 +1,32 @@
+# Webhook signature configuration.
+# HMAC signing/verification of webhook bodies (security/hmacsign). Drives the hmacsign factory: a Verifier for inbound
+# webhooks or a Signer for outbound ones.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#webhookSignature:
+#  # <string> Provider wire format.
+#  # Supported values: github (X-Hub-Signature-256), stripe (Stripe-Signature)
+#  # Default value: not set
+#  scheme: stripe
+#
+#  # <string> Shared webhook secret. Supports file:/env:/vault: references.
+#  # Default value: not set
+#  secret: env:WEBHOOK_SECRET
+#
+#  # <list[string]> Extra secrets the verifier also accepts, for zero-downtime rotation.
+#  # Ignored when signing.
+#  # Default value: not set
+#  additionalSecrets: []
+#
+#  # <duration> Replay window for a timestamped scheme (Stripe).
+#  # Zero disables the timestamp check.
+#  # Default value: 5m
+#  tolerance: "5m"
+#
+#  # <bool> Reject a second delivery of an accepted signature (hmacsign.ErrReplayed).
+#  # Accepted signatures are kept in an in-process memory cache for twice the tolerance.
+#  # Requires scheme stripe and a positive tolerance; receivers behind a load balancer
+#  # need a shared hmacsign.ReplayCache wired in code instead.
+#  # Default value: false
+#  rejectReplays: false

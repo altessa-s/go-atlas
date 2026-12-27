@@ -1,0 +1,14 @@
+# PostgreSQL schema migrations over their own direct session.
+# All parameters are commented out by default (template mode).
+
+#migrations:
+#  # <string> Direct PostgreSQL URL or libpq connection string, never a transaction pooler.
+#  # The session inherits the primary pool's TLS block. Required only to migrate.
+#  # Default value: not set
+#  dsn: host=localhost dbname=atlas
+#
+#  # <duration> Longest wait for each lock inside a migration. At most postgres.migrationTimeout.
+#  # Pass the effective timeout to WithMigrationLockTimeout. Set the advisory lock budget separately
+#  # with WithLockTimeout and bound the overall run with UseMigrator or a caller deadline.
+#  # Default value: not set (uses the smaller of 5s and postgres.migrationTimeout)
+#  lockTimeout: "5s"

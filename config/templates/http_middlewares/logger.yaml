@@ -1,0 +1,72 @@
+# Logger configuration for request/response logging middleware.
+# Captures request details, status codes, and timing for observability.
+# Essential for debugging, monitoring, and audit trails in production systems.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#logger:
+#  # <bool> Enable request/response logging.
+#  # Default value: false
+#  enabled: false
+#
+#  # <bool> Include client IPs, User-Agent, Host, and the route template in logs.
+#  # Default value: false
+#  logClientDetails: false
+#
+#  # <list[string]> List of exact URL paths to skip logging for.
+#  # Default value: not set
+#  ignorePaths:
+#    - "/health"
+#
+#  # <list[string]> List of regex patterns for URL paths to skip logging.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/health\\..*"
+#
+#  # <bool> Log request bodies (CAUTION: may include sensitive data).
+#  # Default value: false
+#  logRequest: false
+#
+#  # <bool> Log response bodies (CAUTION: may include sensitive data).
+#  # The config loader leaves this false; config.DefaultHttpInterLoggerConfig() sets it to true.
+#  # Default value: false
+#  logResponse: false
+#
+#  # <string> Format for timestamps in log entries.
+#  # Supported values: rfc3339, rfc3339nano, unix, unixnano, unixmilli
+#  # Default value: rfc3339
+#  timeFormat: rfc3339
+#
+#  # <list[int]> List of HTTP response status codes to never log.
+#  # Takes precedence over logResponseCodes.
+#  # Default value: not set
+#  ignoreResponseCodes:
+#    - 200
+#    - 204
+#
+#  # <list[int]> List of HTTP response status codes to always log.
+#  # If set, only these codes (minus those in ignoreResponseCodes) will be logged.
+#  # Default value: not set
+#  logResponseCodes:
+#    - 500
+#    - 502
+#
+#  # <list[string]> List of HTTP methods to skip logging for.
+#  # Default value: not set
+#  ignoreHTTPMethods:
+#    - "OPTIONS"
+#    - "HEAD"
+#
+#  # <bool> Log a fixed redaction marker as http.query when a query is present.
+#  # Default value: false
+#  logQuery: false
+#
+#  # <list[string]> Legacy option retained for compatibility. Query strings are fully redacted.
+#  # Default value: not set
+#  redactQueryParams:
+#    - "access_token"
+#
+#  # <map[int]string> Log level per status code (debug, info, warn, error); other codes keep the default level.
+#  # Default value: not set
+#  statusLevels:
+#    401: info

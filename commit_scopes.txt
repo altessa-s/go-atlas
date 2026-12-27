@@ -1,0 +1,185 @@
+# Commit Scopes for go-atlas
+# Use these scopes in conventional commits: type(scope): description
+# Example: feat(store/mongo): add cursor pagination support
+
+# Root-level scopes
+deps                        # Dependency management
+
+# Authentication & Authorization
+auth                        # General auth changes
+auth/oidc                   # OIDC/JWT validation, JWKS
+auth/opa                    # Open Policy Agent integration
+auth/static                 # Static auth provider
+auth/selfjwt                # Self-signed JWT auth provider
+auth/jwt                    # JWT auth utilities
+auth/scope                  # Scope management
+audit/decision              # Audit logging for auth events
+auth/mtls                   # Mutual TLS support
+auth/spiffe
+auth/oauth2client
+auth/denylist               # Token-revocation denylist
+
+# Configuration
+config                      # General config management
+config/templates            # Pre-built config structs
+
+# Core (packages moved to github.com/altessa-s/go-atlas-core)
+core                        # The go-atlas-core dependency
+
+# AIP (request contracts in github.com/altessa-s/go-aip)
+aip                         # The go-aip dependency and its framework wiring
+
+# Factories (composition layer: factory/<path> builds <path>)
+factory                     # General factory changes
+factory/core                # Generic factory base
+factory/auth                # Auth factories (oidc, opa, mtls, scope, oauth2client, denylist)
+factory/audit               # Audit factory
+factory/cache               # Cache factory
+factory/reliability/idempotency# Idempotency factory
+factory/reliability/requestidstore # AIP-155 request ID store factories
+factory/coord/leadelect     # Leader election factory
+factory/coord/limiters      # Limiter factories (budget, tokenbucket, storages)
+factory/coord/dlock         # Lock factory
+factory/store/postgres      # PostgreSQL pool factory
+store/postgres/migrations   # Goose PostgreSQL migration module
+store/postgres/postgrestest # Isolated PostgreSQL test databases
+factory/store/mongo         # MongoDB factory
+factory/store/mongo/kms     # KMS factory
+factory/reliability/outbox  # Outbox factory
+factory/cache/probfilter    # Probfilter factory
+factory/reliability/saga    # Saga factory
+factory/reliability/retryqueue # Retry queue factory
+factory/ext                 # Factories of external modules
+factory/ext/net/httpclient  # Outbound HTTP client factory (go-atlas-net)
+factory/ext/horai           # Scheduler factory (go-horai)
+factory/infrastructure      # MongoDB, Redis, NATS, ClickHouse, Meilisearch client factories
+factory/ext/kryptos         # Secrets factory (go-kryptos)
+factory/observability       # Health, metrics and tracing factories
+factory/ext/net/proxydial   # Forward-proxy dialer factory (go-atlas-net)
+factory/security            # HMAC signing and Vault factories
+factory/ext/aip/pagination/pagetoken # Page-token codec factory
+factory/ext/core/dispatch   # Dispatch factory and metrics observer
+factory/ext/slogx           # Logger factory (go-slogx)
+factory/ext/tlsutils        # TLS provider factory (go-tlsutils)
+factory/transport           # Broker, gRPC and HTTP server and client factories
+
+# Data Layer
+audit                       # Audit event system
+audit/storages              # Audit storage implementations
+cache                       # Caching abstractions
+reliability                 # Delivery and execution guarantees
+reliability/idempotency     # Idempotency key management
+reliability/idempotency/storages# Idempotency storage implementations
+reliability/requestidstore  # AIP-155 request ID stores
+coord                       # Distributed coordination
+coord/leadelect             # Leader election
+coord/leadelect/providers   # Leader election providers
+coord/limiters              # Rate limiting
+coord/limiters/tokenbucket  # Token bucket implementation
+coord/dlock                 # Distributed lock implementation
+coord/dlock/providers       # Lock providers
+store                       # Storage clients
+store/meilisearch           # Meilisearch client wrapper
+store/objectstore           # S3-compatible bucket checks and object client
+store/postgres              # PostgreSQL connection and transaction infrastructure
+store/mongo                 # MongoDB repository layer
+store/mongo/kms             # MongoDB CSFLE/KMS
+store/mongo/storages        # Cursor storage implementations
+reliability/outbox          # Transactional outbox
+cache/probfilter            # Probabilistic filters
+reliability/retryqueue      # Durable retry queue
+reliability/saga            # Saga orchestration
+
+domain/money                #
+
+# Domain Layer
+domain                      # General domain utilities
+mapping                     # Structural mapping
+domain/money/moneypb        # money.Money <-> google.type.Money
+mapping/fieldtracker        # Field change tracking
+mapping/behavior            # Domain behaviors
+messaging                   # Message passing
+messaging/eventbus          # Event bus abstractions
+
+# Internal (module-wide internals and test helpers)
+internal                    # Internal utilities
+internal/bsontag            # Shared bson struct-tag parser
+internal/purgeloop          # Shared purge lifecycle and batch draining
+internal/testhelpers        # Shared test helpers
+internal/nats               # Shared NATS bases
+internal/redis              # Shared Redis bases
+internal/nats/natskvlease # NATS KV lease implementation
+internal/transport          # Shared transport internals
+internal/transport/server   # Shared server code
+internal/transport/validation # Request validation
+internal/transport/depgraph # Dependency ordering of interceptors and middlewares
+
+# Observability
+observability               # General observability
+observability/appstats      # Application statistics
+observability/health        # Health checks
+observability/internal      # Internal observability utilities
+observability/metrics       # Prometheus metrics
+observability/metrics/aipmeter # go-aip metrics adapter
+observability/tracing       # Distributed tracing
+observability/tracing/adapters # Tracing adapters
+observability/tracing/propagation # Context propagation
+
+# Protocol Buffers
+proto                       # Protobuf definitions
+proto/gen                   # Generated protobuf code
+proto/scheduler             # Scheduler proto definitions
+
+# Security
+security                    # General security
+security/svgsanitize        # SVG filtering and canonical verification
+security/vault              # HashiCorp Vault
+security/vault/auth         # Vault authentication
+
+# Service Components
+service                     # General service components
+expr/celrun                 # Bounded CEL checking and evaluation
+render/typst                # Bounded Typst PDF rendering
+
+# Transport Layer
+transport                   # General transport layer
+messaging/broker            # Message broker abstractions
+messaging/broker/inprogress # In-progress message tracking
+messaging/broker/outbox     # Broker outbox integration
+messaging/broker/providers  # Broker provider implementations
+transport/policy            # Transport-neutral access policies (ipacl, geoacl, endpointrule, fallback)
+transport/grpc              # gRPC transport
+transport/grpc/client       # gRPC client
+transport/grpc/client/pool  # gRPC connection pooling
+transport/grpc/client/dnsresolver # gRPC client DNS resolver
+transport/grpc/client/serviceconfig # gRPC client service config
+transport/grpc/handlers     # gRPC handlers
+transport/grpc/handlers/scheduler # gRPC SchedulerService handler
+transport/grpc/interceptors # gRPC interceptors
+transport/grpc/interceptors/audit # Audit interceptor
+transport/grpc/interceptors/auth # Auth interceptor
+transport/grpc/interceptors/cache # Cache interceptor
+transport/grpc/interceptors/deadline # Deadline interceptor
+transport/grpc/interceptors/errstatus # Error status interceptor
+transport/grpc/server       # gRPC server
+transport/http              # HTTP transport
+transport/http/server       # HTTP server
+transport/http/server/codec # HTTP codecs
+transport/http/server/middlewares # HTTP middlewares
+transport/http/server/middlewares/audit # Audit middleware
+transport/http/server/middlewares/auth # Auth middleware
+transport/http/server/middlewares/cors # CORS middleware
+transport/http/server/middlewares/defaults # Default middlewares
+transport/http/server/middlewares/idempotency # Idempotency middleware
+transport/http/server/middlewares/logger # Logger middleware
+transport/http/server/middlewares/recovery # Panic recovery middleware
+transport/http/server/router # HTTP routers
+transport/http/server/writer # HTTP response writers
+
+# Testing
+tests                       # Integration suite (separate module)
+tests/integration           # Cross-backend integration tests
+
+# Documentation & Development
+docs                        # Documentation
+devtools                    # Development tool dependencies

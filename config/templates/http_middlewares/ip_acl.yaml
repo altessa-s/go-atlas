@@ -1,0 +1,75 @@
+# IP access control configuration for path-level allowlisting and denylisting.
+# Restricts access to specific HTTP paths based on client IP addresses.
+# Requires the realip middleware to be enabled for proper client IP extraction.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#ipACL:
+#  # <bool> Enable IP access control.
+#  # Default value: false
+#  enabled: false
+#
+#  # <list[string]> List of exact URL paths to skip IP access control for.
+#  # Default value: not set
+#  ignorePaths:
+#    - "/health"
+#
+#  # <list[string]> List of regex patterns for URL paths to skip IP access control.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/health\\..*"
+#
+#  # <string> Default policy when an IP matches neither allowlist nor denylist.
+#  # "deny" = allowlist mode (deny unless allowed), "allow" = denylist mode (allow unless denied).
+#  # Supported values: deny, allow
+#  # Default value: deny
+#  defaultPolicy: deny
+#
+#  # <string> Behavior when no valid client IP is available.
+#  # Determines how to handle requests when the client IP cannot be determined.
+#  # Supported values: allow, deny, error
+#  # Default value: deny
+#  fallbackBehavior: deny
+#
+#  # <object> Default rule applied when no path-specific rule matches.
+#  # Useful for setting baseline access across all paths. Its endpoints and patterns are ignored.
+#  defaultRule:
+#    # <list[string]> CIDR ranges or IP addresses that are allowed.
+#    # Default value: not set
+#    allowlist:
+#      - "10.0.0.0/8"
+#      - "192.168.0.0/16"
+#
+#    # <list[string]> CIDR ranges or IP addresses that are denied (checked before allowlist).
+#    # Default value: not set
+#    denylist:
+#      - "10.99.0.0/16"
+#
+#  # <list[object]> Per-path or per-pattern access control rules.
+#  # Each rule can target specific paths by name or regex patterns.
+#  # Within a rule: denylist is checked first (deny wins), then allowlist,
+#  # then the defaultPolicy applies.
+#  # Default value: not set
+#  rules:
+#    # <list[string]> Exact paths the rule applies to.
+#    # Default value: not set
+#    - endpoints:
+#        - "/admin/delete-user"
+#        - "/admin/permissions"
+#      # <list[string]> Regex patterns of paths the rule applies to.
+#      # Default value: not set
+#      patterns:
+#        - "^/internal/.*"
+#      # <list[string]> CIDR ranges or IP addresses that are allowed.
+#      # Default value: not set
+#      allowlist:
+#        - "10.1.1.0/24"
+#      # <list[string]> CIDR ranges or IP addresses that are denied (checked before allowlist).
+#      # Default value: not set
+#      denylist:
+#        - "10.99.0.0/16"
+#
+#    - patterns:
+#        - "^/internal/.*"
+#      allowlist:
+#        - "10.0.0.0/8"

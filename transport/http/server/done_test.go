@@ -1,0 +1,266 @@
+// Copyright 2021-2026 ALTESSA SOLUTIONS INC. All rights reserved.
+// Use of this source code is governed by license that can be found in
+// the LICENSE file.
+
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/altessa-s/go-atlas/transport/http/server/router/std"
+	"github.com/altessa-s/go-atlas/transport/http/server/writer"
+	"github.com/altessa-s/go-atlas/transport/lifecycle"
+)
+
+func TestServer_DoneServeFailure(t *testing.T) {
+	t.Parallel()
+	ln := &doneListener{closed: make(chan struct{})}
+	srv, err := New(WithRouter(std.New()), WithListener(ln), WithLifecycleTimeouts(lifecycle.Timeouts{
+		StartupVerification: 10 * time.Millisecond, ShutdownWarning: time.Second,
+	}))
+	require.NoError(t, err)
+	require.NoError(t, srv.Start())
+	require.NoError(t, ln.Close())
+	select {
+	case <-srv.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Done did not close after listener failure")
+	}
+	require.ErrorIs(t, srv.Err(), net.ErrClosed)
+	if srv.IsStarted() {
+		t.Fatal("server still started")
+	}
+	require.ErrorIs(t, srv.Start(), ErrServerClosed)
+	first := srv.Err()
+	require.NoError(t, srv.Shutdown(t.Context()))
+	select {
+	case <-srv.stopCh:
+	default:
+		t.Fatal("Shutdown did not close stopCh")
+	}
+	if srv.Err() != first {
+		t.Fatal("Shutdown changed Serve error")
+	}
+}
+
+func TestServer_DoneNormalShutdown(t *testing.T) {
+	t.Parallel()
+	ln := &doneListener{closed: make(chan struct{})}
+	srv, err := New(WithRouter(std.New()), WithListener(ln), WithLifecycleTimeouts(lifecycle.Timeouts{
+		StartupVerification: 10 * time.Millisecond, ShutdownWarning: time.Second,
+	}))
+	require.NoError(t, err)
+	defer ln.Close()
+	require.NoError(t, srv.Start())
+	require.NoError(t, srv.Shutdown(t.Context()))
+	select {
+	case <-srv.Done():
+	default:
+		t.Fatal("Shutdown did not close Done")
+	}
+	require.ErrorIs(t, srv.Start(), ErrServerClosed)
+	require.NoError(t, srv.Err())
+}
+
+// doneListener delays a permanent Accept failure until the test closes it.
+type doneListener struct {
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *doneListener) Accept() (net.Conn, error) { <-l.closed; return nil, net.ErrClosed }
+func (l *doneListener) Close() error              { l.once.Do(func() { close(l.closed) }); return nil }
+func (*doneListener) Addr() net.Addr              { return &net.TCPAddr{} }
+
+// retryListener deliberately tolerates the first Close from a failed Serve,
+// then permits a successful retry. Ordinary WithListener listeners are consumed.
+type retryListener struct {
+	doneListener
+	failed bool
+	closes int
+}
+
+func (l *retryListener) Accept() (net.Conn, error) {
+	if !l.failed {
+		l.failed = true
+		return nil, errors.New("early failure")
+	}
+	return l.doneListener.Accept()
+}
+func (l *retryListener) Close() error {
+	l.closes++
+	if l.closes == 1 {
+		return nil
+	}
+	return l.doneListener.Close()
+}
+
+type retryHandler struct{ calls int }
+
+func (h *retryHandler) Register(r RouteRegistrar, _ <-chan struct{}) {
+	h.calls++
+	r.Handle("/retry", func(writer.ReadWriter) {})
+}
+
+func TestServer_EarlyFailureRetry(t *testing.T) {
+	t.Parallel()
+	ln := &retryListener{closed: make(chan struct{})}
+	srv, err := New(WithRouter(std.New()), WithListener(ln), WithLifecycleTimeouts(lifecycle.Timeouts{
+		StartupVerification: 50 * time.Millisecond, ShutdownWarning: time.Second,
+	}))
+	require.NoError(t, err)
+	handler := &retryHandler{}
+	srv.RegisterHandlers(handler)
+	if err := srv.Start(); err == nil {
+		t.Fatal("expected early error")
+	}
+	require.NoError(t, srv.Start())
+	require.NoError(t, srv.Shutdown(t.Context()))
+	require.ErrorIs(t, srv.Start(), ErrServerClosed)
+	require.Equal(t, 1, handler.calls)
+}
+
+func TestServer_ConcurrentStart(t *testing.T) {
+	t.Parallel()
+	ln := &doneListener{closed: make(chan struct{})}
+	srv, err := New(WithRouter(std.New()), WithListener(ln),
+		WithLifecycleTimeouts(lifecycle.Timeouts{
+			StartupVerification: 50 * time.Millisecond, ShutdownWarning: time.Second,
+		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = srv.Shutdown(context.WithoutCancel(t.Context())) })
+	ready := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-ready
+			results <- srv.Start()
+		}()
+	}
+	close(ready)
+	var successes, alreadyStarted int
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrServerAlreadyStarted):
+			alreadyStarted++
+		default:
+			require.NoError(t, err)
+		}
+	}
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, alreadyStarted)
+	require.NoError(t, srv.Shutdown(t.Context()))
+	select {
+	case <-ln.closed:
+	default:
+		t.Fatal("Shutdown left serving listener open")
+	}
+}
+
+func TestServer_CanceledShutdownClosesActiveConnection(t *testing.T) {
+	t.Parallel()
+	for _, deadline := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deadline=%t", deadline), func(t *testing.T) {
+			t.Parallel()
+			r := std.New()
+			entered, exited, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			r.HandleFunc("/", func(_ http.ResponseWriter, req *http.Request) {
+				close(entered)
+				defer close(exited)
+				select {
+				case <-req.Context().Done():
+				case <-release:
+				}
+			})
+			srv, err := New(WithRouter(r), WithAddress("127.0.0.1:0"),
+				WithLifecycleTimeouts(lifecycle.Timeouts{
+					StartupVerification: 10 * time.Millisecond, ShutdownWarning: time.Second,
+				}))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				close(release)
+				_ = srv.Shutdown(context.WithoutCancel(t.Context()))
+			})
+			require.NoError(t, srv.Start())
+			conn, err := net.DialTimeout("tcp", srv.Address(), time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			if _, err := fmt.Fprint(conn, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("handler did not start")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			want := context.Canceled
+			if deadline {
+				cancel()
+				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+				want = context.DeadlineExceeded
+			} else {
+				cancel()
+			}
+			defer cancel()
+			require.ErrorIs(t, srv.Shutdown(ctx), want)
+			select {
+			case <-exited:
+			case <-time.After(time.Second):
+				t.Fatal("force-close did not cancel active request")
+			}
+			require.NoError(t, srv.Err())
+		})
+	}
+}
+
+// acceptedFailureListener accepts one connection before a permanent Serve error.
+type acceptedFailureListener struct {
+	conn net.Conn
+}
+
+func (l *acceptedFailureListener) Accept() (net.Conn, error) {
+	if l.conn != nil {
+		conn := l.conn
+		l.conn = nil
+		return conn, nil
+	}
+	return nil, net.ErrClosed
+}
+func (*acceptedFailureListener) Close() error   { return nil }
+func (*acceptedFailureListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+func TestServer_EarlyFailureClosesAcceptedConnection(t *testing.T) {
+	t.Parallel()
+	accepted, client := net.Pipe()
+	t.Cleanup(func() { _ = accepted.Close() })
+	t.Cleanup(func() { _ = client.Close() })
+	ln := &acceptedFailureListener{conn: accepted}
+	srv, err := New(WithRouter(std.New()), WithListener(ln),
+		WithLifecycleTimeouts(lifecycle.Timeouts{StartupVerification: 5 * time.Second}))
+	require.NoError(t, err)
+	require.ErrorIs(t, srv.Start(), net.ErrClosed)
+	// Close must have closed the accepted connection before Start returns.
+	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+	_, err = client.Read(make([]byte, 1))
+	require.True(t, errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe), "read after cleanup: %v", err)
+	select {
+	case <-srv.Done():
+		t.Fatal("early failure closed Done")
+	default:
+	}
+}

@@ -1,0 +1,45 @@
+# Error status configuration for error-to-gRPC-status conversion.
+# Converts application errors to gRPC status errors and enriches error
+# responses with ErrorInfo (reason code, domain) and RequestInfo (request ID).
+# Runs inside tracing, logging and metrics, and outside recovery and request rejection.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#errStatus:
+#  # <bool> Enable error status conversion.
+#  # When enabled, converts Go errors to gRPC status errors with metadata.
+#  # Default value: false
+#  enabled: false
+#
+#  # <bool> Log raw error text during status conversion.
+#  # This can disclose sensitive information.
+#  # Default value: false
+#  logRawErrors: false
+#
+#  # <list[string]> List of gRPC methods to skip error status conversion for.
+#  # The built-in gRPC server factory does not currently apply this list to errStatus.
+#  # Default value: not set
+#  ignoreMethods:
+#    - "/grpc.health.v1.Health/Check"
+#
+#  # <list[string]> List of regex patterns for methods to skip error status conversion.
+#  # The built-in gRPC server factory does not currently apply this list to errStatus.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^(?i)/grpc.health.*"
+#
+#  # <string> Logical domain namespace for error reason codes.
+#  # Populates errdetails.ErrorInfo.Domain in gRPC error responses.
+#  # Helps clients identify which service originated an error.
+#  # Default value: not set
+#  domain: myservice.example.com
+#
+#  # <int> Number of error converters, in registration order, whose status is cached.
+#  # Only a status that does not depend on the error is cached, one per converter.
+#  # Set to 0 to disable caching.
+#  # Default value: not set (the errstatus interceptor falls back to 1000)
+#  cacheSize: 1000
+#
+#  # <bool> Completely disable error conversion caching.
+#  # Default value: false
+#  cacheDisabled: false

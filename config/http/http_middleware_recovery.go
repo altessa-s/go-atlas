@@ -1,0 +1,29 @@
+// Copyright 2021-2026 ALTESSA SOLUTIONS INC. All rights reserved.
+// Use of this source code is governed by license that can be found in
+// the LICENSE file.
+
+package httpconfig
+
+// RecoveryMiddleware defines the configuration for HTTP panic recovery middleware.
+type RecoveryMiddleware struct {
+	// BaseMiddleware provides standard enable and filtering fields.
+	BaseMiddleware `yaml:",inline"`
+
+	// LogRawErrors includes the panic value and stack trace in logs.
+	LogRawErrors bool `yaml:"logRawErrors" default:"false"`
+}
+
+// Validate performs validation of the RecoveryMiddleware.
+func (c *RecoveryMiddleware) Validate() error {
+	return c.ValidateBase()
+}
+
+// DefaultRecoveryMiddleware returns a configuration for recovery middleware with default values.
+func DefaultRecoveryMiddleware() RecoveryMiddleware {
+	return RecoveryMiddleware{}
+}
+
+// IsEnabled returns true if the middleware is enabled.
+func (c *RecoveryMiddleware) IsEnabled() bool {
+	return c != nil && c.Enabled
+}

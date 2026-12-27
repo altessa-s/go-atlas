@@ -1,0 +1,77 @@
+# CORS configuration for handling cross-origin requests.
+# Configures which origins, methods, and headers are allowed.
+# Essential for web applications that need to accept requests from different domains.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#cors:
+#  # <bool> Enable CORS support.
+#  # Default value: false
+#  enabled: false
+#
+#  # <list[string]> List of exact URL paths to skip CORS handling for.
+#  # Default value: not set
+#  ignorePaths:
+#    - "/health"
+#
+#  # <list[string]> List of regex patterns for URL paths to skip CORS handling.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/health\\..*"
+#
+#  # <list[string]> List of origins allowed to make cross-origin requests.
+#  # Entries are compared literally.
+#  # Default value: not set
+#  allowedOrigins:
+#    - "https://app.example.com"
+#
+#  # <list[string]> Regular expressions for allowed origins.
+#  # With credentials, anchor each alternative and start host wildcards after a literal dot or ://.
+#  # End the host with a literal registrable domain and public suffix after a literal dot.
+#  # Default value: not set
+#  allowedOriginPatterns:
+#    - '^https://[a-z0-9-]+\.example\.com$'
+#
+#  # <list[string]> List of HTTP methods allowed for cross-origin requests.
+#  # Default value: not set
+#  allowedMethods:
+#    - "GET"
+#    - "POST"
+#    - "PUT"
+#    - "PATCH"
+#    - "DELETE"
+#    - "HEAD"
+#    - "OPTIONS"
+#
+#  # <list[string]> List of headers allowed in cross-origin requests.
+#  # Default value: not set
+#  allowedHeaders:
+#    - "Accept"
+#    - "Authorization"
+#    - "Content-Type"
+#    - "Origin"
+#    - "X-Requested-With"
+#
+#  # <list[string]> List of headers that browsers are allowed to access.
+#  # Default value: not set
+#  exposedHeaders: []
+#
+#  # <bool> Allow requests to include credentials like cookies or auth headers.
+#  # Default value: false
+#  allowCredentials: false
+#
+#  # <int> How long (in seconds) preflight results can be cached.
+#  # Default value: 86400 (24 hours)
+#  maxAge: 86400
+#
+#  # <bool> Enable support for Private Network Access preflights.
+#  # Default value: false
+#  allowPrivateNetwork: false
+#
+#  # <bool> Pass OPTIONS requests to the next handler instead of handling them internally.
+#  # Default value: false
+#  optionsPassthrough: false
+#
+#  # <int> HTTP status code to return for successful OPTIONS requests.
+#  # Default value: 204
+#  optionsSuccessStatus: 204

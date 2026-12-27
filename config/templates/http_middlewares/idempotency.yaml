@@ -1,0 +1,115 @@
+# Idempotency configuration for duplicate request prevention.
+# Tracks keys to ensure duplicate requests return consistent results.
+# Critical for payment processing and other operations that must not be duplicated.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#idempotency:
+#  # <bool> Enable idempotency checking.
+#  # Default value: false
+#  enabled: false
+#
+#  # <list[string]> List of exact URL paths to skip idempotency checking for.
+#  # Default value: not set
+#  ignorePaths:
+#    - "/health"
+#
+#  # <list[string]> List of regex patterns for URL paths to skip idempotency checking.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/health\\..*"
+#
+#  # <string> Header name for the idempotency key.
+#  # Default value: Idempotency-Key
+#  idempotencyKeyHeader: Idempotency-Key
+#
+#  # <string> Header name for the idempotency key status response.
+#  # Default value: Idempotency-Key-Status
+#  idempotencyKeyStatusHeader: Idempotency-Key-Status
+#
+#  # <string> Header name for the idempotency key entity ID response.
+#  # Default value: Idempotency-Key-Entity-Id
+#  idempotencyKeyEntityIDHeader: Idempotency-Key-Entity-Id
+#
+#  # <string> Fallback behavior when the idempotency checker encounters errors.
+#  # Determines how to handle requests when storage backends are unavailable.
+#  # Supported values: allow, deny, error
+#  # Default value: deny
+#  fallbackBehavior: deny
+#
+#  # <bool> Require idempotency key for all non-ignored requests.
+#  # Default value: false
+#  enforceMandatory: false
+#
+#  # <string> How the client-supplied idempotency key reaches debug-level logs.
+#  # Keys are caller-chosen and may embed user data, and the invalid-format
+#  # branch logs values that failed validation.
+#  #   hashed - log a truncated SHA-256 digest as "key_hash"
+#  #   full   - log the raw key as "key" (development only)
+#  #   off    - omit the key from log records
+#  # Unrecognized values fall back to hashed.
+#  # Supported values: hashed, full, off
+#  # Default value: hashed
+#  keyLogMode: hashed
+#
+#  # <bool> Stop recording a fingerprint of the request with each key.
+#  # With it recorded, a key reused for a different request is refused instead of treated as a replay.
+#  # Default value: false
+#  disableRequestFingerprint: false
+#
+#  # <bool> Echo the stored entity id to a duplicate request.
+#  # The caller presenting a duplicate key is not verified to be the entity's creator unless the Keeper checks owners.
+#  # Only a record bound to an owner has its entity id echoed.
+#  # Default value: false
+#  exposeEntityID: false
+#
+#  # <string> URL query parameter carrying the key (such as request_id).
+#  # A non-empty value takes precedence over the header. Empty reads the header only.
+#  # Default value: not set
+#  keyQueryParam: requestId
+#
+#  # <string> Validator the key must pass.
+#  #   uuidv4  - a lowercase UUID v4
+#  #   opaque  - any visible ASCII characters (client request IDs), up to maxKeyLength
+#  #   pattern - keyPattern must match the whole key, up to maxKeyLength
+#  # Supported values: uuidv4, opaque, pattern
+#  # Default value: uuidv4
+#  keyFormat: uuidv4
+#
+#  # <string> Regular expression of the pattern key format (required with keyFormat: pattern).
+#  # Default value: not set
+#  keyPattern: "^req-[0-9a-f]{16}$"
+#
+#  # <int> Longest opaque or pattern key, in bytes; 0 means 128.
+#  # Default value: 0
+#  maxKeyLength: 0
+#
+#  # <list[string]> Request paths that require a key, whatever enforceMandatory says.
+#  # Once mandatoryPaths or mandatoryPatterns is set, a non-canonical path ("//orders", "/x/../orders") requires a key too.
+#  # Default value: not set
+#  mandatoryPaths:
+#    - "/api/v1/orders"
+#
+#  # <list[string]> Regular expressions of request paths that require a key.
+#  # Default value: not set
+#  mandatoryPatterns:
+#    - "^/api/v1/payments"
+#
+#  # <bool> Write the stored status, replay headers and body of a completed 2xx response to a repeat
+#  # of the request instead of 422. The repeat's caller receives the original response:
+#  # only a record bound to an owner (Keeper owners, the verified principal by default) is replayed.
+#  # Default value: false
+#  responseReplay: false
+#
+#  # <int64> Largest stored body, in bytes; 0 means 256 KiB, at most 1 MiB (the capture limit).
+#  # A larger body is not stored and its repeat is refused as already used.
+#  # Default value: 0
+#  maxReplaySize: 0
+#
+#  # <list[string]> Response headers stored and replayed; empty keeps the default list
+#  # (Content-Type, Content-Encoding, Content-Language, Content-Disposition, Location, ETag, Last-Modified).
+#  # Cookies and per-request headers should never be listed.
+#  # Default value: not set
+#  replayHeaders:
+#    - Content-Type
+#    - Location

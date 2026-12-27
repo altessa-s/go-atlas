@@ -1,0 +1,378 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	 1966369	       118.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	 2687953	        85.41 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	 3274324	        76.13 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	  370262	      1013 ns/op	    1281 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	  136554	      1602 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	11920216	        16.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	137301926	         1.757 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	 1484532	       172.7 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  683538	       343.3 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	 1000000	       279.2 ns/op	     143 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  548172	       546.9 ns/op	      24 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  542637	       425.0 ns/op	      27 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	 1052918	       202.2 ns/op	      22 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  554955	       385.4 ns/op	      34 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	49421276	         5.634 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	44688916	         6.492 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	  988908	       284.1 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	15748245	        16.75 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	  161887	      2939 ns/op	     697 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	  291199	      1441 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	  226220	      1613 ns/op	     985 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	  361828	      2083 ns/op	     730 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  265232	      1549 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   10000	     27150 ns/op	    1996 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  361196	      1608 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	   10000	     32298 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   24242	      8969 ns/op	     577 B/op	      36 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	  449701	       478.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	 1422684	       281.8 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	 1000000	       308.0 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	   25869	      7858 ns/op	    1283 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	  100144	      4559 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	12262896	        20.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	46437162	         6.285 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	 1000000	       267.1 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  794161	       347.5 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	 1000000	       231.8 ns/op	     143 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  449418	       564.5 ns/op	      25 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  594567	       653.1 ns/op	      24 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	  388144	       870.9 ns/op	      23 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  487500	       723.2 ns/op	      28 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	14775140	        16.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	17126342	        16.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	  537895	       702.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	11444875	        33.44 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	  370579	      4842 ns/op	     697 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	   31005	      7598 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	   49581	      9205 ns/op	     986 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	  159078	      4589 ns/op	     730 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  264020	       964.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   13135	     16597 ns/op	    1992 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  454480	      1243 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	   10000	     25610 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   42402	     10079 ns/op	     576 B/op	      36 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	  440917	       515.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	 2080788	       111.0 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	 1476140	       175.1 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	  110373	      5913 ns/op	    1281 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	   57858	      4390 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	12584910	        35.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	41995725	         6.404 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	  334503	       684.3 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  390099	       948.6 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	  660921	       653.2 ns/op	     139 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  478671	       817.4 ns/op	      21 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  498132	       714.8 ns/op	      26 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	  203018	      1130 ns/op	      29 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  422252	       720.9 ns/op	      30 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	29914462	         9.375 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	26119094	         9.239 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	  507596	       412.4 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	14120138	        19.35 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	   61440	      4209 ns/op	     697 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	   79119	      5975 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	   53554	      4689 ns/op	     985 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	   43473	      6295 ns/op	     730 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  361851	      1033 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   13687	     17591 ns/op	    1995 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  117409	      1769 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	   10000	     31974 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   24860	      8930 ns/op	     577 B/op	      36 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	  619176	       424.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	  955624	       223.0 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	  609548	       331.8 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	  108502	      4400 ns/op	    1281 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	   85656	      3677 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	12307822	        22.05 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	39090986	         7.804 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	 1000000	       465.0 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  631593	       375.1 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	  571456	       811.7 ns/op	     158 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  392236	       804.6 ns/op	      23 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  469254	       767.6 ns/op	      21 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	  369270	       623.4 ns/op	      31 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  369770	       852.6 ns/op	      37 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	17248146	        12.80 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	26500179	        12.83 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	  805087	       595.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	 5728969	        42.01 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	   68634	      4731 ns/op	     696 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	  149728	      3802 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	   60685	      6739 ns/op	     985 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	  122586	      3536 ns/op	     729 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  297391	       983.4 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   10000	     21950 ns/op	    1996 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  394060	       637.2 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	   10000	     35252 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   34893	     11474 ns/op	     576 B/op	      36 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	  494872	       436.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	  842781	       270.3 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	 1000000	       330.9 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	   34201	      7032 ns/op	    1282 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	  151150	      3339 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	 5933892	        39.27 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	60244320	         4.531 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	  561318	       541.9 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  505500	       461.7 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	  120884	      2155 ns/op	     151 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  313327	       796.0 ns/op	      25 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  356608	       602.6 ns/op	      26 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	  644244	       512.9 ns/op	      25 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  567924	       623.8 ns/op	      30 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	23734371	        12.05 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	28939506	         8.539 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	  369907	       622.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	19755344	        11.69 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	  194600	      3316 ns/op	     697 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	   77630	      2882 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	   40596	      6421 ns/op	     985 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	  105835	      2413 ns/op	     730 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  389286	       567.9 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   33273	      8796 ns/op	    1994 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  424009	       750.6 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	    9339	     33416 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   44662	     13165 ns/op	     576 B/op	      36 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/client/pool
+cpu: Apple M4 Pro
+BenchmarkGetAndReturnConnection-14                    	  676945	       707.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkGetAndReturnConnection_ParallelTargets-14    	 1450719	       187.6 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/grpc/interceptors/auth
+cpu: Apple M4 Pro
+BenchmarkExtractBearerToken-14    	 1000000	       277.0 ns/op	      24 B/op	       2 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/transport/http/server/middlewares/logger
+cpu: Apple M4 Pro
+BenchmarkMiddleware_SlogDisabledLevel-14    	   39330	      6070 ns/op	    1282 B/op	      12 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/opa
+cpu: Apple M4 Pro
+BenchmarkEvaluate_Cached-14    	  104292	      2343 ns/op	     264 B/op	       9 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/auth/oidc
+cpu: Apple M4 Pro
+BenchmarkObserveValidation/noop-14         	 9645235	        23.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/noop-parallel-14         	48550130	         4.400 ns/op	       0 B/op	       0 allocs/op
+BenchmarkObserveValidation/prometheus-14            	  639579	       361.9 ns/op	      48 B/op	       1 allocs/op
+BenchmarkObserveValidation/prometheus-parallel-14   	  582318	       428.1 ns/op	      48 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/coord/limiters/storages/memory
+cpu: Apple M4 Pro
+BenchmarkProvider_Allow-14                   	 1000000	       444.3 ns/op	     143 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=1-14         	  433128	       556.3 ns/op	      27 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=8-14         	  602863	       476.8 ns/op	      26 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelSpread/shards=16-14        	  948116	       558.6 ns/op	      21 B/op	       1 allocs/op
+BenchmarkProvider_Allow_ParallelHotKey-14                  	  618702	       509.8 ns/op	      32 B/op	       1 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/metrics
+cpu: Apple M4 Pro
+BenchmarkCounterInc-14           	26211310	         9.855 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/prebound-14         	47068440	         7.540 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLabeledCounterInc/per_call-14         	 1000000	       301.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGaugeInc-14                           	12529010	        16.43 ns/op	       0 B/op	       0 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/observability/tracing
+cpu: Apple M4 Pro
+BenchmarkRecorderStartEnd/root-14         	  120459	      1897 ns/op	     697 B/op	       6 allocs/op
+BenchmarkRecorderStartEnd/child-14        	  197574	      1317 ns/op	     729 B/op	       7 allocs/op
+BenchmarkRecorderStartEnd/child_with_link-14         	  155703	      1533 ns/op	     986 B/op	      13 allocs/op
+BenchmarkRecorderStartEnd/child_parallel-14          	  503121	      2311 ns/op	     730 B/op	       7 allocs/op
+goos: darwin
+goarch: arm64
+pkg: github.com/altessa-s/go-atlas/mapping/fieldtracker
+cpu: Apple M4 Pro
+BenchmarkGetChangedFields_ReuseTracker-14    	  589614	       650.1 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_OneOff-14          	   45349	      7541 ns/op	    1992 B/op	      45 allocs/op
+BenchmarkGetChangedFields_LargeStruct-14     	  272614	       737.1 ns/op	      32 B/op	       1 allocs/op
+BenchmarkGetChangedFields_LargeSlice-14      	   10000	     23631 ns/op	      32 B/op	       2 allocs/op
+BenchmarkGetChangedFields_NestedMap-14       	   58436	      4669 ns/op	     576 B/op	      36 allocs/op

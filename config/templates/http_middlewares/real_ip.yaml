@@ -1,0 +1,46 @@
+# Real IP configuration for client IP extraction from proxy headers.
+# Extracts real client IP from proxy headers (e.g., X-Forwarded-For).
+# Essential for accurate rate limiting, logging, and access control behind proxies.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#realIP:
+#  # <bool> Enable real IP extraction.
+#  # Default value: false
+#  enabled: false
+#
+#  # <bool> Include client addresses. Set logRawErrors as well to enable extractor diagnostics.
+#  # Default value: false
+#  logClientDetails: false
+#
+#  # <bool> Include raw parse errors, which may contain addresses.
+#  # Default value: false
+#  logRawErrors: false
+#
+#  # <list[string]> List of exact URL paths to skip real IP extraction for.
+#  # Default value: not set
+#  ignorePaths:
+#    - "/health"
+#
+#  # <list[string]> List of regex patterns for URL paths to skip real IP extraction.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^/health\\..*"
+#
+#  # <list[string]> Headers to check for real IP. The first header present decides;
+#  # a private or invalid value is not replaced by a later header. List a single-address
+#  # header (X-Real-IP, CF-Connecting-IP, ...) only if the trusted proxy always sets it.
+#  # Default value: not set (falls back to X-Forwarded-For)
+#  headers:
+#    - "X-Forwarded-For"
+#
+#  # <list[string]> Trusted proxy IP addresses or CIDR ranges.
+#  # Default value: not set
+#  trustedProxies:
+#    - "10.0.0.0/8"
+#    - "172.16.0.0/12"
+#
+#  # <bool> Trust all private, loopback and reserved peers to set forwarding headers.
+#  # Explicit trustedProxies are preferred; enable only to restore legacy trust.
+#  # Default value: false
+#  trustPrivatePeers: false

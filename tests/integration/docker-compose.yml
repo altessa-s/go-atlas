@@ -1,0 +1,177 @@
+# Backends for the go-atlas integration suite.
+#
+# Ports are deliberately non-default so the suite never collides with a
+# database already running on the developer's machine. The env defaults
+# baked into the tests point here, so `make test-integration` needs no
+# further configuration.
+#
+#   docker compose -f tests/integration/docker-compose.yml up -d
+#   make test-integration
+#   docker compose -f tests/integration/docker-compose.yml down -v
+
+name: go-atlas-it
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    ports:
+      - "19001:9000"
+    environment:
+      # The stock image restricts `default` to loopback *inside* the
+      # container, so a host connection is refused with a misleading
+      # "password is incorrect". A dedicated user avoids that entirely.
+      CLICKHOUSE_USER: atlas
+      CLICKHOUSE_PASSWORD: atlas
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--user", "atlas", "--password", "atlas", "--query", "SELECT 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mariadb:
+    image: mariadb:11
+    ports:
+      - "13306:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: atlas
+      MARIADB_DATABASE: atlas
+      MARIADB_USER: atlas
+      MARIADB_PASSWORD: atlas
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # MySQL proper, next to MariaDB: the SQL storages pick engine-specific
+  # collations, so both engines are exercised. The default character set is
+  # deliberately latin1 to prove the schemas never inherit database defaults.
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=latin1", "--collation-server=latin1_swedish_ci"]
+    ports:
+      - "13307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: atlas
+      MYSQL_DATABASE: atlas
+      MYSQL_USER: atlas
+      MYSQL_PASSWORD: atlas
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uatlas", "-patlas"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres:
+    image: postgres:17-alpine
+    command: ["postgres", "-c", "statement_timeout=30s", "-c", "lock_timeout=10s", "-c", "idle_in_transaction_session_timeout=30s"]
+    ports:
+      - "15432:5432"
+    environment:
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: atlas
+      POSTGRES_DB: atlas
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  postgres-tls:
+    image: postgres:17-alpine
+    profiles: ["postgres-tls"]
+    ports:
+      - "127.0.0.1:15433:5432"
+    environment:
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: atlas
+      POSTGRES_DB: atlas
+    volumes:
+      - ${POSTGRES_TLS_DIR:-./postgres-tls}:/fixture:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cp /fixture/server.key /tmp/server.key
+        chmod 600 /tmp/server.key
+        chown postgres:postgres /tmp/server.key
+        cp /fixture/server.crt /tmp/server.crt
+        chmod 644 /tmp/server.crt
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "atlas", "-d", "atlas"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  pgbouncer:
+    image: ghcr.io/cloudnative-pg/pgbouncer:1.24.1
+    entrypoint: ["/usr/sbin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    ports:
+      - "127.0.0.1:16432:6432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "6432", "-U", "atlas", "-d", "atlas"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # A single-node replica set, not a standalone mongod: the outbox fetches and
+  # locks a batch inside a transaction, and transactions require a replica set.
+  # The set initiates itself from the healthcheck, so the service is only
+  # reported healthy once it actually has a primary.
+  #
+  # Clients must connect with directConnection=true. The member advertises the
+  # address it sees inside the container (127.0.0.1:27017), which is not the
+  # published one, so a driver doing topology discovery from the host would
+  # follow that advertisement to a port nothing listens on.
+  mongo:
+    image: mongo:7
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "${MONGO_PORT:-27019}:27017"
+    healthcheck:
+      test:
+        - "CMD"
+        - "mongosh"
+        - "--quiet"
+        - "--eval"
+        - "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:27017'}]}).ok }"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # Leader election needs JetStream, which is off by default. The store is
+  # kept in the container's own filesystem: the suite drops and recreates
+  # its buckets per run, so nothing needs to survive `down -v`.
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "14222:4222"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  # The Bloom and Cuckoo filters live in Redis Stack, not in the plain redis image.
+  redis:
+    image: redis/redis-stack-server:7.4.0-v1
+    ports:
+      - "16379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 30

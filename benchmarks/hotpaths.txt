@@ -1,0 +1,19 @@
+# Hot-path benchmarks guarded by the regression gate (benchmarks/bench-gate.sh).
+#
+# One line per package: <package dir> <benchmark regex>. The regex is passed to
+# -test.bench as is, so it must not contain '/' (Go splits the pattern on '/'
+# to match sub-benchmark levels). Keep the list focused: every entry costs
+# COUNT x BENCHTIME of wall time per side in CI.
+#
+# After adding, removing or renaming an entry, regenerate the local baseline
+# with `make bench-baseline`.
+
+./transport/grpc/client/pool               ^BenchmarkGetAndReturnConnection
+./transport/grpc/interceptors/auth         ^BenchmarkExtractBearerToken$
+./transport/http/server/middlewares/logger ^BenchmarkMiddleware_SlogDisabledLevel$
+./auth/opa                                 ^BenchmarkEvaluate_Cached$
+./auth/oidc                                ^BenchmarkObserveValidation$
+./coord/limiters/storages/memory            ^(BenchmarkProvider_Allow|BenchmarkProvider_Allow_ParallelSpread|BenchmarkProvider_Allow_ParallelHotKey)$
+./observability/metrics                    ^(BenchmarkCounterInc|BenchmarkLabeledCounterInc|BenchmarkGaugeInc)$
+./observability/tracing                    ^BenchmarkRecorderStartEnd$
+./mapping/fieldtracker                      ^BenchmarkGetChangedFields_

@@ -1,0 +1,68 @@
+# Real IP configuration for extracting client IP addresses from proxy headers.
+# Extracts real client IP addresses from proxy headers like X-Forwarded-For.
+# Essential for services behind load balancers or reverse proxies.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#realIP:
+#  # <bool> Enable real IP extraction.
+#  # When enabled, extracts real client IPs from proxy headers.
+#  # Default value: false
+#  enabled: false
+#
+#  # <bool> Log peer addresses in real-IP diagnostics.
+#  # This can disclose sensitive information.
+#  # Default value: false
+#  logClientDetails: false
+#
+#  # <bool> Log raw parser errors. Extractor diagnostics require both opt-ins.
+#  # This can disclose sensitive information.
+#  # Default value: false
+#  logRawErrors: false
+#
+#  # <list[string]> List of gRPC methods to skip real IP extraction for.
+#  # Methods should be specified in the format "/service.Service/Method".
+#  # Default value: not set
+#  ignoreMethods:
+#    - "/grpc.health.v1.Health/Check"
+#
+#  # <list[string]> List of regex patterns for methods to skip real IP extraction.
+#  # Pattern-based rules for real IP bypass.
+#  # Default value: not set
+#  ignorePatterns:
+#    - "^(?i)/grpc.health.*"
+#
+#  # <list[string]> List of trusted proxy IP addresses or CIDR blocks.
+#  # Only these proxies are trusted to set forwarded headers.
+#  # Default value: not set
+#  trustedProxies:
+#    - "10.0.0.0/8"
+#    - "172.16.0.0/12"
+#
+#  # <uint> Number of trusted proxies that may append X-Forwarded-For.
+#  # Controls how many proxy hops are trusted.
+#  # Default value: 0
+#  trustedProxiesCount: 0
+#
+#  # <list[string]> List of trusted peer IP addresses or CIDR blocks.
+#  # Direct peers that are trusted for IP information.
+#  # Default value: not set
+#  trustedPeers:
+#    - "::1"
+#
+#  # <bool> Trust all private, loopback and reserved peers to set forwarding headers.
+#  # Explicit trustedPeers/trustedProxies are preferred; enables legacy trust.
+#  # Default value: false
+#  trustPrivatePeers: false
+#
+#  # <list[string]> Headers to check for real IP. The first header present decides;
+#  # a private or invalid value is not replaced by a later header. List a single-address
+#  # header (X-Real-IP, CF-Connecting-IP, ...) only if the trusted proxy always sets it.
+#  # Default value: not set (falls back to X-Forwarded-For)
+#  headers:
+#    - X-Forwarded-For
+#
+#  # <int> Size of the IP validation cache.
+#  # Caches IP validation results to improve performance. 0 disables the cache.
+#  # Default value: 1000
+#  cacheSize: 1000

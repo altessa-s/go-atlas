@@ -1,0 +1,24 @@
+# Idempotency configuration.
+# Defines settings for idempotency key management and storage.
+# All parameters are commented out by default (template mode).
+# Uncomment and configure as needed for your environment.
+
+#idempotency:
+#  # <duration> TTL for idempotency keys in storage.
+#  # How long idempotency records are kept.
+#  # Default value: 24h
+#  ttl: "24h"
+#
+#  # <duration> Threshold for treating an in-progress lock as orphaned.
+#  # Age-aware stores use it when checking a lock on collision.
+#  # NATS uses it to cap the lease when the lock is acquired.
+#  # When unset, the Keeper logs a one-time warning at
+#  # construction and falls back to 5m. Set explicitly to silence the
+#  # warning and document an evaluated value for this service.
+#  # Default value: not set (the idempotency Keeper falls back to 5m, idempotency.DefaultMaxLockDuration)
+#  maxLockDuration: "5m"
+#
+#  # <object> Storage configuration for idempotency keys.
+#  # Supports multiple storage backends with provider-specific settings.
+#  !include idempotency_storage.yaml
+#
