@@ -14,7 +14,7 @@ require (
 	cloud.google.com/go v0.123.0
 	github.com/altessa-s/go-aip v0.4.1
 	github.com/altessa-s/go-aip/backend/mongo v0.4.1
-	github.com/altessa-s/go-atlas v0.0.0
+	github.com/altessa-s/go-atlas v0.0.1
 	github.com/altessa-s/go-atlas-core v0.5.2
 	github.com/altessa-s/go-atlas/store/postgres/migrations v0.0.0
 	github.com/altessa-s/go-mongox v0.2.1
