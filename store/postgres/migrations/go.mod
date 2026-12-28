@@ -13,7 +13,7 @@ toolchain go1.27.5
 replace github.com/altessa-s/go-atlas => ../../..
 
 require (
-	github.com/altessa-s/go-atlas v0.0.1
+	github.com/altessa-s/go-atlas v0.0.2
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/stretchr/testify v1.12.1
